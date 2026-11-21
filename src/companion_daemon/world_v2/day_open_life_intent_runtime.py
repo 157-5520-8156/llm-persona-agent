@@ -4,8 +4,9 @@ is inert; acceptance and replay re-prove its complete original role/model,
 capability, Clock and local-day bindings before permitting ActivityPlanned.
 """
 from __future__ import annotations
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from functools import lru_cache
 import json
 from zoneinfo import ZoneInfo
@@ -519,3 +520,294 @@ class DayOpenLifeIntentActiveReader(_DayOpenLifeIntentReader):
 class DayOpenLifeIntentCompletedReader(_DayOpenLifeIntentReader):
     def read_completed_plan(self, **kwargs):
         return self._read(**kwargs, status="completed")
+
+
+COUNTERPART_WORLD_LEAD_FACETS: frozenset[str] = frozenset(
+    {
+        "shared_wishlist",
+        "counterpart_portrait",
+        "open_curiosity",
+        "personal_taste",
+        "personal_longing",
+        "shared_callback",
+    }
+)
+_COUNTERPART_LEAD_FACET_PREFIXES: tuple[str, ...] = (
+    "shared_wishlist",
+    "counterpart",
+    "open_curiosity",
+    "personal_taste",
+    "personal_longing",
+    "shared_callback",
+)
+COUNTERPART_WORLD_LEAD_NOTE = (
+    "对方聊起过的书/影/去处/建议与共同畅想——仅为她世界里已知的低干扰客观线索，"
+    "不证明已发生或已采纳，也绝不预设她的态度或行动；她完全自主决定要不要去看、去逛、采纳、婉拒或忘了。"
+)
+
+
+def _lead_field(item: object, key: str, default: object = None) -> object:
+    if isinstance(item, Mapping):
+        return item.get(key, default)
+    return getattr(item, key, default)
+
+
+def _is_counterpart_lead_facet(facet: str) -> bool:
+    normalized = facet.strip().casefold()
+    if not normalized:
+        return False
+    return normalized in COUNTERPART_WORLD_LEAD_FACETS or normalized.startswith(
+        _COUNTERPART_LEAD_FACET_PREFIXES
+    )
+
+
+def _iso_text(value: object) -> str | None:
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def extract_counterpart_world_leads(
+    *,
+    projection: object = None,
+    context: Mapping[str, object] | None = None,
+    understandings: Sequence[object] | None = None,
+    actor_ref: str = "agent:companion",
+    limit: int = 10,
+) -> tuple[dict[str, object], ...]:
+    """Read-only, zero-keyword projection of counterpart leads into offline life/outlook context.
+
+    Extracts recent counterpart recommendations, suggestions, shared wishes, and
+    evolving taste/curiosity leads solely from committed ``relevant_facts``
+    (counterpart-subjected or counterpart-observation-anchored) and committed
+    ``memory_understandings`` (``shared_wishlist`` / ``counterpart_portrait`` /
+    ``open_curiosity`` / ``personal_taste`` / ``personal_longing`` /
+    ``shared_callback``). Never inspects prose keywords and never prescribes
+    character action.
+    """
+    if limit <= 0:
+        return ()
+
+    understanding_leads: list[dict[str, object]] = []
+    seen_keys: set[tuple[str, str]] = set()
+
+    raw_understandings: list[object] = []
+    if understandings is not None:
+        raw_understandings.extend(understandings)
+    if isinstance(context, Mapping):
+        slices = context.get("slices")
+        if isinstance(slices, Mapping):
+            mu_lane = slices.get("memory_understandings")
+            if isinstance(mu_lane, Mapping) and isinstance(mu_lane.get("items"), Sequence):
+                for entry in mu_lane["items"]:
+                    if isinstance(entry, Mapping):
+                        value = entry.get("value")
+                        raw_understandings.append(value if isinstance(value, Mapping) else entry)
+
+    def _u_sort_key(entry: object) -> tuple[str, str]:
+        ts = _iso_text(_lead_field(entry, "selected_at")) or ""
+        ref = str(
+            _lead_field(entry, "version_ref")
+            or _lead_field(entry, "source_ref")
+            or ""
+        )
+        return (ts, ref)
+
+    for entry in sorted(raw_understandings, key=_u_sort_key, reverse=True):
+        status = _lead_field(entry, "read_status") or _lead_field(entry, "status")
+        if status not in {None, "active"}:
+            continue
+        privacy = str(_lead_field(entry, "privacy_class") or "").strip().casefold()
+        if privacy == "withhold":
+            continue
+        facet = str(_lead_field(entry, "facet") or "").strip()
+        summary = str(_lead_field(entry, "summary") or "").strip()
+        if not facet or not summary or not _is_counterpart_lead_facet(facet):
+            continue
+        source_ref = str(
+            _lead_field(entry, "version_ref")
+            or _lead_field(entry, "source_ref")
+            or ""
+        ).strip()
+        dedup_key = ("understanding", source_ref or summary)
+        if dedup_key in seen_keys:
+            continue
+        seen_keys.add(dedup_key)
+        lead: dict[str, object] = {
+            "lead_kind": "memory_understanding",
+            "facet": facet,
+            "summary": summary[:240],
+        }
+        if source_ref:
+            lead["source_ref"] = source_ref
+        selected_at = _iso_text(_lead_field(entry, "selected_at"))
+        if selected_at:
+            lead["observed_at"] = selected_at
+        if facet.casefold().startswith(("shared_wishlist", "personal_longing")):
+            lead["epistemic_status"] = "imagination_or_longing_not_committed_plan"
+        understanding_leads.append(lead)
+
+    fact_leads: list[dict[str, object]] = []
+    raw_fact_dicts: list[dict[str, object]] = []
+    if isinstance(context, Mapping):
+        slices = context.get("slices")
+        if isinstance(slices, Mapping):
+            facts_lane = slices.get("relevant_facts")
+            if isinstance(facts_lane, Mapping) and isinstance(facts_lane.get("items"), Sequence):
+                for item in facts_lane["items"]:
+                    if not isinstance(item, Mapping):
+                        continue
+                    val = item.get("value")
+                    if isinstance(val, Mapping):
+                        raw_fact_dicts.append(dict(val))
+                    elif isinstance(item.get("payload_json"), str):
+                        try:
+                            parsed = json.loads(item["payload_json"])
+                        except (TypeError, ValueError):
+                            continue
+                        if isinstance(parsed, dict):
+                            raw_fact_dicts.append(parsed)
+
+    if not raw_fact_dicts and projection is not None:
+        obs_by_id = {
+            str(getattr(obs, "observation_id", "")): obs
+            for obs in getattr(projection, "message_observations", ())
+            if getattr(obs, "observation_id", None)
+        }
+        for fact in getattr(projection, "facts", ()):
+            values = getattr(fact, "values", None)
+            if values is None or getattr(values, "status", None) != "active":
+                continue
+            privacy = str(getattr(values, "privacy_class", "") or "").casefold()
+            if privacy == "withhold":
+                continue
+            subject_ref = str(getattr(values, "subject_ref", "") or "").strip()
+            assertion = getattr(values, "assertion_binding", None)
+            excerpt = ""
+            obs_id = ""
+            if assertion is not None:
+                excerpt = str(
+                    getattr(assertion, "source_excerpt", None)
+                    or getattr(assertion, "normalized_text", None)
+                    or ""
+                ).strip()
+                obs_id = str(getattr(assertion, "source_observation_id", "") or "").strip()
+            if not obs_id:
+                for ref in getattr(values, "source_evidence_refs", ()):
+                    ref_str = str(ref)
+                    if ref_str in obs_by_id:
+                        obs_id = ref_str
+                        break
+            if not excerpt and obs_id and obs_id in obs_by_id:
+                obs_obj = obs_by_id[obs_id]
+                excerpt = str(
+                    getattr(obs_obj, "text", None)
+                    or getattr(obs_obj, "content_text", None)
+                    or ""
+                ).strip()
+            if not excerpt:
+                continue
+            raw_fact_dicts.append(
+                {
+                    "fact_id": str(getattr(fact, "fact_id", "")),
+                    "subject_ref": subject_ref,
+                    "predicate_code": str(getattr(values, "predicate_code", "")),
+                    "source_excerpt": excerpt,
+                    "privacy_class": privacy,
+                    "status": "active",
+                    "source_observation_id": obs_id,
+                    "updated_at": _iso_text(getattr(fact, "updated_at", None))
+                    or _iso_text(getattr(fact, "committed_at", None)),
+                }
+            )
+
+    def _f_sort_key(item: dict[str, object]) -> tuple[str, str]:
+        ts = (
+            _iso_text(item.get("occurred_at"))
+            or _iso_text(item.get("updated_at"))
+            or _iso_text(item.get("committed_at"))
+            or ""
+        )
+        return (ts, str(item.get("fact_id") or ""))
+
+    for fact_data in sorted(raw_fact_dicts, key=_f_sort_key, reverse=True):
+        if str(fact_data.get("status") or "active") != "active":
+            continue
+        if str(fact_data.get("privacy_class") or "").casefold() == "withhold":
+            continue
+        subject_ref = str(fact_data.get("subject_ref") or "").strip()
+        if not subject_ref or subject_ref.startswith("npc:"):
+            continue
+        is_counterpart_subject = subject_ref != actor_ref
+        has_counterpart_observation = bool(
+            str(fact_data.get("source_observation_id") or "").strip()
+        )
+        if not (is_counterpart_subject or has_counterpart_observation):
+            continue
+        excerpt = str(fact_data.get("source_excerpt") or "").strip()
+        if not excerpt:
+            continue
+        fact_id = str(fact_data.get("fact_id") or "").strip()
+        dedup_key = ("fact", fact_id or excerpt)
+        if dedup_key in seen_keys:
+            continue
+        seen_keys.add(dedup_key)
+        lead = {
+            "lead_kind": "counterpart_fact",
+            "subject_ref": subject_ref,
+            "predicate_code": str(fact_data.get("predicate_code") or ""),
+            "summary": excerpt[:220],
+        }
+        if fact_id:
+            lead["source_ref"] = fact_id
+        observed_at = (
+            _iso_text(fact_data.get("occurred_at"))
+            or _iso_text(fact_data.get("updated_at"))
+            or _iso_text(fact_data.get("committed_at"))
+        )
+        if observed_at:
+            lead["observed_at"] = observed_at
+        fact_leads.append(lead)
+
+    # Balance understanding leads and counterpart fact leads so neither drowns the other.
+    combined: list[dict[str, object]] = []
+    u_idx = 0
+    f_idx = 0
+    while len(combined) < limit and (u_idx < len(understanding_leads) or f_idx < len(fact_leads)):
+        if f_idx < len(fact_leads):
+            combined.append(fact_leads[f_idx])
+            f_idx += 1
+        if len(combined) < limit and u_idx < len(understanding_leads):
+            combined.append(understanding_leads[u_idx])
+            u_idx += 1
+    return tuple(combined)
+
+
+def format_day_open_counterpart_leads_note(
+    *,
+    projection: object = None,
+    context: Mapping[str, object] | None = None,
+    understandings: Sequence[object] | None = None,
+    actor_ref: str = "agent:companion",
+    limit: int = 4,
+) -> str:
+    """Format bounded, low-pressure counterpart leads as an optional day-open context note."""
+    leads = extract_counterpart_world_leads(
+        projection=projection,
+        context=context,
+        understandings=understandings,
+        actor_ref=actor_ref,
+        limit=limit,
+    )
+    if not leads:
+        return ""
+    lines = [COUNTERPART_WORLD_LEAD_NOTE]
+    for lead in leads:
+        label = str(lead.get("facet") or lead.get("predicate_code") or lead.get("lead_kind"))
+        summary = str(lead.get("summary") or "").replace("\n", " ").strip()
+        if not summary:
+            continue
+        lines.append(f"- [{label}] {summary[:140]}")
+    return "\n".join(lines) + "\n"

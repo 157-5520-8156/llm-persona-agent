@@ -576,12 +576,11 @@ class SQLiteShadowAttentionCoordinator:
         by_cluster: dict[str, list[sqlite3.Row]] = {}
         for row in rows:
             by_cluster.setdefault(str(row["cluster_ref"]), []).append(row)
-        ranked_clusters = sorted(
-            by_cluster,
-            key=lambda cluster_ref: _sha256_bytes(
-                f"{opportunity_id}\0{cluster_ref}".encode("utf-8")
-            ),
-        )[: self._runtime.max_candidate_dossiers]
+        ranked_clusters = self._rank_candidate_clusters(
+            opportunity_id=opportunity_id,
+            by_cluster=by_cluster,
+            limit=self._runtime.max_candidate_dossiers,
+        )
         dossiers: list[PerceptionDossier] = []
         for cluster_ref in ranked_clusters:
             material_rows: list[tuple[sqlite3.Row, ExternalSignalSourceItem]] = []
@@ -652,6 +651,55 @@ class SQLiteShadowAttentionCoordinator:
                 )
             )
         return tuple(dossiers)
+    @staticmethod
+    def _rank_candidate_clusters(
+        *,
+        opportunity_id: str,
+        by_cluster: dict[str, list[sqlite3.Row]],
+        limit: int,
+    ) -> list[str]:
+        if not by_cluster or limit <= 0:
+            return []
+        by_source: dict[str, list[str]] = {}
+        for cluster_ref, cluster_rows in by_cluster.items():
+            primary_source = min(str(row["source_id"]) for row in cluster_rows)
+            by_source.setdefault(primary_source, []).append(cluster_ref)
+        if len(by_source) <= 1:
+            return sorted(
+                by_cluster,
+                key=lambda cluster_ref: _sha256_bytes(
+                    f"{opportunity_id}\0{cluster_ref}".encode("utf-8")
+                ),
+            )[:limit]
+        ordered_sources = sorted(
+            by_source,
+            key=lambda source_id: _sha256_bytes(
+                f"{opportunity_id}\0source:{source_id}".encode("utf-8")
+            ),
+        )
+        queues = [
+            sorted(
+                by_source[source_id],
+                key=lambda cluster_ref: _sha256_bytes(
+                    f"{opportunity_id}\0{cluster_ref}".encode("utf-8")
+                ),
+            )
+            for source_id in ordered_sources
+        ]
+        selected: list[str] = []
+        depth = 0
+        while len(selected) < limit:
+            progressed = False
+            for queue in queues:
+                if depth < len(queue):
+                    selected.append(queue[depth])
+                    progressed = True
+                    if len(selected) >= limit:
+                        break
+            if not progressed:
+                break
+            depth += 1
+        return selected
     @staticmethod
     def _disagreements(
         material: tuple[LicensedEvidenceView, ...],

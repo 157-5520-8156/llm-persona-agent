@@ -273,10 +273,14 @@ def build_external_world_perception_deployment(
     live_runtime: LiveAttentionRuntime | None = None
     registry_hash = registry.content_hash if registry is not None else None
     registry_revision = registry.registry_revision if registry is not None else "internal-only"
+    shared_life_content_store = getattr(life, "_life_content_store", None)
     if mode == "shadow" and channel_port is not None:
         if world_ledger is None:
             world_ledger = SQLiteWorldLedger(path=Path(settings.database_path), world_id=world_id)
-        compiler = context_capsule_compiler_from_ledger(ledger=world_ledger)
+        compiler = context_capsule_compiler_from_ledger(
+            ledger=world_ledger,
+            life_content_store=shared_life_content_store,
+        )
         shadow_model = character_interior_shadow_attention_port(character_interior)
         shadow_revision = _policy_revision_suffix(
             mode="shadow",
@@ -336,7 +340,10 @@ def build_external_world_perception_deployment(
                     accessible_source_ids=tuple(item.adapter.source_id for item in source_profiles),
                     registry_content_hash=registry_authority_hash,
                 )
-        compiler = context_capsule_compiler_from_ledger(ledger=world_ledger)
+        compiler = context_capsule_compiler_from_ledger(
+            ledger=world_ledger,
+            life_content_store=shared_life_content_store,
+        )
         acceptance_port = LifeWakingExternalPerceptionAcceptance(
             acceptance=ProducerBackedExternalPerceptionAcceptance(
                 producer=producer,

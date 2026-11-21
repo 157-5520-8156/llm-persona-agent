@@ -7,6 +7,10 @@ from collections import Counter
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from threading import RLock
+from .day_open_life_intent_runtime import (
+    COUNTERPART_WORLD_LEAD_NOTE,
+    extract_counterpart_world_leads,
+)
 from .life_context import read_life_source
 from .lived_story import StoryAnchor, anchor_catalog, navigation_privacy_floors
 from .world_outlook_request import (
@@ -184,7 +188,8 @@ Organize persistent, intersecting life storylines and high-stakes external oppor
    • `npc_capabilities` 中的 `npc:open-life-npc:*` 只是过往一次性场景留下的临时路人或背景角色坐标，不要围绕这类一次性路人编造长期主线或核心机会节点，长线故事应优先依托主角真实的人生处境、核心人际关系与具名常驻角色展开！
    • 当某条故事线是从当前人生阶段自然展开的新切面、与 `history_offer` 里的旧背景日程无直接因果继承时，该 `thread` 的 `history_anchors` 应设为空列表 `[]`，不要为了凑锚点而把故事线强行绑在旧日程上；一旦线程绑定了 `history_anchors` 或机会关联了 NPC，对应 `opportunity.execution.privacy_class` 必须至少为 `"personal"`（若锚点或 NPC 为 `"private"` 则用 `"private"`），切勿因写成 `"shareable"` 触发校验失败。
    • 未被本轮变化影响的既有故事线请直接输出 `{"retain_thread_id":"<thread_id>"}` 原样保留，切勿凭记忆重复重写或微调措辞；若某个 `world_changes` 连锁推进了多条相关故事线，务必把所有实际修改的 `thread_id` 一并写入对应 `change_responses[*].thread_refs`！
-3. 从真实人生坐标、个人心愿与既有经历中自然推演多维长线（拒绝套路化模板）：根据 `biographical_context`、`configured_companion_identity`、`active_aspirations` 与 `realized_story_history` 中真实的身份处境、个人兴趣心愿、身边熟人网络与在途事务，自然生长出相互交织的长期故事线（`threads`）：
+3. 从真实人生坐标、个人心愿与既有经历中自然推演多维长线（拒绝套路化模板）：根据 `biographical_context`、`configured_companion_identity`、`active_aspirations`、`counterpart_world_leads`（若存在）与 `realized_story_history` 中真实的身份处境、个人兴趣心愿、身边熟人网络与在途事务，自然生长出相互交织的长期故事线（`threads`）：
+   • `counterpart_world_leads`（若存在）仅提供对方聊起过的书/影/去处/建议与共同畅想等低干扰客观线索，不构成事实证明或行动指令——是否让这些线索以偶然路过、书店展映或日常闲事的形式自然落进她的离线世界机会，完全视情境而定，且绝不预设她是否去看、去逛、采纳、婉拒或忘了。
    • 冷暖色调大致一比一均衡（拒绝全苦瓜局，但也不写死固定配额）：命运机负责把控她人生阶段的大事件与中长期脉络。活跃故事线（`threads`）整体应保持冷暖相济、大致约 1:1 的自然平衡（随近况呼吸浮动，不机械硬卡数量），绝不能把所有故事线全写成生存危机、家庭重压或人际决裂的“全苦瓜局”：
      - 冷线（现实摩擦与牵挂）：如家中长辈病后复查与医药开销牵挂、生活费或兼职排班压力、学业/评优中的现实竞争与室友/社团人际摩擦；
      - 暖线（生活盼头与想做的小事）：如从勤工助学或生活费里一点点攒钱想买件喜欢已久的小物件/新衣服或完成一件心心念念的小事、和投缘的朋友筹划一次周末看展/短途出游、投入一个自己真正感兴趣的社团小企划/读书会/小爱好、或是既有矛盾缓和后的关系回暖与阶段性小收获。
@@ -427,6 +432,19 @@ def _encode_story_request(packet, *, byte_limit=100_000):
             slices[name] = compact_lane
         working = {**working, "world_context": {**working["world_context"], "slices": slices}}
         encoded = encode_outlook_request(working, byte_limit=byte_limit)
+    if len(encoded.encode()) > byte_limit and isinstance(working.get("counterpart_world_leads"), dict):
+        cwl = working["counterpart_world_leads"]
+        leads = cwl.get("leads") if isinstance(cwl.get("leads"), list) else []
+        for keep_n in (4, 2, 0):
+            if keep_n > 0 and len(leads) > keep_n:
+                working = {**working, "counterpart_world_leads": {**cwl, "leads": leads[:keep_n]}}
+            elif keep_n == 0:
+                working = {k: v for k, v in working.items() if k != "counterpart_world_leads"}
+            else:
+                continue
+            encoded = encode_outlook_request(working, byte_limit=byte_limit)
+            if len(encoded.encode()) <= byte_limit:
+                break
     return encoded
 def _future_structure(obj, *, routing=False):
     if "execution" in obj:
@@ -515,6 +533,7 @@ class WorldOutlookRuntime:
         self._authoring_constraints_hash = digest(authoring_constraints) if authoring_constraints else None
         self.ledger, self.store, self.author, self.actor_ref = ledger, store, author, actor_ref
         self._content_store = content_store
+        self._understanding_reader = None
         self._executor = executor
         from .event_detail_runtime import EventDetailRuntime
         self.event_details = EventDetailRuntime(ledger=ledger, store=store, executor=executor, actor_ref=actor_ref, content_store=content_store) if executor is not None and content_store is not None else None
@@ -531,6 +550,22 @@ class WorldOutlookRuntime:
         self._unsettled_offers = {}
     def health(self):
         return dict(self._health)
+    def _active_understandings(self, projection):
+        if self._content_store is None:
+            return ()
+        try:
+            if self._understanding_reader is None:
+                from .memory_understanding import MemoryUnderstandingReader
+                self._understanding_reader = MemoryUnderstandingReader(
+                    ledger=self.ledger,
+                    content_store=self._content_store,
+                    actor_ref=self.actor_ref,
+                )
+            snapshot = self._understanding_reader.read(projection)
+            active = getattr(snapshot, "active", ())
+            return tuple(active) if active else ()
+        except Exception:
+            return ()
     def _planning_publications(self, state):
         if self._content_store is None:
             return ()
@@ -1408,6 +1443,13 @@ class WorldOutlookRuntime:
             if getattr(o, "status", None) == "settled"
         }
         new_ids = tuple(f"outlook:{input_key}:{i}" for i in range(24)) if native_result else None
+        counterpart_leads = extract_counterpart_world_leads(
+            projection=projection,
+            context=context,
+            understandings=self._active_understandings(projection),
+            actor_ref=self.actor_ref,
+            limit=8,
+        )
         packet = {
             "contract": "world-outlook-request.1",
             "error_feedback_contract": ERROR_FEEDBACK_CONTRACT,
@@ -1457,6 +1499,11 @@ class WorldOutlookRuntime:
                 getattr(a, "actor_ref", None) == self.actor_ref and getattr(a.values, "status", None) == "active"
                 for a in getattr(projection, "aspirations", ())
             ) else {}),
+            **({"counterpart_world_leads": {
+                "authority": "low_pressure_objective_leads_only",
+                "note": COUNTERPART_WORLD_LEAD_NOTE,
+                "leads": list(counterpart_leads),
+            }} if counterpart_leads else {}),
             "condition_sources": [v.model_dump(mode="json") for v in working_sources.values()],
             "available_npc_refs": list(npc_refs),
             "npc_privacy_floors": npc_privacy_floors,
