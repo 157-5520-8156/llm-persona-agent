@@ -460,6 +460,124 @@ def _counterpart_recent_care_clause(projection: object) -> str:
         f" Active counterpart {preds} fact(s) on record "
         f"(updated ~{hours_ago}h ago; see citeable facts)."
     )
+def _proactive_prospective_cue_clause(projection: object) -> str:
+    """Build a compact, strictly read-only objective prospective cue summary within [0..3] days."""
+    logical_time = getattr(projection, "logical_time", None)
+    if not isinstance(logical_time, datetime) or logical_time.tzinfo is None:
+        return ""
+    try:
+        from collections.abc import Mapping
+        from zoneinfo import ZoneInfo
+
+        from .character_interior.latent_impulse_sampling import (
+            _clean_snippet,
+            _dedup_key,
+            _parse_local_date,
+            _resolve_prospective_date_window,
+        )
+        from .plugins.memory_atlas.spontaneous_recall import (
+            _extract_prospective_anchor_clause,
+        )
+    except Exception:
+        return ""
+
+    zone = ZoneInfo("Asia/Shanghai")
+    now_local_date = logical_time.astimezone(zone).date()
+    ranked: list[tuple[int, int, str]] = []
+    seq = 0
+
+    for mu in getattr(projection, "memory_understandings", ()) or ():
+        if isinstance(mu, Mapping):
+            privacy = mu.get("privacy_class") or mu.get("privacy_ceiling")
+            status = mu.get("status")
+            facet = str(mu.get("facet") or "").strip()
+            summary = _clean_snippet(mu.get("summary") or "", 46)
+            spoken_date = _parse_local_date(
+                mu.get("selected_at") or mu.get("updated_at") or mu.get("occurred_at")
+            )
+        else:
+            privacy = getattr(mu, "privacy_class", None) or getattr(mu, "privacy_ceiling", None)
+            status = getattr(mu, "status", None)
+            facet = str(getattr(mu, "facet", "") or "").strip()
+            summary = _clean_snippet(getattr(mu, "summary", "") or "", 46)
+            spoken_date = _parse_local_date(
+                getattr(mu, "selected_at", None)
+                or getattr(mu, "updated_at", None)
+                or getattr(mu, "occurred_at", None)
+            )
+        if privacy == "withhold" or status not in {None, "active"} or not summary:
+            continue
+        if not (facet == "prospective_concern" or facet.startswith("prospective")):
+            continue
+        matched = (
+            _resolve_prospective_date_window(summary, spoken_date, now_local_date)
+            if spoken_date is not None
+            else None
+        )
+        if matched is not None:
+            prio, tag, _probe = matched
+            short_tag = tag.split("｜", 1)[0] + "]" if "｜" in tag else tag
+            ranked.append((prio, seq, f"{short_tag}{summary}"))
+        else:
+            ranked.append((2, seq, f"[前瞻线索]{summary}"))
+        seq += 1
+
+    for fact in getattr(projection, "facts", ()) or ():
+        values = getattr(fact, "values", None)
+        if values is None:
+            continue
+        if (
+            getattr(values, "status", None) != "active"
+            or getattr(values, "privacy_class", None) == "withhold"
+        ):
+            continue
+        subj = str(getattr(values, "subject_ref", "") or "").strip()
+        if not subj.startswith(("user:", "counterpart")):
+            continue
+        raw_text = str(
+            getattr(values, "source_excerpt", "") or getattr(values, "text", "") or ""
+        ).strip()
+        if not raw_text:
+            continue
+        occ_at = getattr(fact, "updated_at", None) or getattr(fact, "committed_at", None)
+        spoken_date = _parse_local_date(occ_at)
+        if spoken_date is None:
+            continue
+        cleaned = _clean_snippet(raw_text, 90)
+        matched = _resolve_prospective_date_window(cleaned, spoken_date, now_local_date)
+        if matched is None:
+            continue
+        prio, tag, probe_date = matched
+        short_tag = tag.split("｜", 1)[0] + "]" if "｜" in tag else tag
+        clause = _clean_snippet(
+            _extract_prospective_anchor_clause(cleaned, spoken_date, probe_date),
+            44,
+        )
+        ranked.append((prio, seq, f"{short_tag}{clause}"))
+        seq += 1
+
+    if not ranked:
+        return ""
+    ranked.sort(key=lambda item: (item[0], item[1]))
+    chosen: list[str] = []
+    seen_keys: set[str] = set()
+    for _, _, cue in ranked:
+        key = _dedup_key(cue)
+        if key and key in seen_keys:
+            continue
+        if key:
+            seen_keys.add(key)
+        chosen.append(cue)
+        if len(chosen) >= 2:
+            break
+    if not chosen:
+        return ""
+    prefix = " Prospective cues (read-only, optional): "
+    body = " | ".join(chosen)
+    max_body = max(16, 134 - len(prefix) - 1)
+    if len(body) > max_body:
+        body = body[: max_body - 1].rstrip(" |，、") + "…"
+    return prefix + body + "."
 def _hitch_living_hope(text: str, projection: object) -> str:
     hope = living_unanswered_hope(projection)
     if hope is None:
@@ -516,20 +634,27 @@ def _proactive_opportunity_context(
         return _hitch_living_hope(text, projection)
     if kind == "ambient_presence":
         reasons = tuple(getattr(opportunity, "cadence_reason_codes", ()) or ())
-        if "occasion:counterpart_care" in reasons:
+        prospective_clause = _proactive_prospective_cue_clause(projection)
+        if prospective_clause:
             text = (
-                "An ambient consideration opened during quiet hours while recent counterpart "
-                "situation/commitment facts remain active; timing evidence only, she decides."
+                "Ambient consideration due (timing only; she decides)."
+                + prospective_clause
             )
         else:
-            text = (
-                "A durable ambient-presence consideration is due. The Clock is timing authority only; "
-                "relationship, current life, affect, commitments, and remembered context remain available "
-                "as non-directive context."
-            )
-        care_clause = _counterpart_recent_care_clause(projection)
-        if care_clause:
-            text = text + care_clause
+            if "occasion:counterpart_care" in reasons:
+                text = (
+                    "An ambient consideration opened during quiet hours while recent counterpart "
+                    "situation/commitment facts remain active; timing evidence only, she decides."
+                )
+            else:
+                text = (
+                    "A durable ambient-presence consideration is due. The Clock is timing authority only; "
+                    "relationship, current life, affect, commitments, and remembered context remain available "
+                    "as non-directive context."
+                )
+            care_clause = _counterpart_recent_care_clause(projection)
+            if care_clause:
+                text = text + care_clause
         if opportunity.stimulus_event_refs:
             text = (
                 text
@@ -539,15 +664,24 @@ def _proactive_opportunity_context(
         return _hitch_living_hope(text, projection)
     if kind == "long_silence":
         seconds, _spoken = counterpart_last_spoke_facts(projection)
-        text = long_silence_opportunity_context()
-        if seconds is not None:
+        prospective_clause = _proactive_prospective_cue_clause(projection)
+        if prospective_clause:
+            idle_bit = f" Idle {seconds}s." if seconds is not None else ""
             text = (
-                f"He has not spoken for {seconds}s since the last verified inbound. "
-                + text
+                "Long-silence due (timing only; she decides)."
+                + idle_bit
+                + prospective_clause
             )
-        care_clause = _counterpart_recent_care_clause(projection)
-        if care_clause:
-            text = text + care_clause
+        else:
+            text = long_silence_opportunity_context()
+            if seconds is not None:
+                text = (
+                    f"He has not spoken for {seconds}s since the last verified inbound. "
+                    + text
+                )
+            care_clause = _counterpart_recent_care_clause(projection)
+            if care_clause:
+                text = text + care_clause
         if opportunity.stimulus_event_refs:
             text = (
                 text

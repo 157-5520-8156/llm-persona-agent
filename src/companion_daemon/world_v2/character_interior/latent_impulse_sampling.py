@@ -3,13 +3,20 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 from contextvars import ContextVar
+from datetime import date, datetime, timedelta
 import hashlib
 import json
 import logging
+import re
+from zoneinfo import ZoneInfo
 
 from ..json_wire_repair import loads_one_json_object
 
 logger = logging.getLogger(__name__)
+
+_SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
+_PROSPECTIVE_WINDOW_MAX_DAYS = 3
+_LEADING_TAG_RE = re.compile(r"^(?:\[[^\]]+\]\s*|【[^】]+】\s*)+")
 
 LATENT_IMPULSE_PURPOSES = frozenset({"proactive_contact", "private_impression_reflection"})
 _WEIGHT_SCALE = 1_000_000
@@ -119,6 +126,542 @@ def draw_weighted_latent_impulse(
     }
 
 
+def _mapping_items(container: object) -> list[Mapping[str, object]]:
+    if isinstance(container, Mapping) and isinstance(container.get("items"), list):
+        return [item for item in container["items"] if isinstance(item, Mapping)]
+    if isinstance(container, list):
+        return [item for item in container if isinstance(item, Mapping)]
+    return []
+
+
+def _entry_field(item: Mapping[str, object], *keys: str) -> object:
+    val = item.get("value")
+    val_map = val if isinstance(val, Mapping) else None
+    for key in keys:
+        if key in item and item[key] is not None:
+            return item[key]
+        if val_map is not None and key in val_map and val_map[key] is not None:
+            return val_map[key]
+    return None
+
+
+def _is_withheld(item: Mapping[str, object]) -> bool:
+    val = item.get("value")
+    val_map = val if isinstance(val, Mapping) else None
+    for src in (item, val_map):
+        if src is None:
+            continue
+        if src.get("privacy_class") == "withhold" or src.get("privacy_ceiling") == "withhold":
+            return True
+    return False
+
+
+def _clean_snippet(raw: object, max_chars: int = 110) -> str:
+    if not isinstance(raw, str):
+        return ""
+    cleaned = re.sub(r"\s+", " ", raw.replace("\n", " ")).strip().rstrip("。；; ")
+    cleaned = cleaned.replace("。", "，").replace("；", "，").replace(";", "，")
+    if len(cleaned) > max_chars:
+        return cleaned[: max(1, max_chars - 1)].rstrip("，、 ") + "…"
+    return cleaned
+
+
+def _dedup_key(text: str) -> str:
+    body = _LEADING_TAG_RE.sub("", text).removeprefix("他：").strip()
+    return re.sub(r"\s+", "", body)[:22]
+
+
+def _parse_local_datetime(raw: object) -> datetime | None:
+    if isinstance(raw, datetime):
+        return raw if raw.tzinfo is not None and raw.utcoffset() is not None else None
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip()
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed
+
+
+def _parse_local_date(raw: object) -> date | None:
+    dt = _parse_local_datetime(raw)
+    if dt is not None:
+        return dt.astimezone(_SHANGHAI_TZ).date()
+    if isinstance(raw, date) and not isinstance(raw, datetime):
+        return raw
+    if isinstance(raw, str) and len(raw.strip()) == 10:
+        try:
+            return date.fromisoformat(raw.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _is_counterpart_subject(
+    item: Mapping[str, object],
+    *,
+    actor_ref: str | None = None,
+) -> bool:
+    def _is_excluded(ref: str) -> bool:
+        if not ref:
+            return True
+        if actor_ref and ref == actor_ref:
+            return True
+        if ref.startswith(("agent:", "npc:")) or ref == "actor:companion":
+            return True
+        return False
+
+    subj = _entry_field(item, "subject_ref")
+    if isinstance(subj, str) and subj.strip():
+        return not _is_excluded(subj.strip())
+    subj_refs = _entry_field(item, "subject_refs")
+    if isinstance(subj_refs, list) and subj_refs:
+        return any(isinstance(r, str) and not _is_excluded(r.strip()) for r in subj_refs)
+    return False
+
+
+def _resolve_prospective_date_window(
+    text: str,
+    spoken_date: date | None,
+    now_date: date | None,
+) -> tuple[int, str, date] | None:
+    """Resolve prospective date expressions within a [0..3] day follow-up/upcoming window."""
+    if not text or spoken_date is None or now_date is None or spoken_date > now_date:
+        return None
+    from ..plugins.memory_atlas.spontaneous_recall import _resolve_prospective_date_anchor
+
+    # Prevent "大后天" (+3d) from also matching its substring "后天" (+2d).
+    norm_text = text.replace("大后天", "3天后") if "大后天" in text else text
+    days_ago = (now_date - spoken_date).days
+    due_rank, due_tag = _resolve_prospective_date_anchor(norm_text, spoken_date, now_date)
+    if due_rank is not None:
+        if days_ago == 0:
+            due_tag = due_tag.replace("他0天前曾提过", "他今天曾提过")
+        return (due_rank, due_tag, now_date)
+
+    when_spoken = "今天" if days_ago == 0 else f"{days_ago}天前"
+    for offset, priority in ((-2, 3), (2, 4), (-3, 5), (3, 6)):
+        probe_date = now_date + timedelta(days=offset)
+        if spoken_date >= probe_date:
+            continue
+        p_rank, _ = _resolve_prospective_date_anchor(norm_text, spoken_date, probe_date)
+        if p_rank == 0:
+            if offset < 0:
+                tag = f"[{abs(offset)}天前刚过｜他{when_spoken}曾提过]"
+            else:
+                tag = f"[{offset}天后将至｜他{when_spoken}曾提过]"
+            return (priority, tag, probe_date)
+    return None
+
+
+def _round_robin_collect(
+    buckets: list[list[str]],
+    *,
+    limit: int,
+) -> list[str]:
+    out: list[str] = []
+    seen_keys: set[str] = set()
+    cursors = [0] * len(buckets)
+    while len(out) < limit:
+        progressed = False
+        for idx, bucket in enumerate(buckets):
+            while cursors[idx] < len(bucket):
+                cand = bucket[cursors[idx]]
+                cursors[idx] += 1
+                key = _dedup_key(cand)
+                if key and key in seen_keys:
+                    continue
+                if key:
+                    seen_keys.add(key)
+                out.append(cand)
+                progressed = True
+                break
+            if len(out) >= limit:
+                break
+        if not progressed:
+            break
+    return out
+
+
+def _extract_counterpart_recent_facts(
+    *,
+    full_materials: Mapping[str, object],
+    core_life_atlas: Mapping[str, object],
+    actor_ref: str | None,
+    limit: int = 4,
+) -> list[str]:
+    facts_out: list[str] = []
+    seen_keys: set[str] = set()
+    atlas_claims = core_life_atlas.get("counterpart_recent_claims_and_facts")
+    if isinstance(atlas_claims, list):
+        for raw in atlas_claims:
+            if not isinstance(raw, str):
+                continue
+            cleaned = _clean_snippet(raw, 120)
+            if not cleaned:
+                continue
+            key = _dedup_key(cleaned)
+            if key and key in seen_keys:
+                continue
+            if key:
+                seen_keys.add(key)
+            facts_out.append(cleaned)
+            if len(facts_out) >= limit:
+                return facts_out
+
+    for item in _mapping_items(full_materials.get("relevant_facts")):
+        if _is_withheld(item):
+            continue
+        status = _entry_field(item, "status")
+        if status not in {None, "active"}:
+            continue
+        if not _is_counterpart_subject(item, actor_ref=actor_ref):
+            continue
+        raw_text = _entry_field(item, "source_excerpt", "text", "summary")
+        cleaned = _clean_snippet(_LEADING_TAG_RE.sub("", str(raw_text or "")), 110)
+        if not cleaned:
+            continue
+        key = _dedup_key(cleaned)
+        if key and key in seen_keys:
+            continue
+        age = _entry_field(item, "occurred_age")
+        formatted = f"[{str(age).strip()}] {cleaned}" if isinstance(age, str) and age.strip() else cleaned
+        if key:
+            seen_keys.add(key)
+        facts_out.append(formatted[:120])
+        if len(facts_out) >= limit:
+            break
+    return facts_out
+
+
+def _extract_prospective_cues(
+    *,
+    full_materials: Mapping[str, object],
+    rd_rows: list[object],
+    now_local_date: date | None,
+    actor_ref: str | None,
+    limit: int = 3,
+) -> list[str]:
+    from ..plugins.memory_atlas.spontaneous_recall import _extract_prospective_anchor_clause
+
+    ranked: list[tuple[int, int, str]] = []
+    seq = 0
+
+    for mu in _mapping_items(full_materials.get("memory_understandings")):
+        if _is_withheld(mu):
+            continue
+        status = _entry_field(mu, "status")
+        if status not in {None, "active"}:
+            continue
+        facet = str(_entry_field(mu, "facet") or "").strip()
+        if not (facet == "prospective_concern" or facet.startswith("prospective")):
+            continue
+        summary = _clean_snippet(_entry_field(mu, "summary") or "", 100)
+        if not summary:
+            continue
+        spoken_date = _parse_local_date(
+            _entry_field(mu, "selected_at", "updated_at", "occurred_at", "created_at")
+        )
+        matched = (
+            _resolve_prospective_date_window(summary, spoken_date, now_local_date)
+            if now_local_date is not None and spoken_date is not None
+            else None
+        )
+        if matched is not None:
+            prio, tag, _probe_date = matched
+            ranked.append((prio, seq, f"{tag}{summary}"[:130]))
+        else:
+            date_tag = (
+                f"[前瞻线索·{spoken_date.strftime('%m-%d')}] "
+                if spoken_date is not None
+                else "[前瞻线索] "
+            )
+            ranked.append((2, seq, f"{date_tag}{summary}"[:130]))
+        seq += 1
+
+    if now_local_date is not None:
+        for item in _mapping_items(full_materials.get("relevant_facts")):
+            if _is_withheld(item):
+                continue
+            status = _entry_field(item, "status")
+            if status not in {None, "active"}:
+                continue
+            if not _is_counterpart_subject(item, actor_ref=actor_ref):
+                continue
+            raw_text = _entry_field(item, "source_excerpt", "text", "summary")
+            cleaned = _clean_snippet(_LEADING_TAG_RE.sub("", str(raw_text or "")).removeprefix("他："), 120)
+            if not cleaned:
+                continue
+            spoken_date = _parse_local_date(
+                _entry_field(item, "occurred_at", "occurred_to", "occurred_from", "updated_at", "committed_at")
+            )
+            matched = _resolve_prospective_date_window(cleaned, spoken_date, now_local_date)
+            if matched is None:
+                continue
+            prio, tag, probe_date = matched
+            clause = _clean_snippet(
+                _extract_prospective_anchor_clause(cleaned, spoken_date, probe_date),
+                84,
+            )
+            ranked.append((prio, seq, f"{tag}{clause}"[:130]))
+            seq += 1
+
+        for row in rd_rows:
+            if not isinstance(row, Mapping) or _is_withheld(row):
+                continue
+            if str(row.get("speaker") or "") != "counterpart":
+                continue
+            raw_txt = str(row.get("text") or "").strip()
+            if len(raw_txt) < 3 or raw_txt.startswith("[CQ:"):
+                continue
+            cleaned = _clean_snippet(raw_txt, 120)
+            spoken_date = _parse_local_date(row.get("occurred_at"))
+            matched = _resolve_prospective_date_window(cleaned, spoken_date, now_local_date)
+            if matched is None:
+                continue
+            prio, tag, probe_date = matched
+            clause = _clean_snippet(
+                _extract_prospective_anchor_clause(cleaned, spoken_date, probe_date),
+                84,
+            )
+            ranked.append((prio, seq, f"{tag}{clause}"[:130]))
+            seq += 1
+
+    ranked.sort(key=lambda item: (item[0], item[1]))
+    out: list[str] = []
+    seen_keys: set[str] = set()
+    for _, _, cue in ranked:
+        key = _dedup_key(cue)
+        if key and key in seen_keys:
+            continue
+        if key:
+            seen_keys.add(key)
+        out.append(cue)
+        if len(out) >= limit:
+            break
+    return out
+
+
+_NON_COMMITTED_EPISTEMIC_MODES = frozenset(
+    {"daydream", "wishlist", "imagination", "hypothetical", "non_committed"}
+)
+
+
+def _extract_counterpart_and_shared_understandings(
+    *,
+    full_materials: Mapping[str, object],
+    limit: int = 4,
+) -> list[str]:
+    buckets: dict[str, list[str]] = {
+        "counterpart_portrait": [],
+        "open_curiosity": [],
+        "shared_callback": [],
+        "shared_wishlist": [],
+        "relational_norms": [],
+        "relational_habit": [],
+    }
+    for mu in _mapping_items(full_materials.get("memory_understandings")):
+        if _is_withheld(mu):
+            continue
+        status = _entry_field(mu, "status")
+        if status not in {None, "active"}:
+            continue
+        facet = str(_entry_field(mu, "facet") or "").strip()
+        summary = _clean_snippet(_entry_field(mu, "summary") or "", 96)
+        if not facet or not summary:
+            continue
+        epistemic = str(
+            _entry_field(mu, "epistemic_mode", "epistemic_status", "namespace") or ""
+        ).strip().lower()
+        is_daydream = (
+            facet == "shared_wishlist"
+            or facet.startswith("shared_wishlist")
+            or epistemic in _NON_COMMITTED_EPISTEMIC_MODES
+        )
+        if facet == "shared_wishlist" or facet.startswith("shared_wishlist"):
+            buckets["shared_wishlist"].append(f"[共同畅想/非承诺白日梦] {summary}"[:120])
+        elif facet == "counterpart_portrait" or facet.startswith("counterpart"):
+            tag = "[对方印象/非承诺白日梦]" if is_daydream else "[对方印象]"
+            buckets["counterpart_portrait"].append(f"{tag} {summary}"[:120])
+        elif facet == "open_curiosity" or facet.startswith("curiosity"):
+            buckets["open_curiosity"].append(f"[悬着的好奇] {summary}"[:120])
+        elif facet == "shared_callback" or (
+            facet.startswith("shared") and not facet.startswith("shared_wishlist")
+        ):
+            tag = "[共同畅想/非承诺白日梦]" if is_daydream else "[共同老梗]"
+            buckets["shared_callback"].append(f"{tag} {summary}"[:120])
+        elif facet == "relational_norms" or facet.startswith("relational_norms"):
+            buckets["relational_norms"].append(f"[相处分寸] {summary}"[:120])
+        elif facet == "relational_habit" or facet.startswith("relational_habit"):
+            buckets["relational_habit"].append(f"[相处习惯] {summary}"[:120])
+
+    non_empty = [items for items in buckets.values() if items]
+    return _round_robin_collect(non_empty, limit=limit)
+
+
+def _extract_personal_taste_and_dilemmas(
+    *,
+    full_materials: Mapping[str, object],
+    now_dt: datetime | None,
+    limit: int = 4,
+) -> list[str]:
+    taste_buckets: dict[str, list[str]] = {
+        "personal_taste": [],
+        "personal_longing": [],
+        "cherished_object": [],
+    }
+    for mu in _mapping_items(full_materials.get("memory_understandings")):
+        if _is_withheld(mu):
+            continue
+        status = _entry_field(mu, "status")
+        if status not in {None, "active"}:
+            continue
+        facet = str(_entry_field(mu, "facet") or "").strip()
+        summary = _clean_snippet(_entry_field(mu, "summary") or "", 96)
+        if not facet or not summary:
+            continue
+        if facet == "personal_taste" or facet.startswith(("personal_taste", "aesthetic", "taste")):
+            taste_buckets["personal_taste"].append(f"[个人观点/审美] {summary}"[:120])
+        elif facet == "personal_longing" or facet.startswith("personal_longing"):
+            taste_buckets["personal_longing"].append(f"[心里小念头] {summary}"[:120])
+        elif facet == "cherished_object" or facet.startswith("cherished_object"):
+            taste_buckets["cherished_object"].append(f"[留心物件] {summary}"[:120])
+
+    unresolved_items: list[str] = []
+    for th in _mapping_items(full_materials.get("unresolved")):
+        if _is_withheld(th):
+            continue
+        status = _entry_field(th, "status")
+        if status not in {None, "open", "active", "pending"}:
+            continue
+        th_text = _entry_field(th, "summary", "topic", "text", "anchor_excerpt", "reason", "description", "title")
+        cleaned = _clean_snippet(str(th_text or ""), 96)
+        if cleaned:
+            unresolved_items.append(f"[未完心事/两难] {cleaned}"[:120])
+
+    pending_choices: list[str] = []
+    for plan in _mapping_items(full_materials.get("planned_activities")):
+        if _is_withheld(plan):
+            continue
+        status = _entry_field(plan, "status")
+        if status not in {None, "planned", "pending", "tentative", "undecided"}:
+            continue
+        window = _entry_field(plan, "scheduled_window")
+        if isinstance(window, Mapping) and now_dt is not None:
+            closes = _parse_local_datetime(window.get("closes_at"))
+            if closes is not None and (now_dt - closes).total_seconds() > 2 * 3600:
+                continue
+        intention = _entry_field(plan, "accepted_intention", "intention", "summary", "title", "activity_kind")
+        if isinstance(intention, Mapping):
+            intention = intention.get("text") or intention.get("summary") or intention.get("title")
+        cleaned = _clean_snippet(str(intention or ""), 96)
+        if cleaned:
+            pending_choices.append(f"[待定打算] {cleaned}"[:120])
+
+    _PENDING_WP_STATUSES = frozenset({"pending", "tentative", "undecided", "optional", "open"})
+    for entry in _mapping_items(full_materials.get("world_planning")):
+        if _is_withheld(entry):
+            continue
+        wp = entry.get("world_planning") if isinstance(entry.get("world_planning"), Mapping) else entry
+        if not isinstance(wp, Mapping) or _is_withheld(wp):
+            continue
+        for choice_key in ("pending_choices", "open_choices", "choices", "options"):
+            raw_choices = wp.get(choice_key)
+            if isinstance(raw_choices, list):
+                for ch in raw_choices:
+                    if isinstance(ch, str):
+                        ch_clean = _clean_snippet(ch, 96)
+                    elif isinstance(ch, Mapping) and not _is_withheld(ch):
+                        ch_clean = _clean_snippet(
+                            str(
+                                ch.get("summary")
+                                or ch.get("title")
+                                or ch.get("text")
+                                or ch.get("description")
+                                or ch.get("label")
+                                or ""
+                            ),
+                            96,
+                        )
+                    else:
+                        ch_clean = ""
+                    if ch_clean:
+                        pending_choices.append(f"[待定小选择] {ch_clean}"[:120])
+        upcoming = wp.get("upcoming")
+        if isinstance(upcoming, list):
+            for inst in upcoming:
+                if not isinstance(inst, Mapping) or _is_withheld(inst):
+                    continue
+                inst_status = str(inst.get("status") or "").strip().lower()
+                is_undecided = (
+                    inst_status in _PENDING_WP_STATUSES
+                    or inst.get("undecided") is True
+                    or inst.get("optional") is True
+                )
+                if not is_undecided:
+                    continue
+                if now_dt is not None:
+                    ends_at = _parse_local_datetime(inst.get("ends_at"))
+                    if ends_at is not None and ends_at < now_dt:
+                        continue
+                inst_text = _clean_snippet(
+                    str(inst.get("summary") or inst.get("title") or inst.get("description") or inst.get("text") or ""),
+                    96,
+                )
+                if inst_text:
+                    pending_choices.append(f"[待定安排] {inst_text}"[:120])
+        wp_status = str(wp.get("status") or "").strip().lower()
+        if wp_status in _PENDING_WP_STATUSES:
+            wp_text = _clean_snippet(
+                str(wp.get("summary") or wp.get("title") or wp.get("description") or wp.get("text") or ""),
+                96,
+            )
+            if wp_text:
+                pending_choices.append(f"[待定安排] {wp_text}"[:120])
+
+    taste_combined = _round_robin_collect(
+        [sub for sub in taste_buckets.values() if sub],
+        limit=limit,
+    )
+    all_buckets: list[list[str]] = []
+    if taste_combined:
+        all_buckets.append(taste_combined)
+    if unresolved_items:
+        all_buckets.append(unresolved_items)
+    if pending_choices:
+        all_buckets.append(pending_choices)
+    return _round_robin_collect(all_buckets, limit=limit)
+
+
+def _build_latent_impulse_task_prompt(purpose: str) -> str:
+    if purpose == "proactive_contact":
+        return (
+            "此刻是你过自己日常时脑海里掠过念头的瞬间。人在同一刻往往会同时浮现 4 种彼此正交的真实潜念："
+            "① 当下轻分享 / 纯废话 / 吃瓜钩子：纯粹零负担甩一句闲话、新鲜见闻/照片（shareable_visual_moments、fresh_browsed_tidbit）、自己的回访念头（scheduled_come_back）、2分钟内可撤回的刚发消息（recallable_own_messages），或先抛半句吊胃口的悬念钩子（不强行在结尾拐回敲打关系）；"
+            "② 惦记对方 / 好奇近况 / 续旧梗畅想：仅当上下文确有时间线索（prospective_cues）、对方近期事（counterpart_recent_facts）或共享记忆与畅想（counterpart_and_shared_understandings，其中白日梦畅想不算既定承诺）时，顺口问一句进展或接茬（无真实线索绝不硬凑尬问）；"
+            "③ 内心倾诉 / 观点碰撞 / 二选一求助：当你眼下确有真实烦心两难、审美观点槽点、未拍板小纠结（personal_taste_and_dilemmas）或借热点想听对方看法时，自然吐露或抛过来让他参谋；"
+            "④ 沉默克制 / 专注眼前生活：懒得打扰、正忙自己或此刻不想先开口，安心把念头按下去选沉默。"
+            "注意分清主体与倾诉：你自己的学业、社团、兼职排班、室友与家事属于你自己的生活，不要把该找老师/同学跑腿办手续的事误当成对方是当事人；但这不代表不能找朋友聊心事——遇到真实委屈、小两难、未拍板的日常二选一或想碰撞观点时，向他吐槽倾诉或问一句意见完全自然。"
+            "请站在“我”的真实处境里，列出 4 种彼此明显不同、此刻真实可能掠过心头的具体潜念（每条一句平实第一人称大白话，不写心理学术语或格言口号），"
+            "并标上你直觉中每种潜念出现的概率权重 weight（总和约 1.0，覆盖高频惯性到低频长尾）。"
+            '只返回严格 JSON：{"candidates":[{"id":"c1","weight":0.40,"impulse":"..."},...]}'
+        )
+    return (
+        "此刻是你独处回想近期一段人际往来与生活经历的瞬间。人静下来复盘时，脑子里往往会同时掠过 4 种彼此正交的真实角度："
+        "① 惯性务实（维持现状、随时间淡化翻篇或把心思收回自己眼前生活）；"
+        "② 自我保护与戒备（对边界、敷衍、失约或不确定性的警惕与距离感）；"
+        "③ 跨回合复盘后的预测误差改观（回头串联几次真实细节，发现对方比自己先前低预期更靠谱/记得住小事，或冷静后看到自己也有冲动之处而心软，也可能是印证了确实不太靠谱）；"
+        "④ 与普通社交对象之间的质性区别感（诚实审视对方在你心里的位置——是仍属普通搭子、信赖朋友、由衷敬佩、暗中较劲，还是在真实相处里悄然冒出的微妙偏爱、惦记、心动与想靠近；绝不脱离真实聊天硬凑感情）。"
+        "注意分清主体：把你对身边室友/同学的事与对聊天对象的事分清，不要张冠李戴。"
+        "请站在“我”的真实处境里，写出 4 种彼此明显不同、此刻真实可能浮现的具体内心角度（每条一句平实第一人称大白话，不写心理学术语或格言口号），"
+        "并标上你直觉中每种角度的概率权重 weight（总和约 1.0，覆盖高频惯性到低频长尾）。"
+        '只返回严格 JSON：{"candidates":[{"id":"c1","weight":0.40,"impulse":"..."},...]}'
+    )
+
+
 def _compact_sampling_context(
     *,
     purpose: str,
@@ -126,6 +669,7 @@ def _compact_sampling_context(
     inner_continuity_narrative: str,
     core_life_atlas: Mapping[str, object],
     logical_time_iso: str,
+    actor_ref: str | None = None,
 ) -> dict[str, object]:
     recent_dialogue: list[dict[str, str]] = []
     raw_rd = full_materials.get("recent_dialogue")
@@ -175,6 +719,32 @@ def _compact_sampling_context(
             for v in vals[:2]:
                 if isinstance(v, str) and v.strip():
                     arcs.append(v.strip()[:160])
+
+    now_dt = _parse_local_datetime(logical_time_iso)
+    now_local_date = _parse_local_date(logical_time_iso)
+
+    counterpart_recent_facts = _extract_counterpart_recent_facts(
+        full_materials=full_materials,
+        core_life_atlas=core_life_atlas,
+        actor_ref=actor_ref,
+        limit=4,
+    )
+    prospective_cues = _extract_prospective_cues(
+        full_materials=full_materials,
+        rd_rows=rd_rows,
+        now_local_date=now_local_date,
+        actor_ref=actor_ref,
+        limit=3,
+    )
+    counterpart_and_shared = _extract_counterpart_and_shared_understandings(
+        full_materials=full_materials,
+        limit=4,
+    )
+    personal_taste_and_dilemmas = _extract_personal_taste_and_dilemmas(
+        full_materials=full_materials,
+        now_dt=now_dt,
+        limit=4,
+    )
 
     shareable_moments: list[str] = []
     raw_moms = full_materials.get("moments_i_can_share")
@@ -276,6 +846,14 @@ def _compact_sampling_context(
         "recent_dialogue": recent_dialogue,
         "salient_memories": arcs[:4],
     }
+    if counterpart_recent_facts:
+        ctx_payload["counterpart_recent_facts"] = counterpart_recent_facts
+    if prospective_cues:
+        ctx_payload["prospective_cues"] = prospective_cues
+    if counterpart_and_shared:
+        ctx_payload["counterpart_and_shared_understandings"] = counterpart_and_shared
+    if personal_taste_and_dilemmas:
+        ctx_payload["personal_taste_and_dilemmas"] = personal_taste_and_dilemmas
     if scheduled_revisits:
         ctx_payload["scheduled_come_back"] = scheduled_revisits[:2]
     if recallable_msgs:
@@ -331,37 +909,16 @@ async def sample_latent_impulse_spotlight(
         lead_parts.append("说话方式：\n" + sp)
     lead = ("\n\n".join(lead_parts) + "\n\n") if lead_parts else ""
 
-    if purpose == "proactive_contact":
-        task_prompt = (
-            "此刻是你过自己日常时脑海里掠过念头的瞬间。人在同一刻往往会有多种完全不同的真实潜念——"
-            "既包括最顺手的日常惯性或懒得打扰，也包括平时不容易直接表露的微妙念头、试探、嘴硬、惦记、突然心软或别扭；"
-            "若上下文里带着你自己留下的回访念头（scheduled_come_back，比如刚下课/忙完想回来接着聊或补一句）或2分钟内可撤回的刚发消息（recallable_own_messages），可自然把它们算作眼前真实选项之一；"
-            "若上下文里眼前刚好有可拍/可发的生活画面（shareable_visual_moments）或刚刷到的好笑/槽点内容（fresh_browsed_tidbit），"
-            "也可自然包含纯粹零负担、前言不搭后语甩一句或随手拍一张图/发条短语音分享此刻好玩瞬间的轻念头（眼前没有新鲜画面时不必硬凑）。"
-            "注意分清主体：你自己的学业、社团、兼职排班、室友与家事属于你自己的生活，聊天对象不是当事人也未必知情，不要把该找老师/同学处理的事混成找他。"
-            "请站在“我”的真实处境里，列出 4 种彼此明显不同、此刻真实可能掠过心头的具体潜念（每条一句平实第一人称大白话，不写心理学术语或格言口号），"
-            "并标上你直觉中每种潜念出现的概率权重 weight（总和约 1.0，覆盖高频惯性到低频长尾）。"
-            '只返回严格 JSON：{"candidates":[{"id":"c1","weight":0.40,"impulse":"..."},...]}'
-        )
-    else:
-        task_prompt = (
-            "此刻是你独处回想近期一段人际往来与生活经历的瞬间。人静下来复盘时，脑子里往往会同时掠过 4 种彼此正交的真实角度："
-            "① 惯性务实（维持现状、随时间淡化翻篇或把心思收回自己眼前生活）；"
-            "② 自我保护与戒备（对边界、敷衍、失约或不确定性的警惕与距离感）；"
-            "③ 跨回合复盘后的预测误差改观（回头串联几次真实细节，发现对方比自己先前低预期更靠谱/记得住小事，或冷静后看到自己也有冲动之处而心软，也可能是印证了确实不太靠谱）；"
-            "④ 与普通社交对象之间的质性区别感（诚实审视对方在你心里的位置——是仍属普通搭子、信赖朋友、由衷敬佩、暗中较劲，还是在真实相处里悄然冒出的微妙偏爱、惦记、心动与想靠近；绝不脱离真实聊天硬凑感情）。"
-            "注意分清主体：把你对身边室友/同学的事与对聊天对象的事分清，不要张冠李戴。"
-            "请站在“我”的真实处境里，写出 4 种彼此明显不同、此刻真实可能浮现的具体内心角度（每条一句平实第一人称大白话，不写心理学术语或格言口号），"
-            "并标上你直觉中每种角度的概率权重 weight（总和约 1.0，覆盖高频惯性到低频长尾）。"
-            '只返回严格 JSON：{"candidates":[{"id":"c1","weight":0.40,"impulse":"..."},...]}'
-        )
+    task_prompt = _build_latent_impulse_task_prompt(purpose)
 
+    snap_actor = str(getattr(snapshot, "actor_ref", "") or "").strip() or None
     compact_ctx = _compact_sampling_context(
         purpose=purpose,
         full_materials=full_mats,
         inner_continuity_narrative=narrative,
         core_life_atlas=atlas,
         logical_time_iso=lt_iso,
+        actor_ref=snap_actor,
     )
     messages = [
         {"role": "system", "content": lead + task_prompt},
