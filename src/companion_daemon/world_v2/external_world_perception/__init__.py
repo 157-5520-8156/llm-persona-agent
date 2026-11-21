@@ -56,10 +56,12 @@ from .nws import NwsAlertsAdapter
 from .production_attention import (
     CapsuleBackedLiveAttentionContextPort,
     CapsuleBackedShadowAttentionContextPort,
+    INTEREST_ATTENTION_UNDERSTANDING_FACETS,
     LedgerPublicInformationChannelPort,
     LiveAttentionChannelPort,
     PUBLIC_INFORMATION_CAPABILITY_ID_PREFIX,
     StaticLiveAttentionChannelPort,
+    collect_interest_and_lead_attention_items,
     public_information_capability_id,
 )
 from .registry import (
@@ -95,6 +97,7 @@ __all__ = [
     "ExternalPerceptionSourceRegistration",
     "ExternalPerceptionSourceRegistry",
     "ExternalPerceptionDeployment",
+    "INTEREST_ATTENTION_UNDERSTANDING_FACETS",
     "LicensedEvidenceView",
     "LiveAttentionRuntime",
     "LiveAttentionChannelPort",
@@ -135,6 +138,7 @@ __all__ = [
     "build_production_source_profiles",
     "build_external_world_perception_deployment",
     "canonical_source_registry_content_hash",
+    "collect_interest_and_lead_attention_items",
     "load_external_perception_source_registry",
     "public_information_capability_id",
 ]

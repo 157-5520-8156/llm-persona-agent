@@ -3,7 +3,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 from datetime import datetime
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from ..safe_yaml import load_yaml_text
 from .schema_core import FrozenModel
 _DEFAULT_WORLD_SEED_PATH = Path(__file__).resolve().parents[3] / "configs" / "world_seed.yaml"
@@ -24,7 +24,7 @@ def known_seed_location_refs() -> frozenset[str]:
         and item["location_ref"]
     )
 class LifeIntentDraft(FrozenModel):
-    execution_scope: Literal["self_directed"]
+    execution_scope: Literal["self_directed"] = "self_directed"
     intention: str = Field(min_length=1, max_length=480)
     start_after_seconds: int = Field(ge=0, le=86400)
     duration_seconds: int = Field(ge=60, le=21600)
@@ -36,6 +36,18 @@ class LifeIntentDraft(FrozenModel):
         pattern=r"^[a-z0-9][a-z0-9:._-]{0,255}$",
         exclude_if=lambda value: value is None,
     )
+    @field_validator("intention", mode="before")
+    @classmethod
+    def _strip_intention_outer_whitespace(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip()
+        return value
+    @field_validator("location_ref", mode="before")
+    @classmethod
+    def _normalize_blank_location_ref(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
     @model_validator(mode="after")
     def intention_is_not_empty(self) -> "LifeIntentDraft":
         if not self.intention.strip() or self.intention != self.intention.strip():
@@ -43,7 +55,11 @@ class LifeIntentDraft(FrozenModel):
         if self.location_ref is not None:
             known = known_seed_location_refs()
             if self.location_ref not in known:
-                raise ValueError("life_intent location_ref must be a known seed location")
+                allowed = ", ".join(sorted(known))
+                raise ValueError(
+                    "life_intent location_ref must be omitted (null) or a known seed location"
+                    + (f" ({allowed})" if allowed else "")
+                )
         return self
 class LifeIntentPayload(LifeIntentDraft):
     actor_ref: str = Field(min_length=1, max_length=512)

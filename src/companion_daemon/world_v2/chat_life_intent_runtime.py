@@ -150,7 +150,13 @@ def derive_chat_life_plan(*, state, world_id: str, proposal_id: str, owner_actor
             opens_at=starts, closes_at=starts + timedelta(seconds=intent.duration_seconds)
         ),
         participant_refs=(),
-        location_ref=intent.location_ref,
+        # Self-directed chat life intents do not bind an external availability
+        # snapshot, so PlanStateProjection must leave location_ref unset (matching
+        # day_open_life_intent_runtime and world_life_intent_runtime) to avoid
+        # permanently blocking ActivityOpeningCatalog on location_authority_binding.
+        # Any character-authored location_ref remains preserved in the audited
+        # LifeIntentPayload and ChatLifePlanMaterial.
+        location_ref=None,
         privacy_class="private",
         owner_actor_ref=owner_actor_ref,
     )
@@ -196,6 +202,7 @@ def validate_chat_life_plan_event(
 class ChatLifePlanMaterial:
     character_intention: str
     origin: ChatLifeIntentOrigin
+    location_ref: str | None = None
 class ChatLifeIntentRuntime:
     def __init__(self, *, ledger, owner_actor_ref: str) -> None:
         if not owner_actor_ref:
@@ -289,7 +296,9 @@ class ChatLifeIntentRuntime:
             owner_actor_ref=self._owner,
         )
         return ChatLifePlanMaterial(
-            character_intention=intent.intention, origin=payload.chat_intent_origin
+            character_intention=intent.intention,
+            origin=payload.chat_intent_origin,
+            location_ref=intent.location_ref,
         )
 class CompositeActivityPlanMaterialReader:
     def __init__(self, *readers) -> None:

@@ -346,7 +346,9 @@ class SQLiteWorldPerceptionHub:
                 observed_at=observed_at
             )
             if attention_result is not None:
-                return attention_result
+                return self._merge_attention_result(
+                    attention_result, observed_at=observed_at
+                )
         due = self._due_sources(observed_at)
         if due:
             source_id = due[0]
@@ -402,7 +404,9 @@ class SQLiteWorldPerceptionHub:
                 observed_at=observed_at
             )
             if attention_result is not None:
-                return attention_result
+                return self._merge_attention_result(
+                    attention_result, observed_at=observed_at
+                )
         embedding_jobs = self._due_embedding_jobs(observed_at)
         if embedding_jobs:
             return await self._advance_embedding_job(
@@ -414,6 +418,23 @@ class SQLiteWorldPerceptionHub:
             progressed_units=0,
             next_wake_at=self._next_wake_at(),
             more_due=False,
+        )
+    def _merge_attention_result(
+        self,
+        attention_result: PerceptionAdvanceResult,
+        *,
+        observed_at: datetime,
+    ) -> PerceptionAdvanceResult:
+        hub_wake = self._next_wake_at()
+        next_wake = min(
+            (item for item in (attention_result.next_wake_at, hub_wake) if item is not None),
+            default=None,
+        )
+        return attention_result.model_copy(
+            update={
+                "next_wake_at": next_wake,
+                "more_due": attention_result.more_due or self._has_due_work(observed_at),
+            }
         )
     def _has_due_work(self, observed_at: datetime) -> bool:
         return bool(

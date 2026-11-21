@@ -102,6 +102,77 @@ def _extract_raw_netizen_flavor(licensed_summary: str) -> str:
     return " ｜ ".join(bits)
 
 
+_CULTURE_EDITORIAL_SIGNAL_KINDS = frozenset(
+    {
+        "publisher_literary_essay_signal",
+        "publisher_culture_signal",
+        "publisher_culture_opinion_signal",
+        "publisher_lifestyle_culture_signal",
+    }
+)
+_SOCIAL_LIFE_SIGNAL_KINDS = frozenset(
+    {
+        "publisher_social_life_signal",
+        "publisher_news_signal",
+        "publisher_public_service_signal",
+    }
+)
+
+
+def _extract_editorial_excerpt(
+    licensed_summary: str,
+    *,
+    headline: str = "",
+    subjective_summary: str = "",
+) -> str:
+    """Extract a concise, single-clause excerpt from non-Bilibili editorial RSS/API summaries."""
+    text = str(licensed_summary or "").strip()
+    if not text:
+        return ""
+    cleaned = (
+        re.sub(r"\s+", " ", text)
+        .replace("。", "，")
+        .replace("；", "，")
+        .replace(";", "，")
+        .strip("，；; ")
+    )
+    if len(cleaned) < 8:
+        return ""
+    if cleaned == headline or cleaned == subjective_summary or (headline and cleaned in headline):
+        return ""
+    if subjective_summary and cleaned in subjective_summary:
+        return ""
+    if len(cleaned) > 64:
+        cleaned = cleaned[:63].rstrip("，、 ") + "…"
+    return cleaned
+
+
+def _external_source_epistemic_note(
+    item: Mapping[str, object],
+    *,
+    has_bilibili_flavor: bool,
+) -> str:
+    """Return accurate source-attribution framing based on structured source metadata."""
+    source_id = str(item.get("source_id") or "").strip().casefold()
+    signal_kind = str(item.get("signal_kind") or "").strip().casefold()
+    if (
+        has_bilibili_flavor
+        or signal_kind == "bilibili_popular_video"
+        or "bilibili" in source_id
+    ):
+        return "刚刷到的视频见闻（UP主与网友内容，非自己亲身遭遇），无关不必硬插，聊起兴或对上茬再自然带一句"
+    if signal_kind in _CULTURE_EDITORIAL_SIGNAL_KINDS or source_id.startswith("cn.culture."):
+        return "刚刷到的书影/文化见闻（作者与媒体内容，非自己亲身遭遇），无关不必硬插，聊起兴或对上茬再自然带一句"
+    if signal_kind in _SOCIAL_LIFE_SIGNAL_KINDS or source_id.startswith(
+        ("cn.life.", "cn.news.", "cn.gov.")
+    ):
+        return "刚刷到的生活/社会观察（媒体与作者内容，非自己亲身遭遇），无关不必硬插，聊起兴或对上茬再自然带一句"
+    if not source_id and not signal_kind:
+        # Legacy perception items without source metadata default to general external framing
+        return "刚刷到的外界见闻（外部作者与网友内容，非自己亲身遭遇），无关不必硬插，聊起兴或对上茬再自然带一句"
+    return "刚刷到的外界见闻（外部来源内容，非自己亲身遭遇），无关不必硬插，聊起兴或对上茬再自然带一句"
+
+
 def _walking_in_recent_browsed_tidbit(
     *,
     perception: object = None,
@@ -128,6 +199,8 @@ def _walking_in_recent_browsed_tidbit(
             bool(headline)
             or bool(item.get("subjective_summary"))
             or bool(item.get("influence_id"))
+            or bool(item.get("source_id"))
+            or bool(item.get("signal_kind"))
             or src_ref.startswith("life-influence:external-perception:")
         )
         if not is_external or (not headline and not subj_sum):
@@ -150,17 +223,35 @@ def _walking_in_recent_browsed_tidbit(
         )
         if len(sum_clean) > 72:
             sum_clean = sum_clean[:71].rstrip("，、 ") + "…"
+        may_quote = item.get("may_quote") is not False
         raw_netizen = (
             _extract_raw_netizen_flavor(licensed_summary)
-            if licensed_summary and item.get("may_quote") is not False
+            if licensed_summary and may_quote
             else ""
         )
-        flavor_tail = f"；网友原话：{raw_netizen}" if raw_netizen else ""
+        editorial_excerpt = (
+            _extract_editorial_excerpt(
+                licensed_summary,
+                headline=headline_clean,
+                subjective_summary=sum_clean,
+            )
+            if (not raw_netizen and licensed_summary and may_quote)
+            else ""
+        )
+        if raw_netizen:
+            flavor_tail = f"；网友原话：{raw_netizen}"
+            bare_flavor = f"（网友原话：{raw_netizen}）"
+        elif editorial_excerpt:
+            flavor_tail = f"；原文摘录：{editorial_excerpt}"
+            bare_flavor = f"（原文摘录：{editorial_excerpt}）"
+        else:
+            flavor_tail = ""
+            bare_flavor = ""
         if headline_clean and sum_clean and headline_clean not in sum_clean:
             combined = f"{headline_clean}（{sum_clean}{flavor_tail}）"
         else:
             base_body = sum_clean or headline_clean
-            combined = f"{base_body}（网友原话：{raw_netizen}）" if raw_netizen else base_body
+            combined = f"{base_body}{bare_flavor}" if bare_flavor else base_body
         chat_origin = _find_chat_to_life_origin(
             item,
             cause_raw=headline,
@@ -184,7 +275,7 @@ def _walking_in_recent_browsed_tidbit(
         status_note = (
             "此前已在聊天提过，勿重复提"
             if is_shared
-            else "刚刷到的视频见闻（UP主与网友内容，非自己亲身遭遇），无关不必硬插，聊起兴或对上茬再自然带一句"
+            else _external_source_epistemic_note(item, has_bilibili_flavor=bool(raw_netizen))
         )
         clause = f"手边刚刷到的闲事：{chat_origin}{combined}（{status_note}）"
         if is_shared:
