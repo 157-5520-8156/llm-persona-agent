@@ -105,14 +105,14 @@
 
 | 勾选 | ID | 机制名称 | 扩展性 | 验真断点（源码 + `epoch2` 铁证） | 归属波次 |
 |---|---|---|---|---|---|
-| `[ ]` | **B01** | **记忆整理 19:1 偏食饿死对方切面** | `[可扩展底座]` | `epoch2` `898 自身 vs 48 对方`，`counterpart_portrait / prospective_concern / open_curiosity / personal_taste / shared_callback` 近空 | **Wave A1** |
-| `[ ]` | **B02** | **主动潜念采样漏喂对方与观点、且误压倾诉** | `[可扩展底座]` | `latent_impulse_sampling.py:171-345` 漏传对方近期事实与理解切面，第 341 行副作用压抑向朋友吐露/商量；主动分享易滑向敲打关系 | **Wave A2** |
+| `[x]` | **B01** | **记忆整理 19:1 偏食饿死对方切面** | `[可扩展底座]` | **✅ 已修复 (`92b9c836`)**：`balanced_memory_batch` 改为 `counterpart_dyadic / self_world` 物理分桶 + 未确认对方候选优先排序；在真实 `epoch2` 759 条活跃候选（721 自身 vs 38 对方）上实测抽批达 **`8/8 (100%)` 对方/双向候选**（200 项单测全绿） | **Wave A1 ✅** |
+| `[x]` | **B02** | **主动潜念采样漏喂对方与观点、且误压倾诉** | `[可扩展底座]` | **✅ 已修复 (`48d91097`, `3fec2996`)**：`latent_impulse_sampling.py` 补全 `counterpart_recent_facts / prospective_cues / counterpart_and_shared_understandings / personal_taste_and_dilemmas`，解除第 341 行误压倾诉并加事实防虚构约束；真机 DeepSeek 实测自然产出“周末旧书市和社团聚餐撞车找他帮选”（572 项单测全绿） | **Wave A2 ✅** |
 | `[ ]` | **B03** | **NPC 生态停摆 + 连续剧追更钩子 + 主角→NPC 独立慢关系** | `[可扩展底座]` | `NpcRegistered=37`（至 11/21），但 **`NpcStateChanged` 自 2026-10-24 停摆**；缺动态 NPC 连续剧追更钩子、NPC 间弱关系联动与主角→NPC 独立慢关系 | **Wave B1** |
 | `[ ]` | **B04** | **生活照 35/35 `declined` + 视觉证据 70% 空心化 + 三层影像语言 + 评价回流** | `[可扩展底座]` | 最近 10 条 `ImageEvidenceDeclared` 中 **7 条 `env=None, objs=[], body_detail=None`**，角色实测吐槽不想发带脸自拍只愿发后脑勺；另需融入手机影像三层表演语言（M6）与照片被评价后的情绪/记忆回流（B46/S9） | **Wave C1** |
 | `[ ]` | **B05** | **跨模态武器库线上沉睡 + 双向撤回闭环** | `[独立子机制]` | 1,013 泡中 `voice=5 / sticker=4 / cq_reply=1 / poke=1 / reaction=0 / recall=0`；出站撤回 0 触发，入站 `friend_recall` 微反应与日常语音质地未闭环 | **Wave C2** |
 | `[ ]` | **B06** | **外界感知 16 源只开 1 源 + 兴趣↔外界感知双向演化** | `[可扩展底座]` | 16 源中 15 个关闭，仅剩 B 站热门前 20；缺贴合人设的书影/文化/社会观察公共源，且感知候选尚未读取她动态演化的个人兴趣 | **Wave B2** |
 | `[ ]` | **B07** | **方向 1 异步闭环（课后 `come_back` / 真 `silent` / 5–8 泡情绪爆发）** | `[可扩展底座]` | `reconsideration` 已有 `ExpressionRepinReserved=21`；但课后 `come_back` 缺线上投递实证、真 `silent` 终态与极情绪 5–8 连发仍为 0 | **Wave C3** |
-| `[ ]` | **B08** | **反思只动认知/慢变量、不同步动情绪（“越想越气/释怀”）** | `[可扩展底座]` | `private_impression_producer.py` 尚不在同一次调用零成本同步产出 `affect_transition`；且需对称验收 5:1 正向微互动复利复盘（M7） | **Wave A3** |
+| `[x]` | **B08** | **反思只动认知/慢变量、不同步动情绪（“越想越气/释怀”）** | `[可扩展底座]` | **✅ 已修复 (`56ea66b9`)**：`private_impression_producer.py` + `structured_role.py` + `production_turn_application.py` 零额外调用接入可选 `affect_transition` 并走 `AffectAcceptanceRuntime` 落账；真实 `epoch2` 成功提取 `active_affect_heads`，真机 DeepSeek Cold-Writer 实测自然产出“越想越委屈” `resentment 4200→5800`（451 项单测含 5:1 正向复盘全绿） | **Wave A3 ✅** |
 | `[ ]` | **B09** | **检索时间分桶 + 长对话 Episode 切片过碎（45min / 8 行）** | `[可扩展底座]` | `recall_index.py` 缺时间分桶/中文重排资格验证/通用展开；`recall_corpus.py:116-119` 8 行上限冲散深夜深谈/吵架弧线 | **Wave D1** |
 | `[ ]` | **B10** | **`we_are` 关系明示稀缺 + 亲密内容级双方同意合同（B57/B61）** | `[独立子机制]` | `WORLD_V2_ADULT_MEDIA_ENABLED=true`，但缺正式 Adult Eligibility 与内容级双方同意合同 | **Wave C3** |
 | `[ ]` | **B11** | **前缀缓存防腐烂 CI 守卫 + 缓存命中率归因看板** | `[可扩展底座]` | 近 14 天账单真正大头在 `proactive_contact`（0–21.6%）、`world_stimulus`（~19%）与 `inbound_turn`（65.3%），缺“两轮前缀逐字节一致”CI 守卫 | **Wave D2** |
@@ -123,10 +123,10 @@
 
 | 勾选 | ID | 机制名称 | 扩展性 | 承载的永恒设计思路（母库坐标） | 与现行架构完全兼容的落地方式 | 归属波次 |
 |---|---|---|---|---|---|---|
-| `[ ]` | **N01** | **前瞻性记忆线索唤醒器（Prospective Cue Projection）** | `[可扩展底座]` | `#21`, `B48/B50`, `Pro-Memory` | 将 `prospective_concern` 转为带时间窗的只读客观线索，1–3 天空闲期投影进 `ambient_presence`；问不问归角色 | **Wave A2** |
-| `[ ]` | **N02** | **潜思蓄水池 + 四路正交潜念抽签 + 悬念讲瓜/二选一求助视野** | `[可扩展底座]` | `#1/#10/#12/#19`, `Inner Thoughts` | 升级 `latent_impulse_sampling.py` 为四路正交视角（轻废话分享 / 惦记对方 / 两难与观点 / 沉默，自赋 `p^0.75`）；保留未拍板小纠结供参谋，释放先甩半句钩子再讲瓜节奏 | **Wave A2 / B2** |
-| `[ ]` | **N03** | **已发出自身表达的事后回流（Delivered Self-Expression Aftermath）** | `[可扩展底座]` | `#15`, `B32/B36`, `S10` | 高张力回复/玩笑发出后合法接入事后自省与 2 分钟撤回窗机会（防自循环冷却），支持真后悔、撤回重发或补台阶 | **Wave A3** |
-| `[ ]` | **N04** | **共同畅想切面（`shared_wishlist`）+ 想象/梦境隔离命名空间** | `[可扩展底座]` | `C8`, §11.8 想象命名空间 | 在 `memory_understandings` 增设 `shared_wishlist` 并隔离梦境/假设/未来畅想（绝不混同硬承诺与事实），接入 `spontaneous_recall` | **Wave A1** |
+| `[x]` | **N01** | **前瞻性记忆线索唤醒器（Prospective Cue Projection）** | `[可扩展底座]` | `#21`, `B48/B50`, `Pro-Memory` | **✅ 已落地 (`48d91097`)**：`latent_impulse_sampling.py` 与 `proactive_action.py` 0–3 天时间窗只读投影 `prospective_cues`（含“大后天/后天”防误匹配），真机实测精准提取 `[今日到点｜他1天前曾提过今天]明天下午三点开题答辩` | **Wave A2 ✅** |
+| `[x]` | **N02** | **潜思蓄水池 + 四路正交潜念抽签 + 悬念讲瓜/二选一求助视野** | `[可扩展底座]` | `#1/#10/#12/#19`, `Inner Thoughts` | **✅ 已落地 (`48d91097`, `3fec2996`)**：主动潜念升级为四路正交视角（轻分享/惦记对方/倾诉求助/沉默，`p^0.75` 自赋权重）+ 严格防虚构约束，真机实测自然选中“周末旧书市/聚餐撞车找他帮选” | **Wave A2 ✅** |
+| `[x]` | **N03** | **已发出自身表达的事后回流（Delivered Self-Expression Aftermath）** | `[可扩展底座]` | `#15`, `B32/B36`, `S10` | **✅ 已落地 (`56ea66b9`)**：新增 `self_expression_aftermath.py` 并注册进 `world_stimulus / vertical_registry / reducers / appraisal_proposal_compiler / production_turn_application`；零关键词高张力门控、25..600s 窗口含 120s 撤回窗提示、对方回复即取消、防自循环血缘锁与 30m 冷却（12/12 专项 E2E 与冷重放全绿，`epoch2` 平常消息零误触） | **Wave A3 ✅** |
+| `[x]` | **N04** | **共同畅想切面（`shared_wishlist`）+ 想象/梦境隔离命名空间** | `[可扩展底座]` | `C8`, §11.8 想象命名空间 | **✅ 已落地 (`92b9c836`, `b9395be8`)**：`memory_consolidation / memory_atlas / spontaneous_recall / structured_role` 全链路接入 `shared_wishlist` 与 `[共同白日梦/未定畅想，非已定日程]` 非事实隔离标签（`audit_slim4_context_health` 0 违规） | **Wave A1 ✅** |
 | `[ ]` | **N05** | **两人专属日期稀疏记忆触点（生日/相识/共同记忆周年）** | `[独立子机制]` | `B70`（常规节日已由 `b858687a` 落地） | 增量挂在已有 `_calendar_day_phrase` 上，低频投影进 `ambient_presence`，不写死祝福模板 | **Wave B3** |
 | `[ ]` | **N06** | **可修正自我认识层（`self_narrative`）** | `[可扩展底座]` | `B76`, §11.8 自我叙事 | 在 `MemoryUnderstanding` 内建立可被新经历修正/推翻的 `self_narrative` 切面，与静态 `character.yaml` 解耦 | **Wave B3** |
 | `[ ]` | **N07** | **动态学习并收藏用户表情包（`collect_sticker` + `sticker_note`）** | `[独立子机制]` | `#26`, `qq-agent-expression` | 复用现有 `qwen3-vl-plus` 视觉理解，允许角色自主收藏用户梗图、写用法笔记并做常用+探索轮换 | **Wave C2** |
@@ -136,8 +136,8 @@
 | `[ ]` | **N11** | **原文窗滑出无缝消化不变式 + 远期记忆有损颗粒度褪色** | `[可扩展底座]` | M1 病灶 2, M5 自传体褪色, `B73–B74` | 弃旧四层日记金字塔；守住滑出原文窗前必已被 `MemoryUnderstanding` 消化，并区分“近忆清晰原文”与“远忆情绪残片”，自然支持记岔承认与诚实问回来 | **Wave D1** |
 | `[ ]` | **N14** | **双向因果渗透（Counterpart → World）+ 边聊边做 `life_intent` 闭环** *(方向 7 核心)* | `[可扩展底座]` | `S13`, M4 能力四, §11.7 用户↔生活 | 让用户随口安利的电影/书/店/UP、C5 给出的建议，能自然作为低干扰客观线索流入她的离线 `world_outlook` / `external_perception` / `life_intent`（看/去/采纳或拒绝全由她自主），并把“聊着聊着突然决定下楼买东西/倒水”的即时 `life_intent` 跑通线上实证 | **Wave B2** |
 | `[ ]` | **N15** | **共时在场多轮焦点锚点（Shared Co-Presence Anchor）** *(方向 7 核心)* | `[可扩展底座]` | 方向 7, `S22` | 在当前对话窗口维护极轻的“正在共看的图片/视频/链接/热搜”活跃焦点（存活跨 3–6 轮直到话题自然切走），支持一起就着同一画面/内容聊多轮而不一轮失忆 | **Wave C2** |
-| `[ ]` | **N16** | **个人萌芽小念头 + 关键物件/礼物延续 + 双人相处默契层（3 轻切面合一）** | `[可扩展底座]` | `S19`, `B71`, §11.8 物品/共同文化 | 全部复用 `MemoryUnderstanding` 现有来源绑定通道（零新重型表）：① `personal_longing`（她自己动心又可能淡掉的小愿望，取代旧 `Aspiration`）；② `cherished_object`（收到礼物/常遇三花猫/重要物件的跨月延续，取代旧托管账本）；③ `relational_norms`（两人自然长出的相处分寸、默认称呼与小仪式） | **Wave A1 / B3** |
-| `[ ]` | **N17** | **认知与语用松绑（玩梗豁免 / 留白 / 选择性略过 / 去催睡 / 吃醋好奇与价值观试探自由度）** | `[可扩展底座]` | `#2/#5/#6/#9/#14/#20/#23/#25`, `B04/B18–B20/B27/B72` | **零禁词、零话术剧本**：① 在事实守卫中显式豁免纯假设/抽象玩梗/当下无害感官毛细血管；② 清理 `inbound_prompt` 中“一次讲清起因经过结果 / 逐条全答”的广播偏向，明确“只回最戳我的一句 / 留半句欲言又止 / 直接主动收尾 / 顺藤摸瓜八卦好奇或借题试探”均与完整回复完全平等 | **Wave A2** |
+| `[x]` | **N16** | **个人萌芽小念头 + 关键物件/礼物延续 + 双人相处默契层（3 轻切面合一）** | `[可扩展底座]` | `S19`, `B71`, §11.8 物品/共同文化 | **✅ 底座与呈现已落地 (`92b9c836`, `b9395be8`)**：全部复用 `MemoryUnderstanding`（`personal_longing` / `cherished_object` / `relational_norms`）并接入 `memory_atlas`、`spontaneous_recall` 与主动 spotlight（`audit_slim4_context_health` 0 违规；跨周长线沉淀随 B3 持续验收） | **Wave A1 ✅ / B3** |
+| `[x]` | **N17** | **认知与语用松绑（玩梗豁免 / 留白 / 选择性略过 / 去催睡 / 吃醋好奇与价值观试探自由度）** | `[可扩展底座]` | `#2/#5/#6/#9/#14/#20/#23/#25`, `B04/B18–B20/B27/B72` | **✅ 已落地 (`48d91097`)**：`inbound_prompt.py` +139 字零禁词精准松绑；`epoch2` 隔离克隆 DeepSeek `T=1.2` 真机实测全部一次命中——抽象猫猫脑洞自然接梗 3 泡（KV 99.1%）、恐怖密室零催睡反问“真有人吓得抱着人不撒手？”（KV 99.2%）、冲突场景 4 条克制情绪语音（KV 98.9%–99.2%） | **Wave A2 ✅** |
 | `[ ]` | **N12** | *(远期)* ConStory-Bench 证据对审计 + 14 天纵向双盲评测（含路径依赖/不可逆损失/技能习惯验收） | `[可扩展底座]` | §11.8 路径依赖/不可逆损失/技能习惯 | 跨月因果矛盾审计 + 多周真人抽样双盲评测 | **Wave D3（远期）** |
 | `[ ]` | **N13** | *(远期)* 微信多端同魂 + 确认门控只读 MCP Seam + 通用化多角色底座（`ChatAI` 思路） | `[可扩展底座]` | `docs/roadmap.md` Phase 6–7 / `AGY-4537a6e1` | 走出单人物女性向后，复用于多端同魂、外部只读能力与“经历塑性格”通用人格底座 | **Wave D3（远期）** |
 
@@ -182,10 +182,10 @@
 
 ## 六、最终施工波次（26 项近中期 + 2 项远期，一路画勾不跑偏）
 
-1. **Wave A（信息对称、十类对话引擎与语用松绑 — 最高 ROI，立即开干）**
-   - `A1`（`B01` + `N04` + `N16` 底座）：**记忆整理物理拆桶**（终结 `898:48` 偏食）+ 在 `MemoryUnderstanding` 增设 **`shared_wishlist` / 想象隔离** 与 **`personal_longing` / `cherished_object` / `relational_norms`** 轻切面。
-   - `A2`（`B02` + `N01` + `N02` + `N17`）：**主动潜念全视野开窗 + 四路正交潜念抽签 + 前瞻线索浮现（Prospective Cue）+ 认知与语用松绑**（玩梗/假设豁免、留白欲言又止、选择性略过、去催睡、悬念讲瓜与二选一求助视野）。
-   - `A3`（`B08` + `N03`）：**离线反思同步联动情绪 + 5:1 正向微互动对称复盘验收 + 已发出自身表达的事后回流（B32/B36）**。
+1. **✅ Wave A（信息对称、十类对话引擎与语用松绑 — 2026-11-21 全部合入并完成真机克隆验真）**
+   - `[x]` `A1`（`B01` + `N04` + `N16` 底座，`92b9c836` / `b9395be8`）：**记忆整理物理拆桶**（实测真实 `epoch2` 759 候选抽批达 `8/8` 对方/双向）+ 增设 `shared_wishlist` / 想象隔离与 `personal_longing` / `cherished_object` / `relational_norms` 轻切面。
+   - `[x]` `A2`（`B02` + `N01` + `N02` + `N17`，`48d91097` / `3fec2996`）：**主动潜念全视野开窗 + 四路正交潜念抽签 + 前瞻线索浮现 + 认知语用松绑**（`epoch2` 克隆 DeepSeek `T=1.2` 真机实测全部命中，Pass 2 KV Cache `98.9%–99.2%`）。
+   - `[x]` `A3`（`B08` + `N03`，`56ea66b9`）：**离线反思零成本同步联动情绪 + 5:1 正向复盘验收 + 已发出自身表达的事后回流（B32/B36/S10）**（498 项联合回归全绿 + DeepSeek 真机反思实测 `resentment 4200→5800`）。
 2. **Wave B（世界活水、双向因果渗透与长期成长）**
    - `B1`（`B03` + `N09`）：**修活 `npc_ecology.py`（解决 10/24 停摆）+ 连续剧追更钩子 + 主角→NPC 独立慢关系 + 基于 `disclosure_ledger` 的轻量多主体信息差**。
    - `B2`（`B06` + `N14`）：**拓宽外界原汁源（书影/文化/观点 + 兴趣双向反馈）+ 打通方向 7「双向因果渗透」（你的安利/建议流入她的离线生活 `S13` + 边聊边做 `life_intent`）**。
