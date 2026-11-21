@@ -63,3 +63,14 @@
 **验收场景**：
 - [x] **已提过的当下琐事自动降权**：某件眼下的事（如写作课互评/改稿）在最近对话中提过后自动退回心底底色，无关话题连续 4 轮不再机械报菜名打卡，对方一旦追问仍能零失忆如实回应（已在真实 `epoch2` 克隆 5 轮实测验收）。
 - [ ] **跨天情绪与生活弧光真实翻篇**：某件牵动心神的事（如评优结果、家里急事）在悬而未决时真正影响她的精力与情绪底色，一旦尘埃落定，她能兴冲冲跑来分享或彻底松一口气翻篇，形成真实不可逆的人生节奏。（已补齐 `SettledBiographicalCoordinateContext.settled_at` 投影与 `slim4` 统一自愈门禁 `enforce_single_place_slim4_hygiene` + `audit_slim4_context_health` CI 体检，确保超 14 天已关闭传记坐标与旧怨不再跨层放大反刍；待线上跨周演进持续验收。）
+
+---
+
+## 方向 6：拓宽真实对话频谱（不止“分享自己生活”：谈论对方、谈心、观点碰撞与求助商量）
+
+**核心原理**：真人朋友聊天不只是轮流汇报自己干了啥、发照片和搞笑视频，还包括惦记并谈论对方的近况与好奇、情绪低谷或两难时的交底谈心、对书影与世事的观点碰撞、以及“帮我拿个主意”的求助商量。必须坚持 `AGENTS.md` 不写话题脚本，而是拓宽她感知、记忆与潜念采样里的燃料视野。
+
+**已定位的结构性短板与待办**：
+- [ ] **给主动潜念采样开窗（`latent_impulse_sampling.py`）**：目前 `_compact_sampling_context` 只喂了她的自身生活弧、照片和 B 站见闻，漏喂了 `counterpart_recent_claims_and_facts`（对方近况）与 `counterpart_portrait / prospective_concern / open_curiosity / personal_taste / shared_callback`；且第 341 行“分清主体勿混成找他”的措辞在客观上把“遇到委屈/迷茫想找朋友倾诉或问意见”一并压掉了。需补齐视野并理顺边界。
+- [ ] **修复记忆整理对“对方 & 个人观点”切面的饿死（`memory_consolidation_runtime.py`）**：线上 `epoch2` 中她自身校园事件体量远大于对话事件，导致 `counterpart_portrait / prospective_concern / open_curiosity / personal_taste / shared_callback` 长期偏空，需优化抽批吞吐，让双向对话与对方事实稳定沉淀。
+- [ ] **拓宽生活与外部感知的“精神食粮”**：在事务日程与 B 站搞笑热榜之外，引入更贴合中文系人设的书影段落、有讨论空间的观点贴与成长两难，让谈心与观点碰撞从真实生活里自然长出来。
