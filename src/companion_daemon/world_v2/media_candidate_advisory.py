@@ -4,8 +4,12 @@ import json
 from datetime import datetime, timedelta
 from typing import Literal
 from pydantic import Field
+from .image_evidence_contract import ImageEvidenceDeclaredPayload
 from .media_v2 import PhotoCandidate
 from .mood_view import active_mood_intensities
+from .plugins.media_embodiment.evidence_grounding import (
+    extract_grounded_visual_evidence,
+)
 from .schema_core import FrozenModel
 ADVISORY_VERSION = "media-candidate-advisory.3"
 def _digest(value: object) -> str:
@@ -40,7 +44,13 @@ class MediaCandidateAdvisory(FrozenModel):
         }
         return material
 class MediaCandidateAdvisoryCompiler:
-    def compile(self, *, projection, candidate: PhotoCandidate) -> MediaCandidateAdvisory:  # type: ignore[no-untyped-def]
+    def compile(
+        self,
+        *,
+        projection,
+        candidate: PhotoCandidate,
+        ledger: object | None = None,
+    ) -> MediaCandidateAdvisory:  # type: ignore[no-untyped-def]
         if (
             projection.logical_time is None
             or candidate.opened_at is None
@@ -50,7 +60,7 @@ class MediaCandidateAdvisoryCompiler:
             raise ValueError("media candidate advisory requires a P1 candidate and logical time")
         freshness = self._freshness(candidate=candidate, now=projection.logical_time)
         novelty = self._novelty(projection=projection, candidate=candidate, now=projection.logical_time)
-        visual_evidence = 10_000 if len(candidate.source_events) >= 2 else 0
+        visual_evidence = self._visual_evidence_bp(candidate=candidate, ledger=ledger)
         budget_state, budget_score = self._budget(projection=projection)
         missing = ("existing_media", "user_preference")
         mood_context = tuple(
@@ -76,6 +86,27 @@ class MediaCandidateAdvisoryCompiler:
             "mood_context": mood_context,
         }
         return MediaCandidateAdvisory(**material, digest=_digest(material))
+    @staticmethod
+    def _visual_evidence_bp(*, candidate: PhotoCandidate, ledger: object | None) -> int:
+        lookup = getattr(ledger, "lookup_event_commit", None) if ledger is not None else None
+        if callable(lookup):
+            for source in candidate.source_events:
+                located = lookup(source.event_ref)
+                if located is None or located[0].payload_hash != source.payload_hash:
+                    continue
+                event = located[0]
+                if getattr(event, "event_type", None) != "ImageEvidenceDeclared":
+                    continue
+                try:
+                    parsed = ImageEvidenceDeclaredPayload.model_validate_json(event.payload_json)
+                except ValueError:
+                    continue
+                grounded = extract_grounded_visual_evidence(
+                    parsed.image_evidence.planner_payload(),
+                    fallback_visibility=parsed.image_evidence.visibility,
+                )
+                return grounded.richness_bp if grounded.photographable else 0
+        return 10_000 if len(candidate.source_events) >= 2 else 0
     @staticmethod
     def _freshness(*, candidate: PhotoCandidate, now: datetime) -> int:
         assert candidate.opened_at is not None and candidate.expires_at is not None

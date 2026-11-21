@@ -6,6 +6,14 @@ from .media_conversation_window import (
     candidate_has_delivery,
     is_reask_eligible,
 )
+from .plugins.media_embodiment.evidence_grounding import (
+    extract_grounded_visual_evidence,
+)
+from .plugins.media_embodiment.performance_language import (
+    candidate_capture_modes_and_visibility,
+    shot_perspective_for_candidate,
+    shot_perspective_label_zh,
+)
 from .schema_core import FrozenModel, PrivacyClass
 ShareableHoldReason = Literal[
     "expired",
@@ -36,6 +44,9 @@ class PhotographableMomentFact(FrozenModel):
     family: str | None = None
     candidate_id: str | None = None
     taxonomy: str | None = None
+    capture_modes: tuple[str, ...] = ()
+    shot_perspective: str | None = None
+    visible_cues: tuple[str, ...] = ()
 class PhotographableInventory(FrozenModel):
     available_count: int
     already_sent_count: int
@@ -90,6 +101,59 @@ def _bound_location_ref(projection: object, candidate: object) -> str | None:
         location = getattr(occurrence, "location_ref", None)
         if isinstance(location, str) and location:
             return location
+    return None
+def _bound_grounded_evidence(
+    projection: object, candidate: object, *, ledger: object | None = None
+):  # type: ignore[no-untyped-def]
+    bound = {
+        ref
+        for ref in getattr(candidate, "source_event_refs", ()) or ()
+        if isinstance(ref, str) and ref
+    }
+    bound.update(
+        getattr(source, "event_ref", None)
+        for source in getattr(candidate, "source_events", ()) or ()
+        if isinstance(getattr(source, "event_ref", None), str)
+    )
+    for declared in getattr(projection, "declared_image_evidence", ()) or ():
+        event_ref = getattr(declared, "declaration_event_ref", None)
+        if not isinstance(event_ref, str) or event_ref not in bound:
+            continue
+        evidence = getattr(declared, "image_evidence", None)
+        if evidence is None:
+            continue
+        raw = (
+            evidence.planner_payload()
+            if hasattr(evidence, "planner_payload")
+            else evidence.model_dump(mode="json", exclude_none=True)
+            if hasattr(evidence, "model_dump")
+            else evidence if isinstance(evidence, dict) else None
+        )
+        if isinstance(raw, dict):
+            return extract_grounded_visual_evidence(
+                raw, fallback_visibility=str(raw.get("visibility") or "shareable")
+            )
+    lookup = getattr(ledger, "lookup_event_commit", None) if ledger is not None else None
+    if callable(lookup):
+        for ref in sorted(bound):
+            located = lookup(ref)
+            if located is None:
+                continue
+            event, _commit = located
+            if getattr(event, "event_type", None) not in {
+                "ImageEvidenceDeclared",
+                "RecipientScopedImageEvidenceDeclared",
+            }:
+                continue
+            try:
+                payload = event.payload()
+            except Exception:
+                continue
+            evidence = payload.get("image_evidence") if isinstance(payload, dict) else None
+            if isinstance(evidence, dict):
+                return extract_grounded_visual_evidence(
+                    evidence, fallback_visibility=str(evidence.get("visibility") or "shareable")
+                )
     return None
 def _bound_what_happened(
     projection: object, candidate: object, *, ledger: object | None = None
@@ -214,10 +278,15 @@ def shareable_photo_facts(
         if not isinstance(source_ref, str) or privacy not in _PRIVACY:
             continue
         hold = _candidate_hold_reason(projection, item, logical_time, ledger=ledger)
+        grounded = _bound_grounded_evidence(projection, item, ledger=ledger)
+        if hold is None and grounded is not None and not grounded.photographable:
+            hold = "not_available"
         taxonomy = getattr(item, "ecology_category", None)
         family = getattr(item, "family", None)
         candidate_id = getattr(item, "candidate_id", None)
         expires_at = getattr(item, "expires_at", None)
+        modes, _vis = candidate_capture_modes_and_visibility(item)
+        perspective = shot_perspective_for_candidate(item)
         facts.append(
             PhotographableMomentFact(
                 source_ref=source_ref,
@@ -230,6 +299,9 @@ def shareable_photo_facts(
                 family=family if isinstance(family, str) else None,
                 candidate_id=candidate_id if isinstance(candidate_id, str) else None,
                 taxonomy=taxonomy if isinstance(taxonomy, str) else None,
+                capture_modes=modes,
+                shot_perspective=perspective,
+                visible_cues=(grounded.visual_cues if grounded is not None else ()),
             )
         )
     held_indices = [idx for idx, fact in enumerate(facts) if not fact.photo_in_hand]
@@ -281,6 +353,13 @@ def shareable_photo_slice_items(
             value["location_ref"] = fact.location_ref
         if fact.what_happened:
             value["what_happened"] = fact.what_happened
+        if fact.capture_modes:
+            value["capture_modes"] = list(fact.capture_modes)
+        if fact.shot_perspective:
+            value["shot_perspective"] = fact.shot_perspective
+            value["shot_perspective_zh"] = shot_perspective_label_zh(fact.shot_perspective)
+        if fact.visible_cues:
+            value["visible_cues"] = list(fact.visible_cues)
         if fact.expires_at is not None:
             value["expires_at"] = fact.expires_at.isoformat()
         row: dict[str, object] = {
@@ -359,6 +438,16 @@ def inventory_material(inventory: PhotographableInventory) -> dict[str, object]:
             **({"family": item.family} if item.family else {}),
             **({"candidate_id": item.candidate_id} if item.candidate_id else {}),
             **({"taxonomy": item.taxonomy} if item.taxonomy else {}),
+            **({"capture_modes": list(item.capture_modes)} if item.capture_modes else {}),
+            **(
+                {
+                    "shot_perspective": item.shot_perspective,
+                    "shot_perspective_zh": shot_perspective_label_zh(item.shot_perspective),
+                }
+                if item.shot_perspective
+                else {}
+            ),
+            **({"visible_cues": list(item.visible_cues)} if item.visible_cues else {}),
         }
         for item in inventory.moments
     ]

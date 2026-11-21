@@ -5,6 +5,9 @@ from pydantic import Field, model_validator
 from .media_conversation_window import is_reask_eligible
 from .media_selection import MediaSelection, media_selection_hash
 from .media_v2 import PhotoCandidate, media_digest
+from .plugins.media_embodiment.performance_language import (
+    validate_performance_language_for_candidate,
+)
 from .proposal_audit_schemas import ModelResultRecordedPayload
 from .schema_core import FrozenModel
 from .schemas import LedgerProjection
@@ -220,6 +223,15 @@ class MediaSelectionProposalCompiler:
             raise MediaSelectionProposalError("unsupported_selection_surface")
         if candidate.family != selection.family:
             raise MediaSelectionProposalError("selection_family_does_not_match_candidate")
+        if selection.performance_language is not None:
+            try:
+                validate_performance_language_for_candidate(
+                    selection.performance_language.model_dump(mode="json", exclude_none=True),
+                    candidate=candidate,
+                    is_private_recipient=p3,
+                )
+            except ValueError as exc:
+                raise MediaSelectionProposalError("invalid_performance_language") from exc
         candidate_hash = media_candidate_authority_hash(candidate)
         selection_hash = media_selection_hash(selection)
         identity = media_digest(

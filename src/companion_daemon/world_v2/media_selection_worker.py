@@ -7,6 +7,18 @@ from companion_daemon.budget import admit_image_generation, occupancy_from_media
 from .character_interior import CharacterInterior, InteriorOpportunity
 from .character_interior.audit import recorded_character_interior_model_result
 from .media_selection import MediaSelection
+from .media_v2 import MobilePhotoPerformanceLanguageV1
+from .image_evidence_contract import ImageEvidenceDeclaredPayload
+from .plugins.media_embodiment.evidence_grounding import (
+    extract_grounded_visual_evidence,
+)
+from .plugins.media_embodiment.performance_language import (
+    candidate_capture_modes_and_visibility,
+    legal_performance_options_for_candidate,
+    shot_perspective_for_candidate,
+    shot_perspective_label_zh,
+    validate_performance_language_for_candidate,
+)
 from .media_selection_acceptance_runtime import (
     MediaSelectionAcceptanceError,
     MediaSelectionProposalRecorder,
@@ -32,6 +44,7 @@ from .media_candidate_advisory import MediaCandidateAdvisoryCompiler
 from .media_conversation_window import (
     active_declined_candidate_revisions,
     is_reask_eligible,
+    photo_delivery_aftermath_facts,
 )
 from .media_selection_occasion import (
     compile_candidate_occasion,
@@ -110,7 +123,8 @@ class MediaSelectionWorker:
         selections = {
             item.candidate_id: selection
             for item in eligible
-            if (selection := self._derive_selection(projection=projection, candidate=item)) is not None
+            if self._candidate_has_photographable_scene(candidate=item)
+            and (selection := self._derive_selection(projection=projection, candidate=item)) is not None
         }
         selectable = tuple(item for item in eligible if item.candidate_id in selections)
         recoverable: list[str] = []
@@ -316,42 +330,62 @@ class MediaSelectionWorker:
             )
             for item in candidates
         }
-        manifest_payload = {
-            "contract": "media-selection-capability.1",
-            "candidates": [
+        recent_aftermath = photo_delivery_aftermath_facts(
+            projection,
+            logical_time=logical_time,
+            ledger=self._ledger,
+            character_actor_ref=self._character_actor_ref,
+            limit=2,
+        )
+        manifest_candidates = []
+        for token in ordered_tokens:
+            cand = tokens[token]
+            facts = candidate_facts[cand.candidate_id]
+            modes, visibilities = candidate_capture_modes_and_visibility(cand)
+            perspective = shot_perspective_for_candidate(cand)
+            env_slice = next(
+                (
+                    fact.get("environment")
+                    for fact in facts
+                    if fact.get("kind") == "image_evidence"
+                    and isinstance(fact.get("environment"), dict)
+                ),
+                None,
+            )
+            is_private = selections[cand.candidate_id].media_privacy_ceiling == "intimate"
+            manifest_candidates.append(
                 {
                     "token": token,
-                    "entity_revision": tokens[token].entity_revision,
-                    "family": tokens[token].family,
-                    "capture_modes": (
-                        list(tokens[token].character_media_contract.allowed_capture_modes)
-                        if tokens[token].character_media_contract is not None
-                        else ["character_rear_camera"]
-                    ),
-                    "character_visibility": (
-                        list(tokens[token].character_media_contract.allowed_character_visibility)
-                        if tokens[token].character_media_contract is not None
-                        else ["absent", "body_detail"]
-                    ),
+                    "entity_revision": cand.entity_revision,
+                    "family": cand.family,
+                    "capture_modes": list(modes),
+                    "character_visibility": list(visibilities),
+                    "shot_perspective": perspective,
+                    "shot_perspective_zh": shot_perspective_label_zh(perspective),
                     "accompanied_by_text": any(
-                        fact.get("kind") == "her_media_request"
-                        for fact in candidate_facts[tokens[token].candidate_id]
+                        fact.get("kind") == "her_media_request" for fact in facts
                     ),
-                    "safe_summary": safe_summary_from_lived_facts(
-                        candidate_facts[tokens[token].candidate_id]
+                    "safe_summary": safe_summary_from_lived_facts(facts, candidate=cand),
+                    "lived_facts": list(facts),
+                    "performance_language_options": legal_performance_options_for_candidate(
+                        cand,
+                        environment=env_slice,
+                        is_private_recipient=is_private,
                     ),
-                    "lived_facts": list(candidate_facts[tokens[token].candidate_id]),
                     "advisory": self._advisory.compile(
                         projection=projection,
-                        candidate=tokens[token],
+                        candidate=cand,
+                        ledger=self._ledger,
                     ).model_material(),
-                    "source_refs": [
-                        source.event_ref for source in tokens[token].source_events
-                    ],
+                    "source_refs": [source.event_ref for source in cand.source_events],
                 }
-                for token in ordered_tokens
-            ],
+            )
+        manifest_payload: dict[str, object] = {
+            "contract": "media-selection-capability.1",
+            "candidates": manifest_candidates,
         }
+        if recent_aftermath:
+            manifest_payload["recent_photo_aftermath"] = list(recent_aftermath)
         payload_json = json.dumps(
             manifest_payload,
             ensure_ascii=False,
@@ -371,6 +405,11 @@ class MediaSelectionWorker:
                         for item in candidates
                         for fact in candidate_facts[item.candidate_id]
                         if isinstance(fact.get("source_ref"), str) and fact["source_ref"]
+                    ),
+                    *(
+                        str(item["source_ref"])
+                        for item in recent_aftermath
+                        if isinstance(item.get("source_ref"), str) and item["source_ref"]
                     ),
                 )
             )
@@ -485,7 +524,8 @@ class MediaSelectionWorker:
             == "character-interior-media-selection-decision.1"
             and payload.get("decision") == "no_op"
             and payload.get("selected_token") is None
-            and set(payload) <= {"contract", "decision", "selected_token"}
+            and payload.get("performance_language") is None
+            and set(payload) <= {"contract", "decision", "selected_token", "performance_language"}
         ):
             normalized_output_hash = self._decision_hash(value)
             if durable_lookup and callable(getattr(self._ledger, "commit_at_cursor", None)):
@@ -504,7 +544,11 @@ class MediaSelectionWorker:
             return MediaSelectionRunResult(status="no_op", reason_code="media_selection.model_declined")
         token = payload.get("selected_token")
         if (
-            set(payload) != {"contract", "decision", "selected_token"}
+            not (
+                {"contract", "decision", "selected_token"}
+                <= set(payload)
+                <= {"contract", "decision", "selected_token", "performance_language"}
+            )
             or payload.get("contract")
             != "character-interior-media-selection-decision.1"
             or payload.get("decision") != "select"
@@ -523,10 +567,28 @@ class MediaSelectionWorker:
                 status="blocked",
                 reason_code="media_selection.character_source_closure_invalid",
             )
+        chosen_selection = selections[candidate.candidate_id]
+        raw_perf = payload.get("performance_language")
+        if raw_perf is not None:
+            try:
+                normalized_perf = validate_performance_language_for_candidate(
+                    raw_perf,
+                    candidate=candidate,
+                    is_private_recipient=(chosen_selection.media_privacy_ceiling == "intimate"),
+                )
+                perf_model = MobilePhotoPerformanceLanguageV1(**normalized_perf)
+                chosen_selection = chosen_selection.model_copy(
+                    update={"performance_language": perf_model}
+                )
+            except Exception:
+                return MediaSelectionRunResult(
+                    status="blocked",
+                    reason_code="media_selection.invalid_character_decision",
+                )
         persisted = self._record_selection_proposal(
             projection=projection,
             candidate=candidate,
-            selection=selections[candidate.candidate_id],
+            selection=chosen_selection,
             actor=actor,
             created_at=logical_time,
             trace_id=trace_id,
@@ -634,6 +696,31 @@ class MediaSelectionWorker:
         if selection is None:
             return None
         return projection, candidate, selection
+    def _candidate_has_photographable_scene(self, *, candidate) -> bool:  # type: ignore[no-untyped-def]
+        lookup = getattr(self._ledger, "lookup_event_commit", None)
+        if not callable(lookup):
+            return True
+        saw_declaration = False
+        any_photographable = False
+        for source in getattr(candidate, "source_events", ()) or ():
+            located = lookup(source.event_ref)
+            if located is None or located[0].payload_hash != source.payload_hash:
+                continue
+            event = located[0]
+            if getattr(event, "event_type", None) != "ImageEvidenceDeclared":
+                continue
+            try:
+                parsed = ImageEvidenceDeclaredPayload.model_validate_json(event.payload_json)
+            except ValueError:
+                continue
+            saw_declaration = True
+            grounded = extract_grounded_visual_evidence(
+                parsed.image_evidence.planner_payload(),
+                fallback_visibility=parsed.image_evidence.visibility,
+            )
+            if grounded.photographable:
+                any_photographable = True
+        return True if not saw_declaration else any_photographable
     def _candidate_safe_summary(self, *, projection, candidate) -> str:
         return safe_summary_from_lived_facts(
             compile_lived_facts(
@@ -642,7 +729,8 @@ class MediaSelectionWorker:
                 ledger=self._ledger,
                 material_reader=self._candidate_material_reader,
                 character_actor_ref=self._character_actor_ref,
-            )
+            ),
+            candidate=candidate,
         )
     @staticmethod
     def _decision_hash(value: dict[str, object]) -> str:

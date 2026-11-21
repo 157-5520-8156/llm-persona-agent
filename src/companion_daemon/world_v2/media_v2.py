@@ -43,13 +43,95 @@ P3_PRIVATE_MEDIA_LANES = frozenset(
 ADULT_PRIVATE_MEDIA_LANES = frozenset({"suggestive_private", "explicit_private"})
 MediaPrivacyCeiling = Literal["ordinary", "personal", "intimate"]
 CharacterMediaKind = Literal[
-    "public_checkin", "selfie", "mirror", "companion_shot", "body_detail",
+    "public_checkin",
+    "selfie",
+    "mirror",
+    "companion_shot",
+    "body_detail",
+    "candid_partial",
+    "pov_scene",
 ]
 CharacterCaptureMode = Literal[
     "character_front_camera", "character_rear_camera", "mirror", "timer_fixed",
     "requested_helper", "known_companion",
 ]
-CharacterVisibility = Literal["identifiable", "body_detail"]
+CharacterVisibility = Literal["identifiable", "body_detail", "trace_only", "none"]
+class MobilePhotoPerformanceLanguageV1(FrozenModel):
+    """M6 3-layer mobile photo framing contract (authenticity, display strategy, micro-framing).
+
+    Strictly optional photography vocabulary; never scripts behavior or forces studio glamour.
+    """
+    schema_version: Literal["mobile-photo-performance-language.v1"] = (
+        "mobile-photo-performance-language.v1"
+    )
+    performance_authorship: Literal[
+        "unperformed_capture",
+        "responsive_candid",
+        "selfie_micro_pose",
+        "playfully_performed",
+        "polished_portrait_performance",
+        "private_recipient_performance",
+    ]
+    social_display_strategy: Literal[
+        "casual_snap",
+        "avoiding_lens",
+        "showing_off",
+        "perfunctory_checkin",
+        "warm_share",
+        "playful_tease",
+        "asking_opinion",
+        "low_energy_access",
+    ]
+    preferred_capture_mode: CharacterCaptureMode | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    avoid_face: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    capture_imperfection: Literal[
+        "clean",
+        "off_center",
+        "partial_crop",
+        "minor_motion",
+        "focus_transition",
+        "reflection_layer",
+        "foreground_interrupt",
+    ] | None = Field(default=None, exclude_if=lambda value: value is None)
+    scene_orderliness: Literal[
+        "lived_in",
+        "ordinary",
+        "lightly_arranged",
+        "display_ready",
+    ] | None = Field(default=None, exclude_if=lambda value: value is None)
+    aesthetic_intent: Literal[
+        "documentary",
+        "pleasant_share",
+        "atmospheric",
+    ] | None = Field(default=None, exclude_if=lambda value: value is None)
+    facial_display_family: str | None = Field(
+        default=None, min_length=1, max_length=64, exclude_if=lambda value: value is None
+    )
+    micro_expression_cue: str | None = Field(
+        default=None, min_length=1, max_length=120, exclude_if=lambda value: value is None
+    )
+    def to_visual_requirements(self) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "performance_authorship": self.performance_authorship,
+            "social_display_strategy": self.social_display_strategy,
+        }
+        if self.preferred_capture_mode is not None:
+            payload["preferred_capture_mode"] = self.preferred_capture_mode
+        if self.avoid_face is not None:
+            payload["avoid_face"] = self.avoid_face
+        if self.capture_imperfection is not None:
+            payload["capture_imperfection"] = self.capture_imperfection
+        if self.scene_orderliness is not None:
+            payload["scene_orderliness"] = self.scene_orderliness
+        if self.aesthetic_intent is not None:
+            payload["aesthetic_intent"] = self.aesthetic_intent
+        if self.facial_display_family is not None:
+            payload["facial_display_family"] = self.facial_display_family
+        if self.micro_expression_cue is not None:
+            payload["micro_expression_cue"] = self.micro_expression_cue
+        return payload
 class MediaEvidenceSource(FrozenModel):
     event_ref: str = Field(min_length=1, max_length=512)
     payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -73,7 +155,7 @@ class CharacterMediaCandidateContract(FrozenModel):
     subject_ref: str = Field(min_length=1, max_length=512)
     kind: CharacterMediaKind
     allowed_capture_modes: tuple[CharacterCaptureMode, ...] = Field(min_length=1, max_length=6)
-    allowed_character_visibility: tuple[CharacterVisibility, ...] = Field(min_length=1, max_length=2)
+    allowed_character_visibility: tuple[CharacterVisibility, ...] = Field(min_length=1, max_length=4)
     authority_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     @model_validator(mode="after")
     def allowed_space_is_canonical(self) -> "CharacterMediaCandidateContract":
@@ -83,15 +165,25 @@ class CharacterMediaCandidateContract(FrozenModel):
             raise ValueError("character media visibility must be sorted and unique")
         kind_modes: dict[CharacterMediaKind, frozenset[CharacterCaptureMode]] = {
             "public_checkin": frozenset({"timer_fixed", "requested_helper"}),
-            "selfie": frozenset({"character_front_camera"}),
+            "selfie": frozenset({"character_front_camera", "character_rear_camera"}),
             "mirror": frozenset({"mirror"}),
             "companion_shot": frozenset({"known_companion"}),
             "body_detail": frozenset({"character_front_camera", "character_rear_camera"}),
+            "candid_partial": frozenset({"character_front_camera", "character_rear_camera", "mirror"}),
+            "pov_scene": frozenset({"character_rear_camera"}),
         }
         if not set(self.allowed_capture_modes) <= kind_modes[self.kind]:
             raise ValueError("character media capture mode is incompatible with candidate kind")
-        expected_visibility = ("body_detail",) if self.kind == "body_detail" else ("identifiable",)
-        if self.allowed_character_visibility != expected_visibility:
+        kind_visibilities: dict[CharacterMediaKind, frozenset[CharacterVisibility]] = {
+            "public_checkin": frozenset({"identifiable", "body_detail"}),
+            "selfie": frozenset({"identifiable", "body_detail"}),
+            "mirror": frozenset({"identifiable", "body_detail"}),
+            "companion_shot": frozenset({"identifiable", "body_detail"}),
+            "body_detail": frozenset({"body_detail", "trace_only"}),
+            "candid_partial": frozenset({"body_detail", "trace_only"}),
+            "pov_scene": frozenset({"none", "trace_only", "body_detail"}),
+        }
+        if not set(self.allowed_character_visibility) <= kind_visibilities[self.kind]:
             raise ValueError("character media visibility is incompatible with candidate kind")
         return self
 class PhotoCandidate(FrozenModel):
@@ -213,7 +305,7 @@ class CharacterMediaSnapshotAuthorization(FrozenModel):
     subject_ref: str = Field(min_length=1, max_length=512)
     kind: CharacterMediaKind
     allowed_capture_modes: tuple[CharacterCaptureMode, ...] = Field(min_length=1, max_length=6)
-    allowed_character_visibility: tuple[CharacterVisibility, ...] = Field(min_length=1, max_length=2)
+    allowed_character_visibility: tuple[CharacterVisibility, ...] = Field(min_length=1, max_length=4)
     authority_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     source_event_refs: tuple[str, ...] = Field(min_length=1, max_length=32)
     @model_validator(mode="after")
@@ -645,7 +737,7 @@ def media_delivery_id(*, action_id: str, receipt_id: str) -> str:
     return "media-delivery:" + media_digest({"action": action_id, "receipt": receipt_id})
 __all__ = [
     "ADULT_PRIVATE_MEDIA_LANES",
-    "MEDIA_V2_PAYLOAD_MODELS", "PhotoCandidate", "MediaEvidenceSource", "ImageEvidenceIndexEntry", "ImageEventSnapshot", "FrozenMediaEvidenceSnapshot", "MediaPrivacyCeiling", "MediaOpportunity", "MediaPlan", "MediaNotRenderable", "MediaArtifact", "MediaInspectionRecord", "MediaPreview", "MediaRepairAuthorization", "MediaAutomaticDeliveryApproval", "MediaDeliveryShared",
+    "MEDIA_V2_PAYLOAD_MODELS", "MobilePhotoPerformanceLanguageV1", "PhotoCandidate", "MediaEvidenceSource", "ImageEvidenceIndexEntry", "ImageEventSnapshot", "FrozenMediaEvidenceSnapshot", "MediaPrivacyCeiling", "MediaOpportunity", "MediaPlan", "MediaNotRenderable", "MediaArtifact", "MediaInspectionRecord", "MediaPreview", "MediaRepairAuthorization", "MediaAutomaticDeliveryApproval", "MediaDeliveryShared",
     "P3_PRIVATE_MEDIA_LANES",
     "PhotoCandidateOpenedPayload", "PhotoCandidateUnrenderablePayload", "PhotoCandidateExpiredPayload", "MediaOpportunityFrozenPayload", "MediaPlanRecordedPayload", "MediaNotRenderableRecordedPayload", "MediaRenderArtifactRecordedPayload", "MediaInspectionRecordedPayload", "MediaPreviewGeneratedPayload", "MediaPreviewFailedPayload", "MediaRepairAuthorizedPayload", "MediaAutomaticDeliveryApprovedPayload", "MediaDeliverySharedPayload",
     "StoredMediaPayload", "ImmutableMediaPayloadStore", "InMemoryImmutableMediaPayloadStore", "SQLiteImmutableMediaPayloadStore",

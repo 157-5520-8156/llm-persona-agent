@@ -3,6 +3,13 @@ from datetime import datetime, timedelta
 from typing import Literal
 from .event_ecology_media import occurrence_world_fact_slice
 from .image_evidence_contract import ImageEvidenceDeclaredPayload
+from .plugins.media_embodiment.evidence_grounding import (
+    extract_grounded_visual_evidence,
+)
+from .plugins.media_embodiment.performance_language import (
+    shot_perspective_for_candidate,
+    shot_perspective_label_zh,
+)
 from .private_image_evidence_contract import RecipientScopedImageEvidenceDeclaredPayload
 from .schema_core import FrozenModel
 CONVERSATION_OCCASION_WINDOW = timedelta(hours=2)
@@ -400,8 +407,21 @@ def compile_lived_facts(
             if evidence is None:
                 continue
             visibility = getattr(evidence, "visibility", None)
+            raw_evidence = (
+                evidence.planner_payload()
+                if hasattr(evidence, "planner_payload")
+                else evidence.model_dump(mode="json", exclude_none=True)
+                if hasattr(evidence, "model_dump")
+                else evidence if isinstance(evidence, dict) else {}
+            )
+            grounded = extract_grounded_visual_evidence(
+                raw_evidence,
+                fallback_visibility=str(visibility or "shareable"),
+            )
             activity = getattr(evidence, "activity", None)
-            location = getattr(evidence, "location", None)
+            location = getattr(evidence, "location", None) or grounded.location
+            environment = getattr(evidence, "environment", None) or grounded.environment
+            objects = getattr(evidence, "objects", None) or grounded.objects
             situation = getattr(evidence, "situational_context", None)
             fact: dict[str, object] = {
                 "kind": "image_evidence",
@@ -429,10 +449,37 @@ def compile_lived_facts(
                 location if isinstance(location, dict) else (
                     location.model_dump(mode="json") if hasattr(location, "model_dump") else None
                 ),
-                keys=("kind", "publicness"),
+                keys=("kind", "publicness", "city"),
             )
             if location_slice:
                 fact["location"] = location_slice
+            environment_slice = _plain_mapping(
+                environment if isinstance(environment, dict) else (
+                    environment.model_dump(mode="json") if hasattr(environment, "model_dump") else None
+                ),
+                keys=("light", "weather", "structure", "region"),
+            )
+            if environment_slice:
+                fact["environment"] = environment_slice
+            if objects:
+                object_slices = [
+                    obj_slice
+                    for obj in tuple(objects)[:4]
+                    if (
+                        obj_slice := _plain_mapping(
+                            obj if isinstance(obj, dict) else (
+                                obj.model_dump(mode="json") if hasattr(obj, "model_dump") else None
+                            ),
+                            keys=("kind", "description"),
+                        )
+                    )
+                ]
+                if object_slices:
+                    fact["objects"] = object_slices
+            if grounded.visual_cues:
+                fact["visual_cues"] = list(grounded.visual_cues)
+            if grounded.body_detail is not None:
+                fact["body_detail_region"] = grounded.body_detail.get("body_region")
             if situation is not None:
                 dumped = (
                     situation.model_dump(mode="json", exclude_none=True)
@@ -676,22 +723,42 @@ def compile_text_cross_lane_facts(
             }
         )
     return tuple(facts)
-def safe_summary_from_lived_facts(facts: tuple[dict[str, object], ...]) -> str:
-    base = "一件已确认、可选择但不必分享的生活事件"
+def safe_summary_from_lived_facts(
+    facts: tuple[dict[str, object], ...],
+    *,
+    candidate: object | None = None,
+) -> str:
+    if candidate is not None:
+        perspective_zh = shot_perspective_label_zh(shot_perspective_for_candidate(candidate))
+        base = f"{perspective_zh}（可选可不发）"
+    else:
+        base = "一件已确认、可选择但不必分享的生活事件"
+    cues: list[str] = []
+    detail_text: str | None = None
     for fact in facts:
         kind = fact.get("kind")
-        text = None
         if kind == "image_evidence":
-            text = fact.get("summary") or fact.get("outcome")
-            activity = fact.get("activity")
-            if not text and isinstance(activity, dict):
-                text = activity.get("description")
-        elif kind == "settled_occurrence":
-            text = fact.get("what_happened")
-        clipped = clip_fact_text(text, limit=160)
-        if clipped:
-            return f"{base}｜具体发生：{clipped}"
-    return base
+            raw_cues = fact.get("visual_cues")
+            if isinstance(raw_cues, (list, tuple)):
+                for cue in raw_cues:
+                    if isinstance(cue, str) and cue.strip() and cue.strip() not in cues:
+                        cues.append(cue.strip()[:48])
+        if detail_text is None:
+            text = None
+            if kind == "image_evidence":
+                text = fact.get("summary") or fact.get("outcome")
+                activity = fact.get("activity")
+                if not text and isinstance(activity, dict):
+                    text = activity.get("description")
+            elif kind == "settled_occurrence":
+                text = fact.get("what_happened")
+            detail_text = clip_fact_text(text, limit=150)
+    parts = [base]
+    if detail_text:
+        parts.append(f"具体发生：{detail_text}")
+    if cues:
+        parts.append("可见画面：" + "、".join(cues[:3]))
+    return "｜".join(parts)
 __all__ = [
     "CONVERSATION_OCCASION_WINDOW",
     "CandidateOccasion",

@@ -22,6 +22,9 @@ from .media_evidence_snapshot import (
     MediaEvidenceNotRenderable,
     MediaEvidenceSnapshotCompiler,
 )
+from .plugins.media_embodiment.evidence_grounding import (
+    extract_grounded_visual_evidence,
+)
 from .schemas import ProjectionCursor, WorldEvent
 from .schema_core import PrivacyClass
 EcologyCategory = Literal[
@@ -404,12 +407,23 @@ class EventEcologyMediaCandidateRuntime:
                 payload_ref=snapshot_ref, payload_hash=snapshot_hash,
                 content_type="application/vnd.world-v2.media-opportunity+json", body=snapshot_body,
             ))
+            snapshot_obj = getattr(compiled, "snapshot", None)
+            snapshot_sources = tuple(getattr(snapshot_obj, "source_events", ()) or ())
+            if snapshot_sources:
+                opp_source_refs = tuple(item.event_ref for item in snapshot_sources)
+                opp_candidate_refs = selected.source_event_refs
+            else:
+                opp_source_refs = selected.source_event_refs
+                opp_candidate_refs = ()
             opportunity = MediaOpportunity(
                 opportunity_id=opportunity_id, candidate_id=candidate_id, family="life_share",
                 delivery_mode="preview", privacy_ceiling=selected.privacy_ceiling,
                 media_privacy_ceiling="ordinary",
                 event_snapshot_ref=snapshot_ref, event_snapshot_hash=snapshot_hash,
-                source_event_refs=selected.source_event_refs, catalog_version=self._policy.catalog_version,
+                source_event_refs=opp_source_refs,
+                candidate_source_event_refs=opp_candidate_refs,
+                snapshot_source_events=snapshot_sources,
+                catalog_version=self._policy.catalog_version,
                 ecology_category=selected.category, ecology_observed_at=selected.observed_at,
                 expires_at=selected.expires_at,
             )
@@ -640,6 +654,12 @@ class EventEcologyMediaCandidateRuntime:
             try:
                 payload = ImageEvidenceDeclaredPayload.model_validate_json(event.payload_json)
             except ValueError:
+                continue
+            grounded = extract_grounded_visual_evidence(
+                payload.image_evidence.planner_payload(),
+                fallback_visibility=payload.image_evidence.visibility,
+            )
+            if not grounded.photographable:
                 continue
             source = refs.get(payload.source_event_ref)
             if (
