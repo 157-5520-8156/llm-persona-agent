@@ -68,4 +68,4 @@
 | `voice_doubao` | 豆包 Seed-ICL 2.0 自然口语停顿语音合成适配（`__init__.py`） |
 | `dashboard` | 可观测性面板与状态聚合（`__init__.py`） |
 
-> 长期演进与验收目标见 [`docs/roadmap/living-presence-north-star.md`](../roadmap/living-presence-north-star.md)。
+> 长期演进与验收目标见 [`docs/roadmap/living-presence-north-star.md`](../roadmap/living-presence-north-star.md)，**全景设计四态总账与 Wave A–D 勾选看板**见 [`docs/roadmap/living-presence-master-ledger.md`](../roadmap/living-presence-master-ledger.md)。
