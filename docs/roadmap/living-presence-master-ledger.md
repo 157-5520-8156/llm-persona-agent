@@ -2,7 +2,7 @@
 
 > **定位**：本项目唯一的“拟真人 / 数字生命”全景设计总账与勾选看板。以后无论你还是任何 AI（Gemini / Claude / Codex）接手开发，**开干前先查本表、做完后回本表画 `[x]` 并补实证**，彻底告别“走 A 分支忘 B 分支、提十个点只做三个、把半成品当已上线、把踩过的坑重新挖出来”。
 >
-> **审计基线**：2026-11-21 · 仓库 `/Users/geoff/Projects/Girl-Agent` 分支 `main`（`d2fab14e`）· 线上生产库 `data/companion.epoch2.sqlite`（只读全量事件体检：`126,217` 序列、`1,013` 授权气泡、`946` 记忆候选、`35` 媒体选片尝试）。
+> **审计基线**：2026-11-21 · 仓库 `/Users/geoff/Projects/Girl-Agent` 分支 `main` · 交叉盘点覆盖 **全仓 26 篇 ADR + 全量 `docs/` + 8 个历史 Antigravity 主对话与产出报告 + Codex 历史线程与记忆库（`state_5.sqlite` / `memories_*.sqlite`）+ Claude Code 历史会话 + 线上生产库 `data/companion.epoch2.sqlite`（`126,228` 事件、`1,013` 授权气泡、`946` 记忆候选、`35` 媒体选片尝试）**。
 >
 > **上位约束**：所有条目必须同时遵守 [`AGENTS.md`](../../AGENTS.md) 与 [`ADR-0010`](../adr/0010-controlled-high-variance-character-agency.md) —— **系统只提供高普适性的客观事实、记忆结构、注意力视野、具身约束与后果闭环，绝不用 `if/else`、话题轮盘、禁词表或话术脚本替角色做语义决定。**
 
@@ -58,9 +58,9 @@
 
 ---
 
-## 三、全仓库历史设计与调研全景审计（4 分类总表）
+## 三、全仓库 + 跨会话历史设计全景审计（72 项四态总表）
 
-> 核对范围：全仓 26 篇 ADR、`docs/design/*`、`docs/research/*`、`docs/companion-mechanism-catalog.md`、`.env` 开关与 `data/companion.epoch2.sqlite` 真实事件计数。
+> 核对范围：全仓 26 篇 ADR、`docs/design/*`、`docs/research/*`、`.env`、`data/companion.epoch2.sqlite` 真实事件计数，以及 **8 个历史 Antigravity 主会话（`180dc086` / `730eb4f3` / `789bb8eb` / `71fa6b94` / `88e7e861` / `849f8bd8` / `ea7b392c` / `4537a6e1`）、Codex 历史线程与蒸馏记忆库、Claude Code 历史会话** 中未写入 ADR 的高普适性设计。
 
 ### 表 A：已采纳并稳定运行的核心机制（`✅ 15 项`）
 
@@ -84,7 +84,7 @@
 
 ---
 
-### 表 B：提出过想法但实现到一半 / 断链 / 饿死 / 休眠的机制（`🟡 15 项` — 重点清债表）
+### 表 B：提出过想法但实现到一半 / 断链 / 饿死 / 休眠的机制（`🟡 21 项` — 重点清债表）
 
 | 勾选 | ID | 机制名称 | 扩展性 | 现状与真实断点（附源码/账本证据） | 来源文档 | 归属波次 |
 |---|---|---|---|---|---|---|
@@ -103,10 +103,16 @@
 | `[ ]` | **B13** | **冷启动 81 秒全量重放 + 长期原记忆压缩仅草稿** | `[可扩展底座]` | 58k 事件冷启动 81s（`reflection-evolution-design` 提过增量 head 校验）；`memory_representation_draft.py` 仅 `unaccepted_draft` 未形成受权压缩生命周期 | `reflection-evolution-design-2026-08.md` / `hindsight-gap-map` | **Wave D2** |
 | `[ ]` | **B14** | **心愿机（Aspiration Authority）全线饿死** | `[可扩展底座]` | `world_stimulus.py:3020` 与 `life_development_runtime.py:2753` 写入缝存在，但 **`epoch2` 126,228 事件中 `AspirationPlanted/Reinforced/Faded/Crystallized` 全为 `0`**，且缺淡化生产者 | `girl-agent-design-intent.md` §5.6 / `world-v2-npc-and-character-interior-todo.md` §8.2 | **Wave B3** |
 | `[ ]` | **B15** | **流式首帧表达单元流关闭 + 照片视觉身份 `celia_v2` 仅冒烟** | `[独立子机制]` | `.env` `WORLD_V2_EXPRESSION_EPISODE_MODE=off`（与 `world_claims` 审计冲突回滚）；`celia_v2` SDXL LoRA 仅 6 图 10-step smoke test 未绑定日常照；停机恢复缺重要性裁剪 | `ADR-0015` / `celia-v2-lora-training.md` / `reflection-evolution-design` 附 2 | **Wave C1 / D2** |
+| `[ ]` | **B16** | **关系 `ambiguous` 仍被契约锁死 + 承诺/互动行为生产全 0** | `[可扩展底座]` | `relationship_reducers.py` 中 `COMMITMENT_ONLY_RELATIONSHIP_STAGES` 仍锁住 `ambiguous`（违背 `AGY-180dc086 [11-13]` “自然流露即暧昧、确认方为伴侣”共识）；`commitments / interaction_acts / relationship_commitments` 因严苛子串协议在生产全为 `0` | `AGY-180dc086` `human_chat_memory_and_deai_audit.md` / `implementation_plan.md` Phase 11D | **Wave C3** |
+| `[ ]` | **B17** | **长对话 Episode 切片过碎（45min / 仅 8 行 × 160 字）** | `[可扩展底座]` | `recall_corpus.py` 将长对话按 45 分钟切块且仅留 8 行×160 字，冲掉了深夜谈心与吵架（40–100 泡）的起承转合与情绪弧线 | `AGY-180dc086` `human_chat_memory_and_deai_audit.md` 病灶 4 | **Wave D1** |
+| `[ ]` | **B18** | **角色自身与常驻 NPC 结构化事实单边禁令** | `[可扩展底座]` | `fact_draft_adapter.py` 仍存在单边 `retain=false` 限制，导致长期结构化 `Fact` 只记用户、不记角色自身偏好/物品与常驻 NPC 变动 | `AGY-180dc086` `implementation_plan.md` Phase 11C | **Wave A1 / B1** |
+| `[ ]` | **B19** | **多机位/物件/`body_detail` 视觉塌缩 + 当下轻动作审查过严** | `[可扩展底座]` | `ImageEvidenceDeclared` 绝大部分缩水成前摄大头照（几乎无猫/风景/后摄/运动淋雨等具身细节）；`visible_grounded_review` 对“擦水汽/裹外套/倒水”等当下无害轻动作仍过严 | `AGY-180dc086` `implementation_plan.md` Phase 11B/11C & `[11-12/15]` | **Wave C1** |
+| `[ ]` | **B20** | **前缀缓存防腐烂 CI 守卫 + 命运推演增量与夜间错峰降本未闭环** | `[可扩展底座]` | 已修复部分相对时间，但缺“连续两轮前缀逐字节一致”CI 防腐烂回归、`life_development_draft` 增量输入与夜间错峰批处理调度，以及按在线小时/离线天的成本看板归因（目标中度用户 `<= ¥50/月`） | `AGY-ea7b392c` `cost_and_realism_plan.md` §0–§2 / `AGY-789bb8eb` | **Wave D2** |
+| `[ ]` | **B21** | **双向撤回感知不对称 + 手机轻瑕疵与日常语音质地** | `[独立子机制]` | 出站 `recall_message_id` 线上 0 触发，入站 `friend_recall` 感知与微反应体验待补齐验收；文字 100% 零瑕疵书面正字法、语音真机高频体验待持续打磨 | `AGY-180dc086` 行为 #15/#25 / `AGY-730eb4f3` | **Wave C2** |
 
 ---
 
-### 表 C：已调研、强普适性、尚未落地代码的设计（`⬜ 14 项` — 新增建设清单）
+### 表 C：已调研、强普适性、尚未落地代码的设计（`⬜ 19 项` — 新增建设清单）
 
 | 勾选 | ID | 机制名称 | 扩展性 | 心理学 / 业内来源 | 核心落地思路（严守 `AGENTS.md`） | 归属波次 |
 |---|---|---|---|---|---|---|
@@ -124,10 +130,15 @@
 | `[ ]` | **N12** | **基于客观具身/平台事实的真“未读延迟”（B11 合法重设计）** | `[可扩展底座]` | `human-chat-behavior-coverage.md` B11（取代已否决规则版） | 仅在拥有合法具身睡眠/离线事实与平台证据链时，才推迟 typing 脉冲与读取时机，绝不恢复旧版活动/情绪规则矩阵 | **Wave C3（后置评估）** |
 | `[ ]` | **N13** | **ConStory-Bench 证据对审计 + 14 天纵向与跨产品盲评体系** | `[可扩展底座]` | `long-horizon-story-system-2026-10-07.md` / `virtual-companion-industry-benchmark-2026-07.md` | 用前后证据对 + `event_time`/`known_at`/视角做跨月矛盾审计，配合多周真人抽样与匿名双盲评测 | **Wave D3** |
 | `[ ]` | **N14** | **跨平台多端同魂（微信适配器）+ 确认门控只读 MCP 工具 Seam** | `[可扩展底座]` | `docs/roadmap.md` Phase 6–7 / `girl-agent-design-intent.md` §0.5 | 共享同一 World V2 账本接入第二聊天端与平台切换感知；allowlist + 确认门控外部只读能力 | **Wave D3（远期）** |
+| `[ ]` | **N15** | **情绪与处境结构同构召回（Emotion- & Situation-Isomorphic Recall）** | `[可扩展底座]` | `AGY-180dc086` `human_chat_memory_and_deai_audit.md` 病灶 1 | 检索不止看字面实体重合，还按情绪底色与处境结构跨事件唤起她自己的同构往事，支撑无共同关键词时的深度共情（C3） | **Wave D1** |
+| `[ ]` | **N16** | **滚动大意无缝不变式（Rolling Gist Layer：对话大意 → 日记 → 周记 → 人生阶段）** | `[可扩展底座]` | `AGY-ea7b392c` `cost_and_realism_plan.md` §4 / `AGY-789bb8eb` | 消息滑出原文窗前必先折叠进只追加大意块，形成“原文→对话大意→日记→周记”渐变记忆阶梯，消除硬切断崖失忆且保 KV 缓存只追加命中 | **Wave D1** |
+| `[ ]` | **N17** | **悬念式讲瓜（Story Prefacing）& 日常二选一求助（Micro-choice Co-piloting）** | `[可扩展底座]` | `AGY-180dc086` 行为 #10/#19 | 在生活生态中保留未拍板的小纠结供抛给对方参谋，并释放“先甩半句钩子确认在场、再挤牙膏逐泡展开”的自然讲故事节奏（绝不规则硬拆），支撑 C5/C7 | **Wave A2 / B2** |
+| `[ ]` | **N18** | **心事类情绪天级衰减 + 细腻情绪维度（想念/期待/害羞/吃醋/不安全感）+ 感受层剥离审慎警示词** | `[可扩展底座]` | `AGY-ea7b392c` §5.2–5.3 / `AGY-730eb4f3 [10-29]` / `AGY-789bb8eb [11-07]` | 区分瞬时烦躁（小时级）与心事/委屈/想念（天级衰减），补齐细腻亲密情绪维度，并将“窗口到期不等于冷落”等免责词严格隔离在系统层、不渗入感受层抹平患得患失 | **Wave A3 / D1** |
+| `[ ]` | **N19** | **通用化多角色底座与“经历塑性格”成长演进（`ChatAI` 成长思路）** | `[可扩展底座]` | `AGY-4537a6e1 [2026-11-17]`（`Depthinker925/ChatAI`）/ `AGY-ea7b392c [11-04]` | 用户明确备忘的远期演进：走出单人物女性向后，把多角色定制人格底座与“真实经历长期塑造性格底色”沉淀为通用机制 | **Wave D3（远期）** |
 
 ---
 
-### 表 D：历史踩坑弃用 / 已证伪红线清单（`🚫 15 项` — 严禁重挖）
+### 表 D：历史踩坑弃用 / 已证伪红线清单（`🚫 17 项` — 严禁重挖）
 
 | # | 弃用/证伪方案 | 性质 | 证伪证据 / 踩坑根因 | 替代正解 |
 |---|---|---|---|---|
@@ -146,6 +157,8 @@
 | D13 | 宿主侧语义篡改降级（删非法 claim 保原话 / 补 `now` / 模板代说） | `[踩坑弃用]` | 删除引用不使编造事实合法；本地模板冒充角色严重违背 ADR-0010 | 同模型一次受约束重选，仍失败记技术失败并重试 |
 | D14 | 整套外部框架作第二写权威（Mem0 / Graphiti / Letta / Hindsight 服务 / Drama Manager） | `[踩坑弃用]` | 破坏事件溯源/CAS/effect-once/隐私边界；剧情导演强收束违背角色自主权 | 只借鉴其数据结构与机制模式，唯一写权威永远归 World V2 Ledger |
 | D15 | 外界感知非法反爬路线（个人 Cookie / Playwright 模拟登录 / 公共 RSSHub 抓取全文）与低阈值反思自循环 | `[踩坑弃用]` | 违背平台条款与版权、路由漂移污染事实层；6000 低阈值反思与无时效停机补跑曾酿成 166 次调用风暴 | 仅接官方/公开合规接口 + 反思阈值与过期跳过守卫 |
+| D16 | 阿里云百炼对话 LoRA 夜间微调（`qwen3-14b / qwen3.5-27b`，D04 实测血泪证伪） | `[踩坑弃用]` | `AGY-180dc086 [2026-11-12]` 单晚烧掉 ¥300+，OOD 盲测未显著优于原版底座，且静态固化口吻无法随生活演化；用户明确否决继续训对话 LoRA（`v2` 脚本/数据集仅归档） | 死守 100% 模型无关 Harness 层优化；视觉身份 LoRA 与对话权重严格区分 |
+| D17 | 直接照搬外部伴侣项目（MaiBot / DSH-Bili-Scroll / 大肥鱼插件）无来源旁路状态机与随机口癖库 | `[踩坑弃用]` | `AGY-180dc086 [11-14]` & `AGY-71fa6b94 [10-25]` 调研确认：无来源口癖库与旁路脚本违背 `AGENTS.md` 与 World V2 单一真源，易导致机械复读与脱戏 | 只借鉴其外生感知/产品思路（如 B 站原汁弹幕神评），所有状态沉淀走 World V2 账本 |
 
 ---
 
@@ -154,21 +167,21 @@
 为了不再像树状图一样东一榔头西一棒子，把所有未勾选的 `🟡` + `⬜` 强普适性项收敛为 **4 个可独立验收的施工波次**：
 
 1. **Wave A（信息对称 & 十类对话核心引擎 — 投入产出比最高，建议最先打）**
-   - `A1`（含 B01 + N04 + C2/C4/C8/C9）：**记忆整理物理拆桶**，终结 `898:48` 偏食，并把 `shared_wishlist` 纳入理解切面，让 `counterpart_portrait / prospective_concern / open_curiosity / personal_taste / shared_callback / shared_wishlist` 真正长出来。
-   - `A2`（含 B02 + N01 + N02 + C2/C3/C4/C5/C8）：**主动潜念全视野开窗 + 四路正交潜念抽签 + 前瞻性线索浮现（Prospective Cue）**，同时解除第 341 行对“找朋友倾诉/商量”的误压。
-   - `A3`（含 B08 + N03 + C10）：**离线反思同步联动情绪（“越想越气/释怀”）+ 已发出自身表达的事后回流（B32/B36）**。
+   - `A1`（含 B01 + B18 + N04 + C2/C4/C8/C9）：**记忆整理物理拆桶**（终结 `898:48` 偏食）+ **解除角色自身与常驻 NPC 结构化事实单边 `retain=false`** + **新增 `shared_wishlist` 与想象/梦境隔离命名空间**，让 `counterpart_portrait / prospective_concern / open_curiosity / personal_taste / shared_callback / shared_wishlist` 真正长出来。
+   - `A2`（含 B02 + N01 + N02 + N17 + C2/C3/C4/C5/C8）：**主动潜念全视野开窗 + 四路正交潜念抽签 + 前瞻性线索浮现（Prospective Cue）+ 释放日常二选一求助与悬念讲瓜节奏**，同时解除第 341 行对“找朋友倾诉/商量”的误压。
+   - `A3`（含 B08 + N03 + N18 + C10）：**离线反思同步联动情绪（“越想越气/释怀”）+ 已发出自身表达的事后回流（B32/B36）+ 感受层剥离审慎免责词**（还原真实患得患失）。
 2. **Wave B（世界活水 & 长期成长）**
-   - `B1`（含 B03 + N09 + C7）：**修活 `npc_ecology.py`（解决 10/24 停摆）+ 主角→NPC 独立慢关系 + 多主体认识论视角视图（`ActorEpistemicView`）**，让身边人重新活起来、自然长出吃瓜、秘密与真实社交张力。
-   - `B2`（含 B06 + C3/C4）：**拓宽外界感知源与生活两难张力**（突破单一 B 站热门前 20，接入贴合中文系人设的书影/文化/社会观察原汁）。
+   - `B1`（含 B03 + B18 + N09 + C7）：**修活 `npc_ecology.py`（解决 10/24 停摆）+ 放开常驻 NPC 事实留存 + 主角→NPC 独立慢关系 + 多主体认识论视角视图（`ActorEpistemicView`）**，让身边人重新活起来、自然长出吃瓜、秘密与真实社交张力。
+   - `B2`（含 B06 + N17 + C3/C4/C5/C7）：**拓宽外界感知源与生活两难/小纠结张力**（突破单一 B 站热门前 20，接入贴合中文系人设的书影/文化/社会观察原汁，并保留未拍板日常纠结供参谋）。
    - `B3`（含 B14 + N05 + N06 + C9）：**盘活饿死的心愿机（`Aspiration` 0→活）+ 日期/季节稀疏触点（B70）+ 可修正自我认识层（B76）**。
 3. **Wave C（跨模态与异步节奏激活）**
-   - `C1`（含 B04 + B15 + C1）：**排查并修通生活照 35/35 `declined` 卡点 + 照片评价心理余波（B46）+ 视觉身份 LoRA 升级评估**。
-   - `C2`（含 B05 + N07 + C6）：**降低 `reaction / sticker / poke / cq_reply / voice / recall` 触发阻力 + 落地 `collect_sticker` 动态收藏用户表情包**。
-   - `C3`（含 B07 + B11 + N08 + N12 + 方向 1）：**真实异步二次补话 + 线上验收异步节奏（课后 `come_back`、打断重组 B14、真实沉默 B09）+ 补齐 `we_are` 与亲密内容级同意**。
-4. **Wave D（深度检索、情感精细化与底座瘦身）**
-   - `D1`（含 B09 + N10）：**Hindsight 级检索增强**（时间分桶 + 中文 cross-encoder 资格验证 + 通用原文展开）+ **连续核心情感（PAD）/ 非对称迟滞 / 权力 Appraisal**。
-   - `D2`（含 B12 + B13 + B15）：**冷启动 81s 增量校验优化 + 停机恢复重要性裁剪 + 长期休眠开关拍板启用或清除 + 原记忆压缩生命周期**。
-   - `D3`（含 B10 + N11 + N13 + N14）：按需评估 `.16` 四域权威与物品所有权连续性、微信第二端接入、ConStory 证据对审计与 14 天纵向双盲评测。
+   - `C1`（含 B04 + B15 + B19 + C1）：**修通生活照 35/35 `declined` 卡点 + 解除前摄大头照塌缩（多机位/物件/`body_detail`）与当下无害轻动作过严审查 + 照片评价心理余波（B46）+ 视觉身份 LoRA 升级评估**。
+   - `C2`（含 B05 + B21 + N07 + C6）：**降低 `reaction / sticker / poke / cq_reply / voice / recall` 触发阻力 + 补齐双向撤回感知与手机轻瑕疵/日常语音质地 + 落地 `collect_sticker` 动态收藏用户表情包**。
+   - `C3`（含 B07 + B11 + B16 + N08 + N12 + 方向 1）：**解锁 `ambiguous` 契约硬锁并修通生产全 0 的承诺/互动提取 + 真实异步二次补话 + 线上验收异步节奏（课后 `come_back`、打断重组 B14、真实沉默 B09）+ 补齐 `we_are` 与亲密内容级同意**。
+4. **Wave D（深度检索、情感精细化、商业化降本与远期底座）**
+   - `D1`（含 B09 + B17 + N10 + N15 + N16 + N18）：**Hindsight 级检索增强**（时间分桶 + 中文 cross-encoder + 通用展开）+ **情绪/处境同构召回（N15）+ 滚动大意无缝不变式（Rolling Gist, N16）+ 扩宽长对话 Episode 切片（B17）+ 连续核心情感（PAD）/ 非对称迟滞 / 天级心事衰减与细腻亲密情绪**。
+   - `D2`（含 B12 + B13 + B15 + B20）：**前缀缓存防腐烂 CI 守卫 + 命运推演增量输入与夜间错峰降本 + 成本看板（目标中度用户 `<= ¥50/月`）+ 冷启动 81s 增量校验 + 停机恢复重要性裁剪 + 清理长期休眠开关 + 原记忆压缩生命周期**。
+   - `D3`（含 B10 + N11 + N13 + N14 + N19）：按需评估 `.16` 四域权威与物品所有权连续性、微信第二端接入、ConStory 证据对审计与 14 天纵向双盲评测，以及远期**通用化多角色底座与“经历塑性格”成长演进（`ChatAI` 思路）**。
 
 ---
 
