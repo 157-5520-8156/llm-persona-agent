@@ -2,12 +2,14 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 import hashlib
 import json
+from typing import Literal
 from pydantic import Field
 from .context_capsule import InnerAdvisoryCandidate, InnerAdvisoryProjection
 from .schema_core import FrozenModel
 REVISIT_INTENTION_ADVISORY_VERSION = "revisit-intention-view.1"
 REVISIT_INTENTION_GRACE = timedelta(hours=1)
 _ANSWERABLE_RECEIPT_STATES = frozenset({"provider_accepted", "delivered"})
+RevisitWindowStatus = Literal["pending", "due", "in_grace", "expired"]
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
@@ -134,23 +136,37 @@ def _unfinished_revisits(projection, *, due_only: bool) -> list[DueUnfinishedRev
         if delivered_ref is None:
             continue
         declared_ref = first_answerable_by_action.get(beat.action.action_id, delivered_ref)
-        latest_declared_revision = max(
-            (ref.world_revision for ref in first_answerable_by_action.values()),
-            default=0,
+        own_action_ids = {
+            getattr(getattr(item, "action", None), "action_id", None)
+            for item in getattr(manifest, "beats", ()) or ()
+        }
+        own_plan_event_refs = {
+            getattr(manifest, "acceptance_event_ref", None),
+            *(
+                getattr(plan, "event_ref", None)
+                for plan in (getattr(projection, "expression_plans", ()) or ())
+                if getattr(plan, "plan_id", None) == manifest.plan_id
+            ),
+        }
+        other_speech_refs = (
+            *(
+                ref
+                for action_id, ref in first_answerable_by_action.items()
+                if action_id not in own_action_ids
+            ),
+            *(
+                ref
+                for ref in accepted_plan_refs
+                if getattr(ref, "event_id", None) not in own_plan_event_refs
+            ),
         )
         superseded_after_due = any(
             ref.world_revision > declared_ref.world_revision
             and isinstance(getattr(ref, "logical_time", None), datetime)
-            and (
-                (due_only and ref.logical_time > declared_ref.logical_time)
-                or ref.logical_time >= not_before
-            )
-            for ref in (*first_answerable_by_action.values(), *accepted_plan_refs)
+            and ref.logical_time >= not_before
+            for ref in other_speech_refs
         )
-        if superseded_after_due or (
-            logical_time > expires_at
-            and declared_ref.world_revision < latest_declared_revision
-        ):
+        if superseded_after_due:
             continue
         candidates.append(
             DueUnfinishedRevisit(
@@ -190,6 +206,23 @@ def open_unfinished_revisit(projection) -> DueUnfinishedRevisit | None:
         return max(candidates, key=lambda item: (item.receipt_world_revision, item.plan_id))
     except (TypeError, ValueError, AttributeError):
         return None
+def revisit_window_status(
+    view: DueUnfinishedRevisit,
+    *,
+    logical_time: datetime,
+) -> RevisitWindowStatus:
+    if logical_time < view.not_before:
+        return "pending"
+    if logical_time <= view.expires_at:
+        return "due"
+    if logical_time < view.expires_at + REVISIT_INTENTION_GRACE:
+        return "in_grace"
+    return "expired"
+def next_revisit_wake_due(projection) -> datetime | None:
+    open_revisits = unfinished_revisits(projection, due_only=False)
+    if not open_revisits:
+        return None
+    return min(item.not_before for item in open_revisits)
 def revisit_source_plan_id(projection, consideration_id: str) -> str | None:
     leftover = due_unfinished_revisit(projection)
     if leftover is not None and due_revisit_consideration_id(leftover.plan_id) == consideration_id:

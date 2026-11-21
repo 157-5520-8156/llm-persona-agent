@@ -132,6 +132,7 @@ class CharacterInteriorExpressionReconsiderationReviewer:
             replacement_plan_ref = self._accepted_replacement(
                 projection=projection,
                 observation_event=observation_event,
+                beat=beat,
             )
             if replacement_plan_ref is None:
                 disposition = "cancel"

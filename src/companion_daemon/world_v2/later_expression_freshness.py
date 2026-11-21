@@ -153,15 +153,34 @@ def conversation_heat_at(projection: object, logical_time: datetime) -> str:
         observed_at=logical_time,
         previous_heat=previous_heat,
     ).heat
-def counterpart_spoke_after(projection: object, *, written_at: datetime) -> bool:
-    return any(
-        getattr(ref, "event_type", None) == "ObservationRecorded"
-        and isinstance(getattr(ref, "logical_time", None), datetime)
-        and ref.logical_time > written_at
-        for ref in getattr(projection, "committed_world_event_refs", ()) or ()
-    )
+def counterpart_spoke_after(
+    projection: object,
+    *,
+    written_at: datetime,
+    after_world_revision: int | None = None,
+) -> bool:
+    for ref in getattr(projection, "committed_world_event_refs", ()) or ():
+        if getattr(ref, "event_type", None) != "ObservationRecorded":
+            continue
+        at = getattr(ref, "logical_time", None)
+        if isinstance(at, datetime) and at > written_at:
+            return True
+        if after_world_revision is not None and after_world_revision > 0:
+            rev = getattr(ref, "world_revision", None)
+            if isinstance(rev, int) and rev > after_world_revision:
+                return True
+    if after_world_revision is not None and after_world_revision > 0:
+        for obs in getattr(projection, "message_observations", ()) or ():
+            rev = getattr(obs, "world_revision", None)
+            if isinstance(rev, int) and rev > after_world_revision:
+                return True
+    return False
 def companion_spoke_after(
-    projection: object, *, written_at: datetime, plan_id: str | None
+    projection: object,
+    *,
+    written_at: datetime,
+    plan_id: str | None,
+    after_world_revision: int | None = None,
 ) -> bool:
     for action in getattr(projection, "actions", ()) or ():
         if (
@@ -175,7 +194,27 @@ def companion_spoke_after(
         at = getattr(action, "logical_time", None)
         if isinstance(at, datetime) and at > written_at:
             return True
+        if after_world_revision is not None and after_world_revision > 0:
+            other_beat = _beat_for_action(projection, action)
+            other_auth = _authority_for_beat(projection, other_beat) if other_beat is not None else None
+            other_rev = getattr(other_auth, "world_revision", None) if other_auth is not None else None
+            if isinstance(other_rev, int) and other_rev > after_world_revision:
+                return True
     return False
+def is_short_window_micro_followup(
+    action: object,
+    *,
+    min_delay_seconds: int = 10,
+    max_delay_seconds: int = 300,
+) -> bool:
+    if not is_later_followup(action):
+        return False
+    written_at = getattr(action, "logical_time", None)
+    not_before = getattr(action, "not_before", None)
+    if not isinstance(written_at, datetime) or not isinstance(not_before, datetime):
+        return False
+    delay = (not_before - written_at).total_seconds()
+    return min_delay_seconds <= delay <= max_delay_seconds
 def later_stale_reason(
     projection: object, action: object, logical_time: datetime
 ) -> LaterStaleReason | None:
@@ -186,9 +225,23 @@ def later_stale_reason(
     plan_id = getattr(action, "expression_plan_id", None)
     if not isinstance(written_at, datetime) or not isinstance(not_before, datetime):
         return "ttl_elapsed"
-    if counterpart_spoke_after(projection, written_at=written_at):
+    beat = _beat_for_action(projection, action)
+    authority = _authority_for_beat(projection, beat) if beat is not None else None
+    after_world_revision = (
+        getattr(authority, "world_revision", None) if authority is not None else None
+    )
+    if counterpart_spoke_after(
+        projection,
+        written_at=written_at,
+        after_world_revision=after_world_revision,
+    ):
         return "counterpart_spoke"
-    if companion_spoke_after(projection, written_at=written_at, plan_id=plan_id):
+    if companion_spoke_after(
+        projection,
+        written_at=written_at,
+        plan_id=plan_id,
+        after_world_revision=after_world_revision,
+    ):
         return "companion_spoke"
     heat = conversation_heat_at(projection, logical_time)
     ttl = timedelta(seconds=later_ttl_seconds(heat))
@@ -351,10 +404,15 @@ def queued_later_facts(
                 written_at=written_at,
                 send_at=send_at,
                 he_spoke_after=counterpart_spoke_after(
-                    projection, written_at=written_at
+                    projection,
+                    written_at=written_at,
+                    after_world_revision=authority.world_revision,
                 ),
                 i_spoke_after=companion_spoke_after(
-                    projection, written_at=written_at, plan_id=plan_id
+                    projection,
+                    written_at=written_at,
+                    plan_id=plan_id,
+                    after_world_revision=authority.world_revision,
                 ),
                 authority_event_ref=authority.event_id,
                 authority_world_revision=authority.world_revision,
@@ -424,6 +482,7 @@ __all__ = [
     "counterpart_spoke_after",
     "due_stale_later_actions",
     "is_later_followup",
+    "is_short_window_micro_followup",
     "iter_queued_later_followups",
     "later_dispatch_allowed",
     "later_refresh_action_id_matching",

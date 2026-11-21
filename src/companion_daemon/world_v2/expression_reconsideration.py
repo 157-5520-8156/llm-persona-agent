@@ -2,6 +2,10 @@ from __future__ import annotations
 import hashlib
 import json
 from .event_identity import domain_idempotency_key
+from .post_send_micro_followup import (
+    MICRO_FOLLOWUP_CANCEL_POLICY,
+    is_micro_followup_beat_or_action,
+)
 from .schemas import LedgerProjection, Observation, TriggerProcess, WorldEvent
 def _canonical_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -135,10 +139,40 @@ def expression_beat_is_gated(*, projection: LedgerProjection, plan_id: str, beat
         if decision.get("disposition") == "defer":
             return True
     return False
+def beat_requires_deterministic_interjection_cancel(
+    beat: object,
+    action: object | None = None,
+) -> bool:
+    if getattr(beat, "cancel_policy", None) != MICRO_FOLLOWUP_CANCEL_POLICY:
+        return False
+    if action is None:
+        return True
+    return is_micro_followup_beat_or_action(action, beat)
+def pending_micro_followup_beats(projection: LedgerProjection) -> tuple[object, ...]:
+    active_plans = {
+        item.plan_id for item in projection.expression_plans if item.state == "authorized"
+    }
+    by_action = {item.action_id: item for item in projection.actions}
+    candidates = sorted(
+        (
+            beat
+            for beat in projection.expression_beats
+            if beat.state == "authorized"
+            and beat.plan_id in active_plans
+            and beat.action_id is not None
+            and (action := by_action.get(beat.action_id)) is not None
+            and action.state in {"authorized", "scheduled", "claimed"}
+            and is_micro_followup_beat_or_action(action, beat)
+        ),
+        key=lambda item: item.beat_id,
+    )
+    return tuple(candidates)
 __all__ = [
+    "beat_requires_deterministic_interjection_cancel",
     "expression_beat_is_gated",
     "expression_reconsideration_events_for_observation",
     "expression_reconsideration_trigger_event",
     "expression_reconsideration_trigger_id",
     "expression_reconsideration_trigger_ref",
+    "pending_micro_followup_beats",
 ]
