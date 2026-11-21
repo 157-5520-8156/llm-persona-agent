@@ -1380,10 +1380,40 @@ def bounded_inbound_context(
         )
         if palette_str:
             updated_cur_msg["qq_expressive_palette"] = palette_str
+        extra_cp_texts: list[str] = []
+        conv_for_wp = materials.get("conversation")
+        if isinstance(conv_for_wp, dict) and isinstance(conv_for_wp.get("entries"), list):
+            for entry in conv_for_wp["entries"]:
+                if isinstance(entry, dict) and isinstance(entry.get("line"), str):
+                    ln = entry["line"].strip()
+                    if ln.startswith("他") and "：" in ln:
+                        body = ln.split("：", 1)[1].strip()
+                        if body:
+                            extra_cp_texts.append(body)
+        facts_for_wp = materials.get("relevant_facts")
+        fact_rows_wp = (
+            facts_for_wp.get("items")
+            if isinstance(facts_for_wp, dict) and isinstance(facts_for_wp.get("items"), list)
+            else facts_for_wp
+            if isinstance(facts_for_wp, list)
+            else ()
+        )
+        for fact in fact_rows_wp:
+            if not isinstance(fact, Mapping) or fact.get("privacy_class") == "withhold":
+                continue
+            subj = str(fact.get("subject_ref") or "").strip()
+            excerpt = str(fact.get("source_excerpt") or "").strip()
+            if not excerpt:
+                continue
+            if excerpt.startswith("【对方本人自述】") or subj.startswith(("user:", "counterpart")):
+                clean_ex = excerpt.removeprefix("【对方本人自述】").strip()
+                if clean_ex:
+                    extra_cp_texts.append(clean_ex)
         rhythm_contrast = measure_counterpart_rhythm_contrast(
             dialogue_rows=raw_diag_rows_for_tail,
             current_trigger_message=updated_cur_msg,
             logical_time=logical_dt_for_friction,
+            extra_counterpart_texts=extra_cp_texts,
         )
         rhythm_note = rhythm_contrast.render()
         if rhythm_note:

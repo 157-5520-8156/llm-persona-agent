@@ -1372,12 +1372,29 @@ def _citable_memory_shortcuts(
                     and _is_unshared_in_companion_dialogue(bio_preview, companion_texts)
                 )
             )
+            bio_settled_dt = _recorded_second(val.get("settled_at"))
+            bio_tags = [
+                str(t).lower()
+                for t in (val.get("context_tags") if isinstance(val.get("context_tags"), (list, tuple)) else ())
+                if isinstance(t, str)
+            ]
+            bio_is_closed = any(
+                t.endswith(("_closed", "_confirmed", "_completed", "_settled", "_resolved"))
+                for t in bio_tags
+            ) or any(m in bio_preview for m in ("已关闭", "不再处于待确认"))
+            bio_stale_closed = bool(
+                bio_is_closed
+                and bio_settled_dt is not None
+                and now_dt is not None
+                and (now_dt - bio_settled_dt).total_seconds() > 14 * 86400
+            )
             seen_aliases.add(alias)
             shortcuts.append(
                 {
                     "alias": alias,
                     "scopes": scopes,
                     "slice": "biographical_context",
+                    **({"stale_closed_biographical": True} if bio_stale_closed else {}),
                     **(
                         {
                             "shared_in_chat": True,
@@ -1705,6 +1722,8 @@ def _build_core_life_atlas(
                 }
             )
         elif slice_name in {"recent_self_experiences", "biographical_context", "perception"}:
+            if slice_name == "biographical_context" and sc.get("stale_closed_biographical") is True:
+                continue
             raw_exp = exp_by_ref.get(canonical, {})
             extra_txt = ""
             is_env_schedule_only = preview.startswith(

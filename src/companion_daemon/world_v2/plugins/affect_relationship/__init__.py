@@ -354,8 +354,8 @@ def _build_inner_continuity_narrative(
             continue
         if near_dup_key:
             seen_imp_heads.add(near_dup_key)
-        imp_memories.append(refl[:85])
-        if len(imp_memories) >= 2:
+        imp_memories.append(refl[:72])
+        if len(imp_memories) >= 1:
             break
     if imp_memories:
         segments.append("心里记着我们之间的事：" + "｜".join(imp_memories))

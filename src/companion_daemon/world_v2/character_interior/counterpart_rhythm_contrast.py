@@ -20,6 +20,12 @@ import statistics
 _URL_OR_CODE_RE = re.compile(r"https?://|```|\bBV1[0-9A-Za-z]{9}\b")
 _CLAUSE_PUNCT_RE = re.compile(r"[。；！？，,;!?]")
 _MEDIA_ONLY_RE = re.compile(r"^\[[^\]]{1,40}\]$")
+_CASUAL_PARTICLE_RE = re.compile(
+    r"[啊呀吧呢哦嘛啦哇呐哟嘞诶欸捏咧~～]|哈{2,}|hh+|😂|🤣|😭|🥺|🤤|👀|😅|😆|😊|👍"
+)
+_ELLIPSIS_RE = re.compile(r"…{1,}|\.{3,}")
+_EXCLAIM_RE = re.compile(r"[！!]")
+_LAUGH_RE = re.compile(r"哈{2,}|hh+|笑死|笑晕|乐死")
 
 MIN_BASELINE_TURNS = 6
 CADENCE_DROP_MAX_GAP_SECONDS = 45 * 60
@@ -29,13 +35,22 @@ CADENCE_DROP_MAX_GAP_SECONDS = 45 * 60
 class CounterpartRhythmContrast:
     cadence_drop_note: str | None = None
     register_shift_note: str | None = None
+    micro_writeprint_note: str | None = None
     baseline_sample_size: int = 0
     baseline_median_chars: float = 0.0
     baseline_p90_chars: float = 0.0
     baseline_period_rate: float = 0.0
+    baseline_particle_rate: float = 0.0
 
     def render(self) -> str | None:
-        parts = [p for p in (self.cadence_drop_note, self.register_shift_note) if p]
+        parts = [
+            p
+            for p in (
+                self.cadence_drop_note,
+                self.register_shift_note or self.micro_writeprint_note,
+            )
+            if p
+        ]
         if not parts:
             return None
         return "；".join(parts)
@@ -106,8 +121,9 @@ def measure_counterpart_rhythm_contrast(
     dialogue_rows: Sequence[object],
     current_trigger_message: Mapping[str, object] | None,
     logical_time: datetime | None = None,
+    extra_counterpart_texts: Sequence[str] = (),
 ) -> CounterpartRhythmContrast:
-    """Detect objective adjacent-turn cadence drop or personal register spike."""
+    """Detect objective adjacent-turn cadence drop or personal writeprint shift."""
     if not isinstance(current_trigger_message, Mapping):
         return CounterpartRhythmContrast()
     cur_bubbles = _bubble_list(current_trigger_message)
@@ -177,16 +193,29 @@ def measure_counterpart_rhythm_contrast(
                             f"这回骤减为单条{cur_chars}字"
                         )
 
-    # 2. Personal messaging baseline register / formatting spike:
-    # Compare current turn against counterpart's own prior text turns in context.
+    # 2. Personal messaging baseline writeprint contrast:
+    # Compare current turn against counterpart's own prior text turns in context
+    # (plus any extra historical counterpart turns supplied by caller).
     cp_history_texts: list[str] = []
+    seen_hist: set[str] = set()
+
+    def _add_hist_text(raw: object) -> None:
+        raw_str = str(raw or "").strip()
+        if not raw_str or _URL_OR_CODE_RE.search(raw_str):
+            return
+        for piece in raw_str.splitlines():
+            pt = _clean_text(piece)
+            if not pt or pt == cur_joined or _URL_OR_CODE_RE.search(pt) or pt in seen_hist:
+                continue
+            seen_hist.add(pt)
+            cp_history_texts.append(pt)
+
+    for raw_extra in extra_counterpart_texts:
+        _add_hist_text(raw_extra)
     for row in prior_rows:
         if row.get("speaker") != "counterpart":
             continue
-        pt = _clean_text(row.get("text"))
-        if not pt or _URL_OR_CODE_RE.search(pt):
-            continue
-        cp_history_texts.append(pt)
+        _add_hist_text(row.get("text"))
 
     sample_n = len(cp_history_texts)
     if sample_n < MIN_BASELINE_TURNS:
@@ -202,11 +231,16 @@ def measure_counterpart_rhythm_contrast(
     multi_clause_rate = (
         sum(1 for t in cp_history_texts if len(_CLAUSE_PUNCT_RE.findall(t)) >= 3) / sample_n
     )
+    particle_rate = sum(1 for t in cp_history_texts if _CASUAL_PARTICLE_RE.search(t)) / sample_n
+    ellipsis_rate = sum(1 for t in cp_history_texts if _ELLIPSIS_RE.search(t)) / sample_n
+    exclaim_rate = sum(1 for t in cp_history_texts if _EXCLAIM_RE.search(t)) / sample_n
 
     register_shift_note: str | None = None
+    micro_writeprint_note: str | None = None
     if not _URL_OR_CODE_RE.search(cur_joined):
         cur_periods = cur_joined.count("。")
         cur_clauses = len(_CLAUSE_PUNCT_RE.findall(cur_joined))
+        has_casual_particle = bool(_CASUAL_PARTICLE_RE.search(cur_joined))
         len_threshold = max(36, int(round(p90_len * 1.9)))
         if cur_chars >= len_threshold and (
             (cur_periods >= 2 and period_rate <= 0.18)
@@ -223,14 +257,59 @@ def measure_counterpart_rhythm_contrast(
                     f"表达习惯反差：对方平时多为随手短句（中位约{med_int}字），"
                     f"本条明显偏长（{cur_chars}字）且句式标点格外规整"
                 )
+        else:
+            # 3. Subtle personal writeprint micro-shift (only when #2 didn't fire):
+            # Catches fine-grained habit breaks (e.g. someone who almost never types "。"
+            # suddenly ending a short/medium line with "。" and dropping casual particles).
+            ends_with_period = cur_joined.rstrip().endswith("。")
+            has_period = cur_periods >= 1
+            if (
+                has_period
+                and 2 <= cur_chars <= 48
+                and period_rate <= 0.12
+                and (
+                    (ends_with_period and not has_casual_particle and particle_rate >= 0.25)
+                    or (ends_with_period and period_rate <= 0.08 and not _LAUGH_RE.search(cur_joined))
+                    or (cur_periods >= 2 and period_rate <= 0.08)
+                )
+            ):
+                pct = int(round(period_rate * 100))
+                if not has_casual_particle and particle_rate >= 0.25:
+                    micro_writeprint_note = (
+                        f"语气细节反差：对方平时极少打句号（历史句号率约{pct}%）且常带口语语气词，"
+                        "本条以句号收尾且未带语气词"
+                    )
+                else:
+                    micro_writeprint_note = (
+                        f"语气细节反差：对方平时几乎不打句号（历史句号率约{pct}%），"
+                        "本条特意带了句号收尾"
+                    )
+            elif (
+                sample_n >= 8
+                and not _LAUGH_RE.search(cur_joined)
+                and (
+                    (_ELLIPSIS_RE.search(cur_joined) and ellipsis_rate <= 0.05)
+                    or (len(_EXCLAIM_RE.findall(cur_joined)) >= 2 and exclaim_rate <= 0.05)
+                )
+            ):
+                if _ELLIPSIS_RE.search(cur_joined) and ellipsis_rate <= 0.05:
+                    micro_writeprint_note = (
+                        "语气细节反差：对方平时几乎不用省略号，本条罕见地用了省略号收束"
+                    )
+                else:
+                    micro_writeprint_note = (
+                        "语气细节反差：对方平时极少用感叹号，本条连续用了多个感叹号"
+                    )
 
     return CounterpartRhythmContrast(
         cadence_drop_note=cadence_drop_note,
         register_shift_note=register_shift_note,
+        micro_writeprint_note=micro_writeprint_note,
         baseline_sample_size=sample_n,
         baseline_median_chars=round(median_len, 1),
         baseline_p90_chars=round(p90_len, 1),
         baseline_period_rate=round(period_rate, 3),
+        baseline_particle_rate=round(particle_rate, 3),
     )
 
 

@@ -203,7 +203,6 @@ def compact_campus_life_slices(mats: dict[str, object]) -> None:
                                 if ck
                                 not in {
                                     "authority_kind",
-                                    "context_tags",
                                     "replaces_context_tag_prefixes",
                                     "settlement_event_ref",
                                 }

@@ -232,6 +232,10 @@ class SettledBiographicalCoordinateContext(FrozenModel):
     replaces_context_tag_prefixes: tuple[str, ...] = Field(default=(), max_length=8)
     privacy_class: PrivacyClass
     settlement_event_ref: str = Field(min_length=1)
+    settled_at: datetime | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
 class BiographicalWorldContextItem(FrozenModel):
     context_kind: Literal["biographical_context"] = "biographical_context"
     biography_id: str = Field(min_length=1)
@@ -715,6 +719,7 @@ class WorldLifeContextCompiler:
                     ),
                     privacy_class=item.privacy_class,
                     settlement_event_ref=item.settlement_event_ref,
+                    settled_at=item.settled_at,
                 )
                 for item in getattr(projection, "biographical_coordinates", ())
             ),

@@ -1228,14 +1228,21 @@ def test_slim4_zero_amnesia_wire_dedup_cross_day_counterpart_claims_and_sore_spo
     assert "prior_silence_human" not in final_view["inner_life_snapshot"]["materials"]["since_he_last_spoke"]
     assert "variables" not in final_view["inner_life_snapshot"]["materials"]["relationship"][0]
     assert "bp" not in final_view["current_trigger_message"]["current_inner_moment"]
-    assert "平时自己的审美偏见与看法：" in final_view["current_trigger_message"]["current_inner_moment"]
+    # Single-Place Projection: long-term personal_taste stays intact in materials.memory_understandings
+    # without being copied a 2nd/3rd time into volatile current_inner_moment or core_life_atlas.
+    assert "平时自己的审美偏见与看法：" not in final_view["current_trigger_message"]["current_inner_moment"]
+    mu_wire = json.dumps(
+        final_view["inner_life_snapshot"]["materials"].get("memory_understandings", []),
+        ensure_ascii=False,
+    )
+    assert "极度嫌弃网红甜腻芝士奶盖" in mu_wire
     atlas = final_view["context_window"]["core_life_atlas"]
     claims = atlas["counterpart_recent_claims_and_facts"]
     assert any("[S01][3天前" in c and "游戏碰都不敢碰，最烦排队买网红奶茶" in c for c in claims)
     assert any("[记挂他近况]" in c and "周五下午要交中期开题报告" in c for c in claims)
     arcs = atlas["active_life_arcs_and_recent_clusters"]
     assert any("国奖答辩名单刚公示" in a for a in arcs)
-    assert any("[个人审美偏见]" in a and "芝士奶盖" in a for a in arcs)
+    assert not any("[个人审美偏见]" in a and "芝士奶盖" in a for a in arcs)
     sore_hits = 0
     for idx in range(25):
         probe_pkt = json.loads(json.dumps(raw_packet, ensure_ascii=False))

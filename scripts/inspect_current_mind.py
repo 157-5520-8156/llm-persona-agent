@@ -18,6 +18,9 @@ if str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from companion_daemon.world_v2.character_interior.contracts import _rendered_lived_moment
+from companion_daemon.world_v2.character_interior.fuzzy_trace_hygiene import (
+    audit_slim4_context_health,
+)
 from companion_daemon.world_v2.character_interior.inbound_context_presentation import (
     cache_ordered_inbound_material,
     compact_slim4_inbound_wire,
@@ -118,6 +121,7 @@ def inspect_latest_mind(
     presented = present_context_evidence(packet)
     bounded = bounded_inbound_context(presented)
     compacted = compact_slim4_inbound_wire(cache_ordered_inbound_material(bounded))
+    health_audit = audit_slim4_context_health(compacted)
     wire_view, _ = prepare_reference_view(compacted)
     final_wire = dialogue_tail_inbound_material(wire_view)
     after_chars = len(json.dumps(final_wire, ensure_ascii=False, separators=(",", ":")))
@@ -189,6 +193,25 @@ def inspect_latest_mind(
             ),
             "```",
             "",
+            "## 7. 上下文防滚雪球健康审计 (`audit_slim4_context_health`)",
+            "",
+            "```json",
+            json.dumps(
+                {
+                    "violations": list(health_audit.violations),
+                    "max_self_prose_regions": health_audit.max_self_prose_regions,
+                    "current_inner_moment_chars": health_audit.current_inner_moment_chars,
+                    "has_non_present_inner_moment_clauses": health_audit.has_non_present_inner_moment_clauses,
+                    "inner_continuity_redundant": health_audit.inner_continuity_redundant,
+                    "legacy_corner_bracket_count": health_audit.legacy_corner_bracket_count,
+                    "near_dup_reflection_pairs": health_audit.near_dup_reflection_pairs,
+                    "self_prose_ratio": health_audit.self_prose_ratio,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            "```",
+            "",
         ]
     )
 
@@ -199,6 +222,11 @@ def inspect_latest_mind(
         "before_chars": before_chars,
         "after_chars": after_chars,
         "reduction_pct": round((1 - after_chars / max(before_chars, 1)) * 100, 1),
+        "context_health_violations": list(health_audit.violations),
+        "max_self_prose_regions": health_audit.max_self_prose_regions,
+        "current_inner_moment_chars": health_audit.current_inner_moment_chars,
+        "legacy_corner_bracket_count": health_audit.legacy_corner_bracket_count,
+        "self_prose_ratio": health_audit.self_prose_ratio,
         "output_path": str(output_path),
     }
 

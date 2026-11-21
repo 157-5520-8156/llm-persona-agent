@@ -1,6 +1,19 @@
 from collections.abc import Mapping
 from copy import deepcopy
+from datetime import datetime
 import json
+
+
+def _recorded_second(raw: object) -> datetime | None:
+    if isinstance(raw, datetime):
+        return raw if raw.tzinfo is not None else None
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None else None
 
 from ..plugins.affect_relationship import (
     _bp_intensity_label,
@@ -638,6 +651,7 @@ def _project_slim4_materials_to_chinese(
     mats: dict[str, object],
     *,
     ref_to_alias: Mapping[str, str],
+    logical_time: object = None,
 ) -> None:
     """Project verbose nested JSON material slices into clean Chinese notes with inline [Sxx] anchors.
 
@@ -825,11 +839,29 @@ def _project_slim4_materials_to_chinese(
                 head_bits.append(season_map.get(str(b["season"]), str(b["season"])))
             if b.get("academic_phase"):
                 head_bits.append(phase_map.get(str(b["academic_phase"]), str(b["academic_phase"])))
+            now_bio_dt = _recorded_second(logical_time or b.get("logical_at"))
             coords_out: list[str] = []
             for c in b.get("settled_biographical_coordinates") or ():
                 if isinstance(c, Mapping):
                     cs = str(c.get("summary") or "").strip()
                     if cs:
+                        c_settled_dt = _recorded_second(c.get("settled_at"))
+                        c_tags = [
+                            str(t).lower()
+                            for t in (c.get("context_tags") if isinstance(c.get("context_tags"), (list, tuple)) else ())
+                            if isinstance(t, str)
+                        ]
+                        c_is_closed = any(
+                            t.endswith(("_closed", "_confirmed", "_completed", "_settled", "_resolved"))
+                            for t in c_tags
+                        ) or any(m in cs for m in ("已关闭", "不再处于待确认"))
+                        if (
+                            c_is_closed
+                            and c_settled_dt is not None
+                            and now_bio_dt is not None
+                            and (now_bio_dt - c_settled_dt).total_seconds() > 14 * 86400
+                        ):
+                            continue
                         unshared = "（未在聊天提过）" if c.get("shared_in_chat") is False else ""
                         coords_out.append(cs + unshared)
             line = "·".join(head_bits)
@@ -1096,7 +1128,16 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
             compact_affect_relationship_slices(mats)
             compact_media_embodiment_slices(mats)
             # Project verbose nested JSON slices into clean Chinese notes with inline [Sxx] anchors:
-            _project_slim4_materials_to_chinese(mats, ref_to_alias=ref_to_alias)
+            snap_cursor = snapshot.get("cursor") if isinstance(snapshot.get("cursor"), Mapping) else {}
+            _project_slim4_materials_to_chinese(
+                mats,
+                ref_to_alias=ref_to_alias,
+                logical_time=(
+                    snap_cursor.get("logical_time")
+                    or snapshot.get("logical_time")
+                    or mats.get("logical_time")
+                ),
+            )
             has_live_win = bool(
                 isinstance(result.get("current_trigger_message"), dict)
                 and result["current_trigger_message"].get("live_chat_window")
@@ -1127,7 +1168,9 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
                 mats["recent_dialogue"] = rd_list
             snap_copy["materials"] = mats
         result["inner_life_snapshot"] = snap_copy
-    return result
+    from .fuzzy_trace_hygiene import enforce_single_place_slim4_hygiene
+
+    return enforce_single_place_slim4_hygiene(result)
 
 
 def compact_inbound_media_rows(material: dict[str, object]) -> dict[str, object]:

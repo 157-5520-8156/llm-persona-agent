@@ -1867,7 +1867,9 @@ class _InboundCharacterAuthor:
                 messages[1] = {
                     "role": "user",
                     "content": build_pass2_user_content(
-                        base_user_content, impulse_res.chosen_thought
+                        base_user_content,
+                        impulse_res.chosen_thought,
+                        shape=impulse_res.chosen_shape,
                     ),
                 }
         invocation_extras = {

@@ -520,3 +520,350 @@ def test_slim4_private_impressions_and_recallable_palette_stay_cache_stable() ->
     assert b1["inner_life_snapshot"]["materials"]["relevant_facts"] == b2["inner_life_snapshot"]["materials"]["relevant_facts"]
     assert "998877" in b1["current_trigger_message"]["qq_expressive_palette"]
 
+
+def test_single_place_slim4_hygiene_and_context_health_auditor() -> None:
+    from companion_daemon.world_v2.character_interior.fuzzy_trace_hygiene import (
+        audit_slim4_context_health,
+        enforce_single_place_slim4_hygiene,
+    )
+
+    poisoned_summary = (
+        "我跟他聊天口头总是互相抬杠，回一个好捏我非要按着他交代吃了啥，"
+        "谁也不太认真但要有个准头这点我又较真。"
+    )
+    dirty_packet = {
+        "inner_life_snapshot": {
+            "cursor": {"logical_time": "2026-11-21T16:22:00+08:00"},
+            "materials": {
+                "memory_understandings": [
+                    {
+                        "facet": "subjective_relationship",
+                        "selected_at": "2026-11-20T19:42:00Z",
+                        "summary": "他回不回我这几天没那么攥着了，先这样搁着吧。",
+                    },
+                    {
+                        "facet": "subjective_relationship",
+                        "selected_at": "2026-11-19T11:20:00Z",
+                        "summary": "前十来天是我一个人在那儿等，等出委屈来，也骂过自己别倒贴。",
+                    },
+                    {
+                        "facet": "relational_habit",
+                        "selected_at": "2026-11-19T11:20:00Z",
+                        "summary": poisoned_summary,
+                    },
+                ],
+                "private_impressions": [
+                    "最近把力气留给自己的事，不拿他的回话当尺子量一天过得好不好。",
+                    "最近把力气留给自己的事，不拿他的回话当尺子量一天过得好不好了。",
+                    "寄去成都的书他已经从驿站拿回去了，备注写着「别净吃青菜豆腐了」。",
+                    "宿舍晚上挺安静，整理了一会儿笔记。",
+                    "更早之前的一条旧反思，不应无限堆进前台窗口。",
+                ],
+            },
+        },
+        "context_window": {
+            "core_life_atlas": {
+                "shared_history_and_relationship_milestones": [
+                    "[关系底色] 平时自然相处",
+                    f"[共同经历与关系因果链] [S01] 聊过晚饭 ➔ 沉淀体会：{poisoned_summary} ➔ 当下定位：自然相处",
+                    f"[长期体会:relational_habit] {poisoned_summary}",
+                ],
+                "active_life_arcs_and_recent_clusters": [
+                    "[S02] 周六下午去旧书市场买了本诗集",
+                ],
+            },
+            "inner_continuity_narrative": "重复第四层复读机：" + poisoned_summary,
+        },
+        "current_trigger_message": {
+            "text": "下午好",
+            "current_inner_moment": (
+                "此刻时间：16:22（下午）；"
+                "眼前环境余光：校内宿舍，11月21日周六（周末时段），下午天色晴朗；"
+                "手边刚刷到的闲事：【单机游戏】村民装备演示（UP主：KQAQ）（画面反差好笑；网友原话：三发点射｜离谱）；"
+                f"我们平时的相处默契：{poisoned_summary}；"
+                "近期活法与心气：家里的账加上社团杂事一堆压着；"
+                "脑海顺带闪过的旧事：大二那年修过一个白色机械计时器" + "细节" * 400
+            ),
+            "live_chat_window": [
+                "他（1 天前）：昨天吃饭了吗",
+                "我（1 天前）：吃了食堂面条",
+                "我（1 天前）：顺便买了杯热美式",
+                "我（1 天前）：外面风好大吹得头疼",
+                "我（1 天前）：[一张照片：热美式]",
+                "他（10 分钟前）：刚醒",
+                "我（8 分钟前）：你居然睡到下午",
+                "我（8 分钟前）：太爽了吧",
+            ],
+        },
+    }
+
+    before = audit_slim4_context_health(dirty_packet)
+    assert before.max_self_prose_regions >= 3
+    assert before.has_non_present_inner_moment_clauses is True
+    assert before.inner_continuity_redundant is True
+    assert before.legacy_corner_bracket_count == 2
+    assert before.near_dup_reflection_pairs >= 1
+    assert len(before.violations) >= 5
+
+    cleaned = enforce_single_place_slim4_hygiene(dirty_packet)
+    after = audit_slim4_context_health(cleaned)
+    assert after.violations == (), f"unexpected hygiene violations: {after.violations}"
+    assert after.max_self_prose_regions == 1
+    assert after.legacy_corner_bracket_count == 0
+    assert after.inner_continuity_redundant is False
+    assert after.current_inner_moment_chars <= 520
+
+    # Newest subjective_relationship kept, older duplicate dropped; private_impressions capped <= 3
+    mus = cleaned["inner_life_snapshot"]["materials"]["memory_understandings"]
+    subj_rel = [u for u in mus if u.get("facet") == "subjective_relationship"]
+    assert len(subj_rel) == 1
+    assert "没那么攥着了" in subj_rel[0]["summary"]
+    assert len(cleaned["inner_life_snapshot"]["materials"]["private_impressions"]) <= 3
+
+    # Bilibili clause with internal semicolon inside parentheses stays intact
+    im = cleaned["current_trigger_message"]["current_inner_moment"]
+    assert "网友原话：三发点射" in im
+    assert "我们平时的相处默契：" not in im
+    assert "脑海顺带闪过的旧事：" not in im
+
+    # Older multi-bubble companion run folded to 1 line; media marker & newest turn verbatim
+    lw = cleaned["current_trigger_message"]["live_chat_window"]
+    assert "他（1 天前）：昨天吃饭了吗" in lw
+    assert "我（1 天前）：[一张照片：热美式]" in lw
+    assert "我（8 分钟前）：你居然睡到下午" in lw
+    assert "我（8 分钟前）：太爽了吧" in lw
+    older_comp_text = [ln for ln in lw if ln.startswith("我（1 天前）：") and "[一张" not in ln]
+    assert len(older_comp_text) == 1
+    assert " / " in older_comp_text[0]
+
+    # Even a single stale >=2h/day-old multi-bubble companion run folds into 1 compact line
+    from companion_daemon.world_v2.character_interior.fuzzy_trace_hygiene import (
+        fold_older_companion_multibubble_runs,
+    )
+
+    stale_only = [
+        "他（1 天前）：好捏",
+        "我（1 天前）：饭吃完了，你那个好捏还悬着",
+        "我（1 天前）：今晚到底吃了什么",
+        "我（1 天前）：早，今天写作课互评",
+        "他（1 小时前）：在干嘛",
+    ]
+    folded_stale = fold_older_companion_multibubble_runs(stale_only, keep_recent_turns=1)
+    assert len([ln for ln in folded_stale if ln.startswith("我（1 天前）：")]) == 1
+    assert "他（1 天前）：好捏" in folded_stale
+    assert "他（1 小时前）：在干嘛" in folded_stale
+
+
+def test_writeprint_v2_micro_signal_contrast_and_zero_false_positives() -> None:
+    now = datetime(2026, 11, 21, 16, 30, 0, tzinfo=SHANGHAI)
+    casual_history = [
+        {"speaker": "counterpart", "text": "刚下课好累啊", "occurred_at": "2026-11-21T11:00:00+08:00"},
+        {"speaker": "companion", "text": "快去吃饭", "occurred_at": "2026-11-21T11:02:00+08:00"},
+        {"speaker": "counterpart", "text": "食堂今天好挤呀", "occurred_at": "2026-11-21T12:00:00+08:00"},
+        {"speaker": "counterpart", "text": "哈哈笑死我了", "occurred_at": "2026-11-21T12:15:00+08:00"},
+        {"speaker": "counterpart", "text": "你在干嘛呢", "occurred_at": "2026-11-21T13:00:00+08:00"},
+        {"speaker": "counterpart", "text": "买杯奶茶喝吧", "occurred_at": "2026-11-21T13:30:00+08:00"},
+        {"speaker": "counterpart", "text": "成都今天阴天诶", "occurred_at": "2026-11-21T14:00:00+08:00"},
+        {"speaker": "counterpart", "text": "晚点去逛逛哦", "occurred_at": "2026-11-21T14:30:00+08:00"},
+        {"speaker": "counterpart", "text": "行嘛等下聊", "occurred_at": "2026-11-21T15:00:00+08:00"},
+        {"speaker": "companion", "text": "好呀", "occurred_at": "2026-11-21T15:01:00+08:00"},
+    ]
+
+    # Controls: 0 false positives
+    for ctrl in ("晚上吃啥", "刚下课好累啊", "哈哈笑死我了", "https://example.com/a.b"):
+        res = measure_counterpart_rhythm_contrast(
+            dialogue_rows=casual_history,
+            current_trigger_message={"text": ctrl},
+            logical_time=now,
+        )
+        assert res.render() is None, f"false positive on control {ctrl!r}: {res.render()}"
+
+    # Subtle personal micro-shifts: period + dropped casual particles / rare ellipsis
+    for subtle in ("嗯，我知道了。", "行吧，你先忙。", "好的。", "算了吧……"):
+        res = measure_counterpart_rhythm_contrast(
+            dialogue_rows=casual_history,
+            current_trigger_message={"text": subtle},
+            logical_time=now,
+        )
+        rendered = res.render()
+        assert rendered is not None, f"missed subtle micro-shift {subtle!r}"
+        assert "语气细节反差" in rendered
+        assert "生气" not in rendered and "冷淡" not in rendered and "AI" not in rendered
+
+    # Also verify bounded_inbound_context harvests verbatim counterpart quotes from
+    # relevant_facts when recent_dialogue only holds 3 recent counterpart turns.
+    short_rd_packet = {
+        "inner_life_snapshot": {
+            "cursor": {"logical_time": "2026-11-21T16:35:00+08:00"},
+            "materials": {
+                "recent_dialogue": {
+                    "stable_turns": [
+                        {"speaker": "counterpart", "text": "刚睡醒，成都阴沉沉的"},
+                        {"speaker": "companion", "text": "上海晴天"},
+                        {"speaker": "counterpart", "text": "哈哈离大谱了呀"},
+                        {"speaker": "companion", "text": "确实离谱"},
+                        {"speaker": "counterpart", "text": "你在干嘛呢"},
+                        {"speaker": "companion", "text": "躺着"},
+                    ]
+                },
+                "relevant_facts": [
+                    {"subject_ref": "user:geoff", "source_excerpt": "【对方本人自述】一觉睡到下午 嘻嘻 你们每周都有旧书市场吗"},
+                    {"subject_ref": "user:geoff", "source_excerpt": "【对方本人自述】去呗去呗，我在成都的嘛"},
+                    {"subject_ref": "user:geoff", "source_excerpt": "【对方本人自述】睡大觉多舒服 这会儿在健身呢"},
+                    {"subject_ref": "user:geoff", "source_excerpt": "【对方本人自述】我在成都理工读软件工程，开学大四"},
+                ],
+            },
+        },
+        "current_trigger_message": {"text": "嗯，我知道了。"},
+    }
+    bounded_wp = bounded_inbound_context(short_rd_packet)
+    assert "语气细节反差" in str(
+        bounded_wp["current_trigger_message"].get("counterpart_rhythm_contrast") or ""
+    )
+
+
+def test_hot_leaf_cold_writer_temperature_domains() -> None:
+    from companion_daemon.world_v2.character_interior.structured_role import (
+        StructuredCharacterRoleFaculty,
+    )
+
+    class _StubModel:
+        model = "deepseek-chat"
+        provider = "deepseek"
+        supports_required_tool_choice = False
+
+        async def complete(self, *args, **kwargs):
+            return "{}"
+
+    role = StructuredCharacterRoleFaculty(
+        model=_StubModel(),
+        model_id="deepseek-chat",
+        temperature=1.05,
+    )
+    assert role._temperature_for_purpose("proactive_contact") == 1.05
+    assert role._temperature_for_purpose("outcome_selection") == 1.05
+    for cold_purpose in (
+        "memory_consolidation",
+        "private_impression_reflection",
+        "fact_memory_retention",
+        "experience_memory_retention",
+        "memory_withdrawal_review",
+        "prehistory_memory_batch",
+    ):
+        assert role._temperature_for_purpose(cold_purpose) == 0.75
+
+
+def test_stale_closed_biographical_coordinate_ttl_across_slim4_and_atlas() -> None:
+    packet = {
+        "expression_capabilities": {"modalities": ["text"]},
+        "inner_life_snapshot": {
+            "cursor": {"logical_time": "2026-11-21T16:22:00+08:00"},
+            "materials": {
+                "biographical_context": [
+                    {
+                        "age": 20,
+                        "academic_year": 3,
+                        "season": "autumn",
+                        "academic_phase": "term",
+                        "logical_at": "2026-11-21T16:22:00+08:00",
+                        "settled_biographical_coordinates": [
+                            {
+                                "coordinate_ref": "biography:invite-closed",
+                                "summary": "合写组队邀请已关闭：范予安在今晚七点半单独提交了征文报名",
+                                "context_tags": ["invite_closed"],
+                                "settled_at": "2026-10-27T20:00:00+08:00",
+                                "privacy_class": "personal",
+                            },
+                            {
+                                "coordinate_ref": "biography:fresh-duty",
+                                "summary": "本周六在文学社负责稿件汇总",
+                                "context_tags": ["club_active"],
+                                "settled_at": "2026-11-19T12:00:00+08:00",
+                                "privacy_class": "personal",
+                            },
+                        ],
+                    }
+                ]
+            },
+        },
+        "expression_hard_boundaries": {
+            "source_ref_aliases": {
+                "S01": "biography:invite-closed",
+                "S02": "biography:fresh-duty",
+            },
+            "world_claim_source_refs": {"past_world": ["S01", "S02"]},
+            "biographical_coordinate_authority": [
+                {
+                    "source_ref": "S01",
+                    "field_path": "/settled_biographical_coordinates/biography:invite-closed",
+                    "value": {
+                        "coordinate_ref": "biography:invite-closed",
+                        "summary": "合写组队邀请已关闭：范予安在今晚七点半单独提交了征文报名",
+                        "context_tags": ["invite_closed"],
+                        "settled_at": "2026-10-27T20:00:00+08:00",
+                    },
+                },
+                {
+                    "source_ref": "S02",
+                    "field_path": "/settled_biographical_coordinates/biography:fresh-duty",
+                    "value": {
+                        "coordinate_ref": "biography:fresh-duty",
+                        "summary": "本周六在文学社负责稿件汇总",
+                        "context_tags": ["club_active"],
+                        "settled_at": "2026-11-19T12:00:00+08:00",
+                    },
+                },
+            ],
+        },
+        "current_trigger_message": {"text": "下午好"},
+    }
+    compacted = compact_slim4_inbound_wire(bounded_inbound_context(packet))
+    bio_lines = compacted["inner_life_snapshot"]["materials"]["biographical_context"]
+    bio_joined = " ".join(str(x) for x in bio_lines)
+    assert "范予安" not in bio_joined
+    assert "稿件汇总" in bio_joined
+    arcs = compacted["context_window"]["core_life_atlas"]["active_life_arcs_and_recent_clusters"]
+    assert not any("范予安" in a for a in arcs)
+    assert any("稿件汇总" in a for a in arcs)
+    # Citation authority remains available if explicitly recalled/referenced
+    assert "S01" in compacted["expression_hard_boundaries"]["biographical_coordinate_authority"]
+
+
+def test_unified_pre_impulse_shape_bandwidth_and_backward_compat() -> None:
+    from companion_daemon.world_v2.character_interior.unified_pre_impulse import (
+        _parse_unified_flashes,
+        build_pass1_user_content,
+        build_pass2_user_content,
+    )
+
+    flashes = _parse_unified_flashes(
+        json.dumps(
+            {
+                "flashes": [
+                    {"thought": "回一句刚吃完", "p": 0.5, "shape": "极短"},
+                    {"thought": "顺口问他醒了没", "p": 0.3, "shape": "随口"},
+                    {"thought": "忽略未知形状", "p": 0.2, "shape": "超长论文"},
+                ]
+            },
+            ensure_ascii=False,
+        )
+    )
+    assert len(flashes) == 3
+    assert flashes[0].shape == "极短"
+    assert flashes[1].shape == "随口"
+    assert flashes[2].shape == ""
+
+    # Backward compat without shape key
+    legacy = _parse_unified_flashes(
+        json.dumps({"flashes": [{"thought": "回一个问号", "p": 0.6}]}, ensure_ascii=False)
+    )
+    assert len(legacy) == 1 and legacy[0].shape == ""
+
+    base = '{"pinned":"ok"}'
+    p1 = build_pass1_user_content(base)
+    p2 = build_pass2_user_content(base, "回一句刚吃完", shape="极短")
+    assert p1.startswith(base[:-1] + ",")
+    assert p2.startswith(base[:-1] + ",")
+    assert "（篇幅感：极短）" in json.loads(p2)["momentary_flash"]
+
+

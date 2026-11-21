@@ -1,14 +1,67 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 import re
 
 _CLEAN_SEGMENT_RE = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]+")
 _CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
 _COMPANION_PREFIX_RE = re.compile(r"^我(?:（[^）]*）)?：")
-_MEDIA_MARKER_RE = re.compile(r"：\[(?:一张|发了|语音|表情)")
+_MEDIA_MARKER_RE = re.compile(r"：\[(?:一张|发了|语音|表情|撤回|戳了)")
+_REF_TOKEN_RE = re.compile(r"\[S\d+(?:\s*➔\s*S\d+)*\]")
+
+# Long-term reflection / prehistory clause prefixes that already live in
+# materials.memory_understandings / core_life_atlas / automatic_prefetch and
+# must NEVER be copied a 2nd/3rd time into volatile current_inner_moment.
+_NON_PRESENT_INNER_MOMENT_PREFIXES = (
+    "近期活法与心气：",
+    "我们平时的相处默契：",
+    "脑海顺带闪过的旧事：",
+    "平时对他的了解与喜好印象：",
+    "平时自己的审美偏见与看法：",
+    "心里悬着的好奇/未挑明念头：",
+    "心里记挂他的近况：",
+    "被勾起的你们旧话头/小梗：",
+    "关系底色与近期相处：",
+)
+
+_HIGH_PRIORITY_INNER_MOMENT_PREFIXES = (
+    "此刻时间：",
+    "对方在你上次开口后",
+    "物理现场约束：",
+    "此刻正在：",
+    "手头正忙：",
+    "此刻身边正发生：",
+    "当下环境：",
+    "眼前环境余光：",
+    "此刻间隙：",
+    "此刻所处日常时段：",
+    "手边刚刷到的闲事：",
+    "此刻情绪余波：",
+    "刚刚延续的心绪：",
+    "此刻心里的关系拉扯：",
+)
+
+CURRENT_INNER_MOMENT_MAX_CHARS = 520
+
+# Technical / authority top-level keys exempt from surface bracket normalization.
+_SURFACE_NORMALIZATION_SKIP_KEYS = frozenset(
+    {
+        "expression_hard_boundaries",
+        "appraisal_affect_hard_boundaries",
+        "expression_capabilities",
+        "reference_dictionary",
+        "request",
+        "cursor",
+        "dialogue_observation_timing",
+        "plan_management",
+        "personal_action_evidence",
+        "source_ref_aliases",
+        "world_claim_source_refs",
+        "biographical_coordinate_authority",
+    }
+)
 
 # Universal structural pronouns & basic grammatical particles excluded from
 # character-level surface-tic concentration (no character-specific ban-words).
@@ -369,9 +422,613 @@ def apply_world_texture_self_healing(
     return out, report
 
 
+def fold_older_companion_multibubble_runs(
+    live_lines: Sequence[str],
+    *,
+    keep_recent_turns: int = 1,
+    max_folded_chars: int = 48,
+) -> list[str]:
+    """Fold older multi-bubble companion runs into single compact lines.
+
+    Breaks Channel-1 multi-bubble verbosity drag (where 95%+ multi-bubble history
+    pulls the next turn into 3-5 bubbles) while preserving 100% of counterpart
+    lines, 100% of media markers, and the newest ``keep_recent_turns`` companion
+    turns verbatim.
+    """
+    lines = [str(line) for line in live_lines if isinstance(line, str) and line.strip()]
+    if not lines:
+        return []
+
+    def _is_foldable_companion(line: str) -> bool:
+        return bool(_COMPANION_PREFIX_RE.match(line)) and not bool(_MEDIA_MARKER_RE.search(line))
+
+    # Identify contiguous foldable companion runs (each run ~= one companion turn)
+    runs: list[tuple[int, int]] = []
+    idx = 0
+    n = len(lines)
+    while idx < n:
+        if _is_foldable_companion(lines[idx]):
+            start = idx
+            while idx < n and _is_foldable_companion(lines[idx]):
+                idx += 1
+            runs.append((start, idx))
+        else:
+            idx += 1
+
+    if not runs:
+        return lines
+
+    keep_runs = set(runs[-keep_recent_turns:]) if keep_recent_turns > 0 else set()
+    _STALE_RUN_PREFIX_RE = re.compile(r"^我（(?:\d+\s*天前|(?:[2-9]|\d{2,})\s*小时前)）：")
+    fold_by_start: dict[int, int] = {}
+    for start, end in runs:
+        if (end - start) < 2:
+            continue
+        is_stale_run = bool(_STALE_RUN_PREFIX_RE.match(lines[start]))
+        if (start, end) not in keep_runs or is_stale_run:
+            fold_by_start[start] = end
+    if not fold_by_start:
+        return lines
+
+    out: list[str] = []
+    cursor = 0
+    while cursor < n:
+        if cursor in fold_by_start:
+            end = fold_by_start[cursor]
+            m_prefix = _COMPANION_PREFIX_RE.match(lines[cursor])
+            prefix = m_prefix.group(0) if m_prefix else "我："
+            bodies = [
+                _strip_speaker_prefix(lines[pos])
+                for pos in range(cursor, end)
+                if _strip_speaker_prefix(lines[pos])
+            ]
+            if bodies:
+                joined = " / ".join(bodies)
+                if len(joined) > max_folded_chars:
+                    joined = joined[: max_folded_chars - 1].rstrip(" /，、。") + "…"
+                out.append(f"{prefix}{joined}")
+            cursor = end
+        else:
+            out.append(lines[cursor])
+            cursor += 1
+    return out
+
+
+def normalize_legacy_surface_brackets(
+    value: object,
+    *,
+    skip_keys: frozenset[str] = _SURFACE_NORMALIZATION_SKIP_KEYS,
+) -> object:
+    """Recursively normalize legacy Japanese corner brackets 「」 -> “” in prose views."""
+    if isinstance(value, str):
+        if "「" in value or "」" in value:
+            return value.replace("「", "“").replace("」", "”")
+        return value
+    if isinstance(value, list):
+        return [normalize_legacy_surface_brackets(item, skip_keys=skip_keys) for item in value]
+    if isinstance(value, tuple):
+        return tuple(normalize_legacy_surface_brackets(item, skip_keys=skip_keys) for item in value)
+    if isinstance(value, dict):
+        return {
+            key: (
+                val
+                if key in skip_keys
+                else normalize_legacy_surface_brackets(val, skip_keys=skip_keys)
+            )
+            for key, val in value.items()
+        }
+    return value
+
+
+def _reflective_content_bigrams(text: str) -> set[str]:
+    cleaned = _REF_TOKEN_RE.sub("", str(text or ""))
+    cleaned = re.sub(r"^\[[^\]]{1,24}\]\s*", "", cleaned.strip())
+    bgs = set()
+    for bg in _content_bigrams(cleaned):
+        if not (bg[0] in _CORE_GRAMMAR_CHARS and bg[1] in _CORE_GRAMMAR_CHARS):
+            bgs.add(bg)
+    return bgs
+
+
+def _reflection_similarity(
+    a_bgs: set[str],
+    b_bgs: set[str],
+) -> tuple[float, float]:
+    if not a_bgs or not b_bgs:
+        return 0.0, 0.0
+    inter = len(a_bgs & b_bgs)
+    if inter == 0:
+        return 0.0, 0.0
+    overlap = inter / min(len(a_bgs), len(b_bgs))
+    jaccard = inter / len(a_bgs | b_bgs)
+    return overlap, jaccard
+
+
+def deduplicate_reflective_entries(
+    items: Sequence[object],
+    *,
+    text_fn: Callable[[object], str],
+    facet_fn: Callable[[object], str] | None = None,
+    prefer_later: bool = False,
+    overlap_threshold: float = 0.34,
+) -> list[object]:
+    """Pure statistical 2-gram deduplicator for self-authored reflections.
+
+    Collapses near-duplicate self-ruminations (same grievance / same event
+    paraphrased twice across consecutive background cycles) while preserving
+    distinct memories and relative order.
+    """
+    seq = list(items)
+    if len(seq) < 2:
+        return seq
+
+    order = list(range(len(seq) - 1, -1, -1)) if prefer_later else list(range(len(seq)))
+    kept_indices: list[int] = []
+    kept_sigs: list[tuple[str, set[str], str]] = []
+
+    for idx in order:
+        item = seq[idx]
+        txt = str(text_fn(item) or "").strip()
+        if not txt:
+            kept_indices.append(idx)
+            continue
+        facet = str(facet_fn(item) or "").strip().lower() if facet_fn is not None else ""
+        compact = re.sub(r"\s+", "", txt)
+        bgs = _reflective_content_bigrams(txt)
+        is_dup = False
+        for k_facet, k_bgs, k_compact in kept_sigs:
+            if compact == k_compact:
+                is_dup = True
+                break
+            if len(bgs) >= 8 and len(k_bgs) >= 8:
+                overlap, jaccard = _reflection_similarity(bgs, k_bgs)
+                if overlap >= overlap_threshold or jaccard >= 0.24:
+                    is_dup = True
+                    break
+                if facet and facet == k_facet and overlap >= 0.24:
+                    is_dup = True
+                    break
+        if not is_dup:
+            kept_indices.append(idx)
+            kept_sigs.append((facet, bgs, compact))
+
+    kept_indices.sort()
+    return [seq[idx] for idx in kept_indices]
+
+
+def _extract_material_understanding_texts(mats: Mapping[str, object]) -> list[str]:
+    mu = mats.get("memory_understandings")
+    items = (
+        mu
+        if isinstance(mu, list)
+        else mu.get("items")
+        if isinstance(mu, Mapping) and isinstance(mu.get("items"), list)
+        else ()
+    )
+    out: list[str] = []
+    for item in items:
+        if isinstance(item, Mapping):
+            s = str(item.get("summary") or "").strip()
+            if s:
+                out.append(s)
+        elif isinstance(item, str) and item.strip():
+            out.append(item.strip())
+    return out
+
+
+def _deduplicate_atlas_against_materials(
+    atlas: Mapping[str, object],
+    *,
+    understanding_texts: Sequence[str],
+) -> dict[str, object]:
+    """Enforce Single-Place Projection between materials.memory_understandings and core_life_atlas.
+
+    When full memory_understandings already sit in materials, strip redundant
+    verbatim reflection lines ([长期体会:...], [阶段心气:...], [个人审美偏见],
+    and duplicate 沉淀体会：...) from core_life_atlas so no self-authored
+    reflection is amplified 2x-3x across prompt slots.
+    """
+    if not understanding_texts:
+        return dict(atlas)
+    u_sigs = [_reflective_content_bigrams(txt) for txt in understanding_texts if len(txt) >= 12]
+    u_compacts = [re.sub(r"\s+", "", txt) for txt in understanding_texts if len(txt) >= 12]
+
+    def _matches_existing_understanding(text: str) -> bool:
+        clean = re.sub(r"\s+", "", text)
+        if len(clean) < 12:
+            return False
+        for uc in u_compacts:
+            if len(clean) >= 18 and clean[:18] in uc:
+                return True
+            if len(uc) >= 18 and uc[:18] in clean:
+                return True
+        bgs = _reflective_content_bigrams(text)
+        if len(bgs) < 6:
+            return False
+        for ub in u_sigs:
+            if len(ub) < 6:
+                continue
+            ov, jac = _reflection_similarity(bgs, ub)
+            if ov >= 0.45 or jac >= 0.30:
+                return True
+        return False
+
+    out: dict[str, object] = {}
+    for key, val in atlas.items():
+        if not isinstance(val, list):
+            out[key] = val
+            continue
+        cleaned_list: list[object] = []
+        for entry in val:
+            if not isinstance(entry, str):
+                cleaned_list.append(entry)
+                continue
+            if entry.startswith(("[长期体会:", "[阶段心气:", "[个人审美偏见]")) and _matches_existing_understanding(entry):
+                continue
+            if entry.startswith("[共同经历与关系因果链]") and "沉淀体会：" in entry:
+                parts = [p.strip() for p in entry.split("➔")]
+                kept_parts = [
+                    p
+                    for p in parts
+                    if not (p.startswith("沉淀体会：") and _matches_existing_understanding(p.removeprefix("沉淀体会：")))
+                ]
+                if kept_parts:
+                    cleaned_list.append(" ➔ ".join(kept_parts))
+                continue
+            cleaned_list.append(entry)
+        out[key] = cleaned_list
+    return out
+
+
+def _split_top_level_clauses(text: str) -> list[str]:
+    """Split on Chinese semicolons only outside balanced parentheses （） / ()."""
+    clauses: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    for ch in text:
+        if ch in ("（", "("):
+            depth += 1
+            buf.append(ch)
+        elif ch in ("）", ")"):
+            depth = max(0, depth - 1)
+            buf.append(ch)
+        elif ch == "；" and depth == 0:
+            item = "".join(buf).strip().rstrip("。")
+            if item:
+                clauses.append(item)
+            buf = []
+        else:
+            buf.append(ch)
+    tail = "".join(buf).strip().rstrip("。")
+    if tail:
+        clauses.append(tail)
+    return clauses
+
+
+def clean_and_budget_current_inner_moment(
+    raw_moment: str,
+    *,
+    strip_long_term_reflections: bool = True,
+    max_chars: int = CURRENT_INNER_MOMENT_MAX_CHARS,
+) -> str:
+    """Keep current_inner_moment strictly a compact live present-moment slice.
+
+    Drops long-term memory/prehistory copies that already reside in materials /
+    core_life_atlas and enforces a hard character budget so volatile spotlight
+    text never silently bloats into a 1,700-char self-hypnosis essay.
+    """
+    text = str(raw_moment or "").strip()
+    if not text:
+        return ""
+    raw_clauses = _split_top_level_clauses(text)
+    filtered: list[str] = []
+    for clause in raw_clauses:
+        if strip_long_term_reflections and clause.startswith(_NON_PRESENT_INNER_MOMENT_PREFIXES):
+            continue
+        filtered.append(clause)
+    if not filtered:
+        return ""
+
+    high: list[str] = []
+    normal: list[str] = []
+    for clause in filtered:
+        clipped = clause
+        cap = 220 if clipped.startswith("手边刚刷到的闲事：") else 155
+        if len(clipped) > cap and not clipped.startswith(("对方在你上次开口后", "物理现场约束：")):
+            clipped = _compact_world_gist(clipped, max_chars=cap)
+        if clipped.startswith(_HIGH_PRIORITY_INNER_MOMENT_PREFIXES):
+            high.append(clipped)
+        else:
+            normal.append(clipped)
+
+    ordered = [*high, *normal]
+    kept: list[str] = []
+    used = 0
+    for clause in ordered:
+        sep = 1 if kept else 0
+        if used + sep + len(clause) <= max_chars:
+            kept.append(clause)
+            used += sep + len(clause)
+        elif not kept:
+            kept.append(_compact_world_gist(clause, max_chars=max_chars))
+            used = len(kept[-1])
+            break
+        elif clause.startswith(("物理现场约束：", "对方在你上次开口后", "此刻情绪余波：", "手边刚刷到的闲事：")):
+            rem = max_chars - used - sep
+            if rem >= 48:
+                kept.append(_compact_world_gist(clause, max_chars=rem))
+                used += sep + len(kept[-1])
+    return "；".join(kept)
+
+
+def enforce_single_place_slim4_hygiene(packet: dict[str, object]) -> dict[str, object]:
+    """Unified final Self-Feedback Hygiene Gate for slim4 inbound packets.
+
+    Enforces all four structural anti-snowball invariants in one central gate:
+      1. Statistical near-duplicate collapse on self-authored reflection pools
+         (private_impressions, memory_understandings).
+      2. Single-Place Projection: removes verbatim memory_understandings copies
+         from core_life_atlas and drops redundant 4th-layer inner_continuity_narrative
+         when both current_inner_moment and core_life_atlas are present.
+      3. Present-only hard budget on current_trigger_message.current_inner_moment
+         (strips long-term reflection/prehistory echoes, enforces <= 520 chars).
+      4. Channel-1 multi-bubble verbosity drag folding on older companion runs in
+         current_trigger_message.live_chat_window.
+      5. Surface legacy bracket normalization (「」 -> “”) across projected prose.
+    """
+    result = dict(packet)
+    snapshot = result.get("inner_life_snapshot")
+    understanding_texts: list[str] = []
+    if isinstance(snapshot, Mapping):
+        snap_copy = dict(snapshot)
+        mats_raw = snap_copy.get("materials")
+        if isinstance(mats_raw, Mapping):
+            mats = dict(mats_raw)
+            understanding_texts = _extract_material_understanding_texts(mats)
+            # 1a. Deduplicate near-duplicate memory_understandings (newest-first)
+            # and keep at most 1 active `subjective_relationship` (1v1 counterpart
+            # facet; older un-released entries would otherwise double-stack grievances).
+            def _clean_mu_list(raw_items: list[object]) -> list[object]:
+                deduped = deduplicate_reflective_entries(
+                    raw_items,
+                    text_fn=lambda it: str(it.get("summary") or "") if isinstance(it, Mapping) else str(it or ""),
+                    facet_fn=lambda it: str(it.get("facet") or "") if isinstance(it, Mapping) else "",
+                    prefer_later=False,
+                )
+                out_mu: list[object] = []
+                seen_single_facets: set[str] = set()
+                for item in deduped:
+                    facet = (
+                        str(item.get("facet") or "").strip().lower()
+                        if isinstance(item, Mapping)
+                        else ""
+                    )
+                    if facet == "subjective_relationship":
+                        if facet in seen_single_facets:
+                            continue
+                        seen_single_facets.add(facet)
+                    out_mu.append(item)
+                return out_mu
+
+            mu = mats.get("memory_understandings")
+            if isinstance(mu, list) and len(mu) >= 2:
+                mats["memory_understandings"] = _clean_mu_list(mu)
+            elif isinstance(mu, Mapping) and isinstance(mu.get("items"), list) and len(mu["items"]) >= 2:
+                mats["memory_understandings"] = {
+                    **mu,
+                    "items": _clean_mu_list(mu["items"]),
+                }
+            # 1b. Deduplicate near-duplicate private_impressions (newest-first ordering)
+            # and keep a focused foreground window of the newest 3 reflections.
+            pi = mats.get("private_impressions")
+            if isinstance(pi, list) and len(pi) >= 2:
+                mats["private_impressions"] = deduplicate_reflective_entries(
+                    pi,
+                    text_fn=lambda it: (
+                        str(it.get("reflection_summary") or it.get("summary") or "")
+                        if isinstance(it, Mapping)
+                        else str(it or "")
+                    ),
+                    prefer_later=False,
+                )[:3]
+            snap_copy["materials"] = mats
+        result["inner_life_snapshot"] = snap_copy
+
+    cur_msg = result.get("current_trigger_message")
+    has_inner_moment = False
+    if isinstance(cur_msg, Mapping):
+        cur_copy = dict(cur_msg)
+        raw_im = cur_copy.get("current_inner_moment")
+        if isinstance(raw_im, str) and raw_im.strip():
+            cleaned_im = clean_and_budget_current_inner_moment(
+                raw_im,
+                strip_long_term_reflections=True,
+                max_chars=CURRENT_INNER_MOMENT_MAX_CHARS,
+            )
+            if cleaned_im:
+                cur_copy["current_inner_moment"] = cleaned_im
+                has_inner_moment = True
+            else:
+                cur_copy.pop("current_inner_moment", None)
+        live_win = cur_copy.get("live_chat_window")
+        if isinstance(live_win, list) and live_win:
+            cur_copy["live_chat_window"] = fold_older_companion_multibubble_runs(
+                live_win,
+                keep_recent_turns=1,
+            )
+        result["current_trigger_message"] = cur_copy
+
+    cw = result.get("context_window")
+    if isinstance(cw, Mapping):
+        cw_copy = dict(cw)
+        atlas = cw_copy.get("core_life_atlas")
+        has_atlas = isinstance(atlas, Mapping) and bool(atlas)
+        if has_atlas and isinstance(atlas, Mapping):
+            cw_copy["core_life_atlas"] = _deduplicate_atlas_against_materials(
+                atlas,
+                understanding_texts=understanding_texts,
+            )
+        # Eliminate redundant 4th-layer inner_continuity_narrative when both
+        # current_inner_moment and core_life_atlas are already present on slim4.
+        if has_inner_moment and has_atlas and "inner_continuity_narrative" in cw_copy:
+            cw_copy.pop("inner_continuity_narrative", None)
+        result["context_window"] = cw_copy
+
+    normalized = normalize_legacy_surface_brackets(result)
+    return normalized if isinstance(normalized, dict) else result
+
+
+@dataclass(frozen=True, slots=True)
+class ContextHealthAudit:
+    max_self_prose_regions: int
+    current_inner_moment_chars: int
+    has_non_present_inner_moment_clauses: bool
+    inner_continuity_redundant: bool
+    legacy_corner_bracket_count: int
+    near_dup_reflection_pairs: int
+    self_prose_ratio: float
+    violations: tuple[str, ...]
+
+
+def audit_slim4_context_health(packet: Mapping[str, object]) -> ContextHealthAudit:
+    """Automated zero-API-cost Context Health & Anti-Snowball Invariant Auditor.
+
+    Can run in CI unit tests on synthetic packets AND against read-only live
+    production snapshots to catch cross-slot echo amplification, spotlight bloat,
+    redundant summary layers, legacy bracket leaks, and self-rumination duplicates
+    before they ever reach live users.
+    """
+    import json
+
+    violations: list[str] = []
+    snapshot = packet.get("inner_life_snapshot")
+    mats = snapshot.get("materials") if isinstance(snapshot, Mapping) else {}
+    if not isinstance(mats, Mapping):
+        mats = {}
+    cw = packet.get("context_window")
+    if not isinstance(cw, Mapping):
+        cw = {}
+    cur_msg = packet.get("current_trigger_message")
+    if not isinstance(cur_msg, Mapping):
+        cur_msg = {}
+
+    # 1. Cross-region amplification of self-authored reflection prose
+    region_blobs = {
+        "materials": json.dumps(
+            {
+                k: mats.get(k)
+                for k in ("memory_understandings", "private_impressions")
+                if k in mats
+            },
+            ensure_ascii=False,
+        ),
+        "core_life_atlas": json.dumps(cw.get("core_life_atlas") or {}, ensure_ascii=False),
+        "inner_continuity_narrative": str(cw.get("inner_continuity_narrative") or ""),
+        "current_inner_moment": str(cur_msg.get("current_inner_moment") or ""),
+    }
+    reflection_texts: list[str] = []
+    reflection_texts.extend(_extract_material_understanding_texts(mats))
+    pi = mats.get("private_impressions")
+    if isinstance(pi, list):
+        for item in pi:
+            if isinstance(item, Mapping):
+                txt = str(item.get("reflection_summary") or item.get("summary") or "").strip()
+            else:
+                txt = str(item or "").strip()
+            if txt:
+                reflection_texts.append(re.sub(r"^\[[^\]]{1,24}\]\s*", "", txt))
+
+    max_regions = 0
+    for r_txt in reflection_texts:
+        compact = re.sub(r"\s+", "", r_txt)
+        if len(compact) < 18:
+            continue
+        # Sample 3 sliding 18-char anchors across the reflection
+        anchors = {
+            compact[:18],
+            compact[len(compact) // 2 : len(compact) // 2 + 18],
+            compact[-18:],
+        }
+        for anc in anchors:
+            if len(anc) < 18:
+                continue
+            hit_regions = sum(
+                1 for blob in region_blobs.values() if anc in re.sub(r"\s+", "", blob)
+            )
+            if hit_regions > max_regions:
+                max_regions = hit_regions
+    if max_regions > 1:
+        violations.append(f"self_prose_amplified_across_{max_regions}_regions")
+
+    # 2. current_inner_moment budget & purity
+    im_str = str(cur_msg.get("current_inner_moment") or "")
+    im_chars = len(im_str)
+    has_non_present = any(prefix in im_str for prefix in _NON_PRESENT_INNER_MOMENT_PREFIXES)
+    if im_chars > CURRENT_INNER_MOMENT_MAX_CHARS + 40:
+        violations.append(f"current_inner_moment_over_budget:{im_chars}")
+    if has_non_present:
+        violations.append("current_inner_moment_contains_long_term_reflections")
+
+    # 3. Redundant 4th-layer inner_continuity_narrative
+    redundant_cont = bool(
+        im_str.strip()
+        and cw.get("core_life_atlas")
+        and str(cw.get("inner_continuity_narrative") or "").strip()
+    )
+    if redundant_cont:
+        violations.append("redundant_inner_continuity_narrative")
+
+    # 4. Legacy Japanese corner brackets in projected prose
+    prose_scan_obj = {
+        k: v
+        for k, v in packet.items()
+        if k not in _SURFACE_NORMALIZATION_SKIP_KEYS
+    }
+    prose_blob = json.dumps(prose_scan_obj, ensure_ascii=False)
+    corner_count = prose_blob.count("「") + prose_blob.count("」")
+    if corner_count > 0:
+        violations.append(f"legacy_corner_brackets:{corner_count}")
+
+    # 5. Near-duplicate pairs within private_impressions or memory_understandings
+    near_dups = 0
+    for pool in (_extract_material_understanding_texts(mats), [
+        str(it.get("reflection_summary") or it.get("summary") or "") if isinstance(it, Mapping) else str(it or "")
+        for it in (pi if isinstance(pi, list) else ())
+    ]):
+        sigs = [_reflective_content_bigrams(t) for t in pool if len(t.strip()) >= 12]
+        for i in range(len(sigs)):
+            for j in range(i + 1, len(sigs)):
+                if len(sigs[i]) >= 8 and len(sigs[j]) >= 8:
+                    ov, jac = _reflection_similarity(sigs[i], sigs[j])
+                    if ov >= 0.34 or jac >= 0.24:
+                        near_dups += 1
+    if near_dups > 0:
+        violations.append(f"near_duplicate_reflections:{near_dups}")
+
+    # 6. Subjective self-prose ratio telemetry
+    self_prose_chars = sum(len(t) for t in reflection_texts) + len(
+        str(cw.get("inner_continuity_narrative") or "")
+    )
+    total_content_chars = max(1, len(prose_blob))
+    ratio = round(self_prose_chars / total_content_chars, 4)
+
+    return ContextHealthAudit(
+        max_self_prose_regions=max_regions,
+        current_inner_moment_chars=im_chars,
+        has_non_present_inner_moment_clauses=has_non_present,
+        inner_continuity_redundant=redundant_cont,
+        legacy_corner_bracket_count=corner_count,
+        near_dup_reflection_pairs=near_dups,
+        self_prose_ratio=ratio,
+        violations=tuple(violations),
+    )
+
+
 __all__ = [
     "ATTENUATION_ACTIVATION_THRESHOLD",
     "BASELINE_WORKING_MEMORY_COMPANION_BUBBLES",
+    "CURRENT_INNER_MOMENT_MAX_CHARS",
+    "ContextHealthAudit",
     "ELEVATED_WORKING_MEMORY_COMPANION_BUBBLES",
     "HIGH_SNOWBALL_WORKING_MEMORY_COMPANION_BUBBLES",
     "MIN_SAMPLES_FOR_SELF_REPETITION",
@@ -379,7 +1036,13 @@ __all__ = [
     "WorldTextureHealthReport",
     "apply_fuzzy_trace_live_window",
     "apply_world_texture_self_healing",
+    "audit_slim4_context_health",
+    "clean_and_budget_current_inner_moment",
+    "deduplicate_reflective_entries",
+    "enforce_single_place_slim4_hygiene",
     "extract_recent_companion_texts_from_displayed",
+    "fold_older_companion_multibubble_runs",
     "measure_self_repetition",
     "measure_world_texture_health",
+    "normalize_legacy_surface_brackets",
 ]

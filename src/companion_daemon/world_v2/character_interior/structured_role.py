@@ -2059,6 +2059,7 @@ class StructuredCharacterRoleFaculty:
         host_clerical_binding: bool = True,
         automatic_prefetch_join_seconds: float | None = 8.0,
         latent_impulse_sampling_enabled: bool = False,
+        state_writer_temperature: float | None = None,
     ) -> None:
         if not callable(getattr(model, "complete", None)):
             raise TypeError("structured character role needs one completion model")
@@ -2093,10 +2094,37 @@ class StructuredCharacterRoleFaculty:
             model_version=self._model_version,
         )
         self._temperature = temperature
+        # Hot-Leaf / Cold-Writer invariant: persistent state writers that write
+        # long-term memory/reflection summaries back into the ledger are capped
+        # at 0.75 so high-temperature long-tail idioms never poison memory loops,
+        # while hot-leaf expression (proactive_contact / foreground chat) keeps
+        # its full vivid temperature.
+        if state_writer_temperature is not None:
+            if not 0 <= state_writer_temperature <= 2:
+                raise ValueError("structured character role state writer temperature is invalid")
+            self._state_writer_temperature = float(state_writer_temperature)
+        else:
+            self._state_writer_temperature = min(float(temperature), 0.75)
         self._contracts = contracts
         if bool(getattr(model, "supports_required_tool_choice", False)):
             StructuredRoleToolContracts().precompile()
         self.purposes = tuple(sorted(contracts))
+
+    COLD_STATE_WRITER_PURPOSES = frozenset(
+        {
+            "memory_consolidation",
+            "private_impression_reflection",
+            "fact_memory_retention",
+            "experience_memory_retention",
+            "memory_withdrawal_review",
+            "prehistory_memory_batch",
+        }
+    )
+
+    def _temperature_for_purpose(self, purpose: str | None) -> float:
+        if purpose and purpose in self.COLD_STATE_WRITER_PURPOSES:
+            return min(float(self._temperature), float(self._state_writer_temperature))
+        return float(self._temperature)
     async def experience(self, request: _InteriorRoleRequest) -> Mapping[str, object]:
         if request.phase != "experience":
             raise ValueError("experience faculty received a non-experience request")
@@ -2143,10 +2171,12 @@ class StructuredCharacterRoleFaculty:
         contract = self._resolve_contract(request)
         messages, tool_contract, reference_bindings = self._prepare_request(request, contract=contract)
         transport = self._single_tool_transport(tool_contract=tool_contract)
+        call_temperature = self._temperature_for_purpose(request.purpose)
         request_hash = self._provider_request_hash(
             messages=messages,
             tool_contract=tool_contract,
             reference_bindings=reference_bindings,
+            purpose=request.purpose,
         )
         identity_extras = self._provider_identity_extras(
             tool_contract=tool_contract, reference_bindings=reference_bindings,
@@ -2160,7 +2190,7 @@ class StructuredCharacterRoleFaculty:
                 review_contract=LIFE_REVIEW_CONTRACT if self.requires_life_source_review else None,
                 presentation_contract=None if self.requires_life_source_review else 'life-source-review.25',
                 provider_controls={
-                    "temperature": self._temperature,
+                    "temperature": call_temperature,
                     "tools": list(tool_contract.provider_tools) if tool_contract is not None else None,
                     "tool_choice": transport.tool_choice if transport is not None else None,
                     "identity_extras": identity_extras,
@@ -2178,7 +2208,7 @@ class StructuredCharacterRoleFaculty:
                 provider_raw = await complete_json_object(
                     self._model,
                     messages,
-                    temperature=self._temperature,
+                    temperature=call_temperature,
                     tools=(list(tool_contract.provider_tools) if tool_contract is not None else None),
                     tool_choice=(transport.tool_choice if transport is not None else None),
                 )
@@ -2281,6 +2311,7 @@ class StructuredCharacterRoleFaculty:
                 messages=initial_messages,
                 tool_contract=initial_tool_contract,
                 reference_bindings=initial_bindings,
+                purpose=initial.purpose,
             )
             parent_model_call_id = self._model_call_id(
                 request=initial,
@@ -2516,11 +2547,12 @@ class StructuredCharacterRoleFaculty:
         messages: list[dict[str, str]],
         tool_contract: StructuredRoleToolContract | None,
         reference_bindings: dict | None = None,
+        purpose: str | None = None,
     ) -> str:
         transport = self._single_tool_transport(tool_contract=tool_contract)
         digest = provider_invocation_request_hash(
             messages=messages,
-            temperature=self._temperature,
+            temperature=self._temperature_for_purpose(purpose),
             tools=(list(tool_contract.provider_tools) if tool_contract is not None else None),
             tool_choice=(transport.tool_choice if transport is not None else None),
             identity_extras=self._provider_identity_extras(tool_contract=tool_contract, reference_bindings=reference_bindings),
@@ -2563,6 +2595,7 @@ class StructuredCharacterRoleFaculty:
                 messages=original_messages,
                 tool_contract=original_tool,
                 reference_bindings=original_bindings,
+                purpose=original.purpose,
             )
             if (
                 rejected.model_id != self._model_id

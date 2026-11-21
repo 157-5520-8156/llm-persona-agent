@@ -797,6 +797,9 @@ def test_conversation_prompt_drops_japanese_brackets_keeps_6d_weighing_and_decou
     role_faculty = interior._registry._faculties[interior._registry._primary_name]
     assert inbound_faculty._author._temperature == 1.2
     assert role_faculty._temperature == 1.05
+    assert role_faculty._temperature_for_purpose("proactive_contact") == 1.05
+    assert role_faculty._temperature_for_purpose("memory_consolidation") == 0.75
+    assert role_faculty._temperature_for_purpose("private_impression_reflection") == 0.75
 
 
 

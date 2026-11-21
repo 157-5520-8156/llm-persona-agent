@@ -17,22 +17,25 @@ _JSON_BLOCK_RE = re.compile(r"\{.*\}", re.S)
 _PASS1_UNIFIED_FLASH_SUFFIX = (
     "[开口前的瞬时念头]\n"
     "此刻刚看到消息，尚未进入正式回复函数。请站在当下真实处境与心情里，直接冒出 4 个彼此不同的第一瞬间念头"
-    "（覆盖不同自然走向：1. 极短的本能反应、单个表情或贴表情；2. 被对方某句戳中后的自然联想、吐槽、接梗加码或反客为主；3. 顾及分寸与面子的含蓄回应、留台阶或轻试探；4. 先简短应一声，或手头正忙/隔会儿再用 come_back 接着聊），"
-    "每条 4 到 18 字第一人称大白话，标出直觉概率 p（总和约 1.0）。\n"
-    '只输出一个合法 JSON 对象：{"flashes":[{"thought":"...","p":0.45},{"thought":"...","p":0.27},{"thought":"...","p":0.18},{"thought":"...","p":0.10}]}\n'
+    "（覆盖不同自然走向：1. 极短的本能反应、单个表情或贴表情；2. 顺着眼下话题随口接一句、打趣或自然带一点手边日常；3. 顾及分寸与面子的含蓄回应、留台阶或轻试探；4. 先简短应一声，或手头正忙/隔会儿再用 come_back 接着聊），"
+    "每条 4 到 16 字第一人称大白话，标出直觉概率 p（总和约 1.0）与当下说话篇幅感 shape（选 \"极短\" / \"随口\" / \"展开\"）。\n"
+    '只输出一个合法 JSON 对象：{"flashes":[{"thought":"...","p":0.45,"shape":"极短"},{"thought":"...","p":0.27,"shape":"随口"},{"thought":"...","p":0.18,"shape":"随口"},{"thought":"...","p":0.10,"shape":"展开"}]}\n'
     "不编造未发生的新经历，不写点评或解释，绝对不要调用任何函数或工具。"
 )
 
 _PASS1_NO_TOOL_OVERRIDE = (
     "【步骤覆盖】现在只是开口前的一闪念草稿，不要调用任何函数或工具。"
-    '请直接用纯文本回复上面要求的 JSON：{"flashes":[{"thought":"...","p":...},...]}'
+    '请直接用纯文本回复上面要求的 JSON：{"flashes":[{"thought":"...","p":...,"shape":"..."},...]}'
 )
+
+_VALID_FLASH_SHAPES = frozenset({"极短", "随口", "展开"})
 
 
 @dataclass(frozen=True, slots=True)
 class UnifiedImpulseFlash:
     thought: str
     probability: float
+    shape: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,6 +45,7 @@ class UnifiedImpulseResult:
     chosen_probability: float
     tail_exponent: float
     used_prefix_tools: bool
+    chosen_shape: str = ""
 
 
 def _parse_unified_flashes(raw: str) -> list[UnifiedImpulseFlash]:
@@ -82,7 +86,9 @@ def _parse_unified_flashes(raw: str) -> list[UnifiedImpulseFlash]:
         except (TypeError, ValueError):
             prob = 0.25
         prob = max(0.03, min(1.0, prob))
-        out.append(UnifiedImpulseFlash(thought=thought, probability=prob))
+        raw_shape = str(item.get("shape") or "").strip()
+        shape = raw_shape if raw_shape in _VALID_FLASH_SHAPES else ""
+        out.append(UnifiedImpulseFlash(thought=thought, probability=prob, shape=shape))
     return out
 
 
@@ -117,11 +123,12 @@ def sample_tail_weighted_flash(
     return flashes[-1], exponent
 
 
-def format_pass2_flash_cue(thought: str) -> str:
+def format_pass2_flash_cue(thought: str, *, shape: str = "") -> str:
     clean = str(thought or "").strip().replace("\n", " ")[:72]
+    shape_tag = f"（篇幅感：{shape}）" if shape in _VALID_FLASH_SHAPES else ""
     return (
         "此刻脑海里最先掠过的一闪念（只是你刚冒出的一个瞬时念头，"
-        f"你可以顺着它开口，也可以转弯、反驳或完全不管）：{clean}"
+        f"你可以顺着它开口，也可以转弯、反驳或完全不管）：{clean}{shape_tag}"
     )
 
 
@@ -145,9 +152,14 @@ def build_pass1_user_content(base_user_content: str) -> str:
     return base_user_content + "\n\n" + _PASS1_UNIFIED_FLASH_SUFFIX
 
 
-def build_pass2_user_content(base_user_content: str, thought: str) -> str:
+def build_pass2_user_content(
+    base_user_content: str,
+    thought: str,
+    *,
+    shape: str = "",
+) -> str:
     """Append the sampled momentary flash as the final key inside the JSON payload."""
-    cue = format_pass2_flash_cue(thought)
+    cue = format_pass2_flash_cue(thought, shape=shape)
     stripped = base_user_content.rstrip()
     if stripped.endswith("}"):
         prefix = stripped[:-1]
@@ -265,6 +277,7 @@ async def sample_unified_pre_impulse(
         chosen_probability=chosen.probability,
         tail_exponent=tail_exp,
         used_prefix_tools=used_prefix_tools,
+        chosen_shape=chosen.shape,
     )
 
 
