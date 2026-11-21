@@ -578,6 +578,35 @@ def _proactive_prospective_cue_clause(projection: object) -> str:
     if len(body) > max_body:
         body = body[: max_body - 1].rstrip(" |，、") + "…"
     return prefix + body + "."
+def _proactive_personal_date_clause(
+    projection: object,
+    *,
+    identity_frame: object | None = None,
+) -> str:
+    """Build a concise, strictly read-only factual personal/dyadic special date note (0..2 days)."""
+    logical_time = getattr(projection, "logical_time", None)
+    if not isinstance(logical_time, datetime) or logical_time.tzinfo is None:
+        return ""
+    try:
+        from .plugins.fate_world.walking_in import extract_personal_special_date_cues
+    except Exception:
+        return ""
+    cues = extract_personal_special_date_cues(
+        logical_time,
+        biographical_context=getattr(projection, "biographical_context", None),
+        facts=getattr(projection, "facts", ()) or (),
+        memory_understandings=getattr(projection, "memory_understandings", ()) or (),
+        identity_frame=identity_frame,
+        committed_world_event_refs=getattr(projection, "committed_world_event_refs", ()) or (),
+        message_observations=getattr(projection, "message_observations", ()) or (),
+        lookahead_days=2,
+    )
+    if not cues:
+        return ""
+    body = "; ".join(cue.advisory_en for cue in cues[:2])
+    if len(body) > 96:
+        body = body[:95].rstrip(" ;,") + "…"
+    return f" Personal date note: {body}."
 def _hitch_living_hope(text: str, projection: object) -> str:
     hope = living_unanswered_hope(projection)
     if hope is None:
@@ -599,6 +628,7 @@ def _proactive_opportunity_context(
     event: WorldEvent,
     head: object | None,
     projection: object,
+    identity_frame: object | None = None,
 ) -> str:
     kind = opportunity.source_kind
     if kind == "settled_world_event" and head is not None:
@@ -635,7 +665,34 @@ def _proactive_opportunity_context(
     if kind == "ambient_presence":
         reasons = tuple(getattr(opportunity, "cadence_reason_codes", ()) or ())
         prospective_clause = _proactive_prospective_cue_clause(projection)
-        if prospective_clause:
+        personal_date_clause = _proactive_personal_date_clause(
+            projection, identity_frame=identity_frame
+        )
+        if personal_date_clause and prospective_clause:
+            base = "Ambient due (timing only; she decides)." + personal_date_clause
+            rem = (
+                _ADVISORY_VALUE_MAX
+                - len(_ADVISORY_CHOICE_PREFIX)
+                - len(kind)
+                - 1
+                - len(base)
+            )
+            if rem >= 24:
+                clipped_prosp = (
+                    prospective_clause
+                    if len(prospective_clause) <= rem
+                    else prospective_clause[: rem - 2].rstrip(" |，、.") + "…."
+                )
+                text = base + clipped_prosp
+            else:
+                text = base
+        elif personal_date_clause:
+            text = (
+                "Ambient consideration due."
+                + personal_date_clause
+                + " Timing evidence only; she decides."
+            )
+        elif prospective_clause:
             text = (
                 "Ambient consideration due (timing only; she decides)."
                 + prospective_clause
@@ -1893,6 +1950,7 @@ class ProactiveDeliberationTurn:
             event=event,
             head=head,
             projection=projection,
+            identity_frame=getattr(self._transport, "_identity_frame", None),
         )
         context_trigger_ref = opportunity.source_event_ref
         query = query_from_projection(

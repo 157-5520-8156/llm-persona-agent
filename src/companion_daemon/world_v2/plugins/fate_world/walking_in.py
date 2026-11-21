@@ -1,8 +1,13 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
-from datetime import datetime
+import calendar
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime
+from functools import lru_cache
+from pathlib import Path
 import re
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from ..bus import _instant
@@ -312,23 +317,670 @@ _CALENDAR_HOLIDAY_LABELS: dict[tuple[int, int], str] = {
     (12, 25): "圣诞节",
     (12, 31): "跨年夜",
 }
+_LOCAL_TZ = ZoneInfo("Asia/Shanghai")
+_BIRTHDAY_PREDICATES: frozenset[str] = frozenset(
+    {
+        "birthday",
+        "birth_date",
+        "profile.birthday",
+        "profile.birth_date",
+        "identity.birthday",
+        "identity.birth_date",
+        "personal.birthday",
+        "personal.birth_date",
+    }
+)
+_MILESTONE_PREDICATES: frozenset[str] = frozenset(
+    {
+        "relationship.first_met",
+        "relationship.first_contact",
+        "relationship.anniversary",
+    }
+)
+_ISO_DATE_RE = re.compile(r"\b(19\d{2}|20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})\b")
+_MD_SLASH_RE = re.compile(r"(?<![0-9])(\d{1,2})[-/](\d{1,2})(?![0-9])")
+_CN_YMD_RE = re.compile(r"(?:(19\d{2}|20\d{2})年)?(\d{1,2})月(\d{1,2})[日号]")
+_COMPANION_BIRTHDAY_TEXT_RE = re.compile(
+    r"生日(?:是|为|在)?\s*(?:(19\d{2}|20\d{2})年)?(\d{1,2})月(\d{1,2})[日号]"
+)
+_COUNTERPART_SELF_BIRTHDAY_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"(?<![他她你妈爸父母姐哥弟妹友伴])我(?:自己)?(?:的)?生日(?:是|在|就是|为)?\s*"
+        r"(?:(19\d{2}|20\d{2})年)?(\d{1,2})月(\d{1,2})[日号]"
+    ),
+    re.compile(
+        r"(?<![他她你妈爸父母姐哥弟妹友伴])我(?:自己)?(?:是)?\s*"
+        r"(?:(19\d{2}|20\d{2})年)?(\d{1,2})月(\d{1,2})[日号](?:过)?生日"
+    ),
+    re.compile(
+        r"(?:(19\d{2}|20\d{2})年)?(\d{1,2})月(\d{1,2})[日号](?:就是|是)?我(?:自己)?(?:的)?生日"
+    ),
+    re.compile(
+        r"(?<![他她你妈爸父母姐哥弟妹友伴])我(?:是)?\s*"
+        r"(?:(19\d{2}|20\d{2})年)(\d{1,2})月(\d{1,2})[日号](?:出生|生)"
+    ),
+    re.compile(
+        r"(?<![他她你妈爸父母姐哥弟妹友伴])我(?:自己)?(?:的)?生日(?:是|在|就是|为)?\s*"
+        r"(19\d{2}|20\d{2})-(\d{1,2})-(\d{1,2})"
+    ),
+)
+_COUNTERPART_UNDERSTANDING_BIRTHDAY_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"(?:他|对方|Geoff)(?:的)?生日(?:是|在|就是|为)?\s*"
+        r"(?:(19\d{2}|20\d{2})年)?(\d{1,2})月(\d{1,2})[日号]"
+    ),
+    re.compile(
+        r"(?:他|对方|Geoff)(?:是)?\s*"
+        r"(?:(19\d{2}|20\d{2})年)?(\d{1,2})月(\d{1,2})[日号](?:过)?生日"
+    ),
+    re.compile(
+        r"(?:(19\d{2}|20\d{2})年)?(\d{1,2})月(\d{1,2})[日号](?:就是|是)(?:他|对方|Geoff)(?:的)?生日"
+    ),
+    re.compile(
+        r"(?:他|对方|Geoff)(?:的)?生日(?:是|在|就是|为)?\s*"
+        r"(19\d{2}|20\d{2})-(\d{1,2})-(\d{1,2})"
+    ),
+)
+_UNCERTAIN_BIRTHDAY_MARKERS: tuple[str, ...] = (
+    "不知道",
+    "不清楚",
+    "没说",
+    "没提过",
+    "忘了",
+    "记不清",
+    "是不是",
+    "猜",
+    "大概",
+    "好像",
+    "可能",
+    "不是",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class PersonalSpecialDateCue:
+    kind: Literal["companion_birthday", "counterpart_birthday", "relationship_milestone"]
+    days_until: int
+    month: int
+    day: int
+    label_zh: str
+    advisory_en: str
+    source_kind: str
+
+
+def _valid_md(month: int, day: int) -> bool:
+    if not (1 <= month <= 12):
+        return False
+    max_day = 29 if month == 2 else calendar.monthrange(2024, month)[1]
+    return 1 <= day <= max_day
+
+
+def _safe_date(year: int, month: int, day: int) -> date:
+    clamped_day = min(day, calendar.monthrange(year, month)[1])
+    return date(year, month, clamped_day)
+
+
+def _add_calendar_months(start: date, months: int) -> date:
+    total = (start.month - 1) + months
+    year = start.year + (total // 12)
+    month = (total % 12) + 1
+    return _safe_date(year, month, start.day)
+
+
+def _days_until_annual_md(today: date, month: int, day: int) -> tuple[int, date]:
+    candidate = _safe_date(today.year, month, day)
+    if candidate < today:
+        candidate = _safe_date(today.year + 1, month, day)
+    return ((candidate - today).days, candidate)
+
+
+def _read_attr_or_key(obj: object, key: str, default: object = None) -> object:
+    if isinstance(obj, Mapping):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
+
+
+def _to_local_date(value: object) -> date | None:
+    if isinstance(value, datetime):
+        if value.tzinfo is not None and value.utcoffset() is not None:
+            return value.astimezone(_LOCAL_TZ).date()
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return None
+        parsed_dt = _instant(raw)
+        if parsed_dt is not None:
+            return parsed_dt.astimezone(_LOCAL_TZ).date()
+        m_iso = _ISO_DATE_RE.search(raw)
+        if m_iso:
+            yr, mo, dy = int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))
+            if _valid_md(mo, dy):
+                return _safe_date(yr, mo, dy)
+    return None
+
+
+def _parse_explicit_ymd_or_md(value: object) -> tuple[int | None, int, int] | None:
+    if isinstance(value, datetime):
+        d = _to_local_date(value)
+        return (d.year, d.month, d.day) if d is not None else None
+    if isinstance(value, date):
+        return (value.year, value.month, value.day)
+    if isinstance(value, Mapping):
+        for k in ("birth_date", "birthday", "date", "text", "summary", "value"):
+            if k in value and value[k] is not None:
+                parsed = _parse_explicit_ymd_or_md(value[k])
+                if parsed is not None:
+                    return parsed
+        return None
+    if not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if not raw:
+        return None
+    m_iso = _ISO_DATE_RE.search(raw)
+    if m_iso:
+        yr, mo, dy = int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))
+        if _valid_md(mo, dy):
+            return (yr, mo, dy)
+    m_cn = _CN_YMD_RE.search(raw)
+    if m_cn:
+        yr = int(m_cn.group(1)) if m_cn.group(1) else None
+        mo, dy = int(m_cn.group(2)), int(m_cn.group(3))
+        if _valid_md(mo, dy):
+            return (yr, mo, dy)
+    m_md = _MD_SLASH_RE.fullmatch(raw)
+    if m_md:
+        mo, dy = int(m_md.group(1)), int(m_md.group(2))
+        if _valid_md(mo, dy):
+            return (None, mo, dy)
+    return None
+
+
+@lru_cache(maxsize=1)
+def _load_seed_biographical_birth_date() -> tuple[str, date] | None:
+    """Read verified (document_hash, birth_date) from configs/world_seed.yaml."""
+    try:
+        seed_path = Path(__file__).resolve().parents[5] / "configs" / "world_seed.yaml"
+        if not seed_path.is_file():
+            return None
+        from ...biographical_lifecycle import BiographicalLifecycleCatalog
+
+        catalog = BiographicalLifecycleCatalog.from_yaml(
+            path=seed_path,
+            timezone_name="Asia/Shanghai",
+        )
+        doc = getattr(catalog, "_document", None)
+        if doc is None or not isinstance(getattr(doc, "birth_date", None), date):
+            return None
+        return (catalog.document_hash, doc.birth_date)
+    except Exception:
+        return None
+
+
+def _verified_seed_birth_date_for_bio_ref(bio: Mapping[str, object]) -> date | None:
+    seed_info = _load_seed_biographical_birth_date()
+    if seed_info is None:
+        return None
+    seed_hash, seed_birth = seed_info
+    for key in ("reviewed_timeline_ref", "biography_id"):
+        raw_ref = bio.get(key)
+        if not isinstance(raw_ref, str) or not raw_ref.strip():
+            continue
+        digest_part = raw_ref.strip().rsplit(":", 1)[-1]
+        if digest_part == seed_hash:
+            return seed_birth
+    return None
+
+
+def _unwrap_biographical_context(
+    biographical_context: Mapping[str, object] | Sequence[object] | None,
+) -> Mapping[str, object] | None:
+    if isinstance(biographical_context, Mapping):
+        bio: Mapping[str, object] | None = biographical_context
+    elif isinstance(biographical_context, Sequence) and not isinstance(
+        biographical_context, (str, bytes)
+    ):
+        bio = next(
+            (item for item in biographical_context if isinstance(item, Mapping)),
+            None,
+        )
+    else:
+        bio = None
+    if bio is None or bio.get("privacy_class") == "withhold":
+        return None
+    return bio
+
+
+def _extract_fact_record(fact: object) -> dict[str, object] | None:
+    values = _read_attr_or_key(fact, "values")
+    source = values if values is not None else fact
+    status = _read_attr_or_key(source, "status")
+    if status is not None and status != "active":
+        return None
+    privacy = _read_attr_or_key(source, "privacy_class") or _read_attr_or_key(
+        source, "privacy_ceiling"
+    )
+    if privacy == "withhold":
+        return None
+    subject_ref = str(_read_attr_or_key(source, "subject_ref") or "").strip()
+    predicate_code = str(_read_attr_or_key(source, "predicate_code") or "").strip()
+    raw_value = _read_attr_or_key(source, "value")
+    raw_text = str(
+        _read_attr_or_key(source, "source_excerpt")
+        or _read_attr_or_key(source, "text")
+        or (raw_value.get("text") if isinstance(raw_value, Mapping) else "")
+        or ""
+    ).strip()
+    committed_at = (
+        _read_attr_or_key(fact, "committed_at")
+        or _read_attr_or_key(fact, "occurred_at")
+        or _read_attr_or_key(fact, "updated_at")
+        or _read_attr_or_key(source, "occurred_at")
+    )
+    return {
+        "subject_ref": subject_ref,
+        "predicate_code": predicate_code,
+        "value": raw_value,
+        "text": raw_text,
+        "committed_at": committed_at,
+    }
+
+
+def _clause_contains_uncertainty(text: str, match_start: int, match_end: int) -> bool:
+    clause_start = match_start
+    while clause_start > 0 and text[clause_start - 1] not in "，,。；;！？?!\n":
+        clause_start -= 1
+    clause_end = match_end
+    while clause_end < len(text) and text[clause_end] not in "，,。；;！？?!\n":
+        clause_end += 1
+    clause = text[clause_start:clause_end]
+    return any(marker in clause for marker in _UNCERTAIN_BIRTHDAY_MARKERS)
+
+
+def _extract_companion_birthday(
+    *,
+    bio: Mapping[str, object] | None,
+    identity_frame: object | None,
+    facts: Sequence[object] | None,
+) -> tuple[int, int, str] | None:
+    if bio is not None:
+        for key in ("birth_date", "birthday", "companion_birth_date"):
+            parsed = _parse_explicit_ymd_or_md(bio.get(key))
+            if parsed is not None:
+                return (parsed[1], parsed[2], "biographical_context")
+    if identity_frame is not None:
+        if isinstance(identity_frame, Mapping):
+            ident = identity_frame.get("identity")
+            if isinstance(ident, Mapping):
+                parsed = _parse_explicit_ymd_or_md(
+                    ident.get("birthday") or ident.get("birth_date")
+                )
+                if parsed is not None:
+                    return (parsed[1], parsed[2], "identity_frame")
+            parsed_top = _parse_explicit_ymd_or_md(
+                identity_frame.get("birthday") or identity_frame.get("birth_date")
+            )
+            if parsed_top is not None:
+                return (parsed_top[1], parsed_top[2], "identity_frame")
+        stable_facts = _read_attr_or_key(identity_frame, "stable_identity_facts")
+        if isinstance(stable_facts, Sequence) and not isinstance(stable_facts, (str, bytes)):
+            for line in stable_facts:
+                if not isinstance(line, str) or "生日" not in line:
+                    continue
+                m_cn = _COMPANION_BIRTHDAY_TEXT_RE.search(line)
+                if m_cn:
+                    mo, dy = int(m_cn.group(2)), int(m_cn.group(3))
+                    if _valid_md(mo, dy):
+                        return (mo, dy, "identity_frame")
+                m_iso = _ISO_DATE_RE.search(line)
+                if m_iso:
+                    mo, dy = int(m_iso.group(2)), int(m_iso.group(3))
+                    if _valid_md(mo, dy):
+                        return (mo, dy, "identity_frame")
+    if bio is not None:
+        seed_birth = _verified_seed_birth_date_for_bio_ref(bio)
+        if seed_birth is not None:
+            return (seed_birth.month, seed_birth.day, "biographical_context")
+    if facts:
+        for fact in facts:
+            rec = _extract_fact_record(fact)
+            if rec is None:
+                continue
+            subj = str(rec["subject_ref"])
+            pred = str(rec["predicate_code"]).lower()
+            if subj in {"agent:companion", "companion"} and (
+                pred in _BIRTHDAY_PREDICATES or pred.endswith((".birthday", ".birth_date"))
+            ):
+                parsed = _parse_explicit_ymd_or_md(rec["value"]) or _parse_explicit_ymd_or_md(
+                    rec["text"]
+                )
+                if parsed is not None:
+                    return (parsed[1], parsed[2], "companion_fact")
+    return None
+
+
+def _extract_counterpart_birthday(
+    *,
+    bio: Mapping[str, object] | None,
+    facts: Sequence[object] | None,
+    memory_understandings: Sequence[object] | None,
+) -> tuple[int, int, str] | None:
+    if bio is not None:
+        for key in ("counterpart_birth_date", "counterpart_birthday"):
+            parsed = _parse_explicit_ymd_or_md(bio.get(key))
+            if parsed is not None:
+                return (parsed[1], parsed[2], "biographical_context")
+    if facts:
+        # Pass 1: explicit birthday predicate on active counterpart fact
+        for fact in facts:
+            rec = _extract_fact_record(fact)
+            if rec is None:
+                continue
+            subj = str(rec["subject_ref"])
+            if not subj.startswith(("user:", "counterpart")):
+                continue
+            pred = str(rec["predicate_code"]).lower()
+            if pred in _BIRTHDAY_PREDICATES or pred.endswith((".birthday", ".birth_date")):
+                parsed = _parse_explicit_ymd_or_md(rec["value"]) or _parse_explicit_ymd_or_md(
+                    rec["text"]
+                )
+                if parsed is not None:
+                    return (parsed[1], parsed[2], "counterpart_fact")
+        # Pass 2: explicit self-declared birthday in active counterpart fact excerpt
+        for fact in facts:
+            rec = _extract_fact_record(fact)
+            if rec is None:
+                continue
+            subj = str(rec["subject_ref"])
+            if not subj.startswith(("user:", "counterpart")):
+                continue
+            text = str(rec["text"])
+            if not text or ("生日" not in text and "出生" not in text):
+                continue
+            for pat in _COUNTERPART_SELF_BIRTHDAY_PATTERNS:
+                m = pat.search(text)
+                if m and not _clause_contains_uncertainty(text, m.start(), m.end()):
+                    mo, dy = int(m.group(2)), int(m.group(3))
+                    if _valid_md(mo, dy):
+                        return (mo, dy, "counterpart_fact")
+    if memory_understandings:
+        for mu in memory_understandings:
+            if not isinstance(mu, Mapping) and not hasattr(mu, "summary"):
+                continue
+            status = _read_attr_or_key(mu, "status")
+            if status not in {None, "active"}:
+                continue
+            privacy = _read_attr_or_key(mu, "privacy_class") or _read_attr_or_key(
+                mu, "privacy_ceiling"
+            )
+            if privacy == "withhold":
+                continue
+            facet = str(_read_attr_or_key(mu, "facet") or "").strip().lower()
+            if facet.startswith(("shared_wishlist", "wishlist", "personal_longing", "longing")):
+                continue
+            summary = str(_read_attr_or_key(mu, "summary") or "").strip()
+            if not summary or "生日" not in summary:
+                continue
+            for pat in _COUNTERPART_UNDERSTANDING_BIRTHDAY_PATTERNS:
+                m = pat.search(summary)
+                if m and not _clause_contains_uncertainty(summary, m.start(), m.end()):
+                    mo, dy = int(m.group(2)), int(m.group(3))
+                    if _valid_md(mo, dy):
+                        return (mo, dy, "memory_understanding")
+    return None
+
+
+def _extract_first_contact_date(
+    *,
+    bio: Mapping[str, object] | None,
+    facts: Sequence[object] | None,
+    first_contact_at: datetime | date | str | None,
+    committed_world_event_refs: Sequence[object] | None,
+    message_observations: Sequence[object] | None,
+) -> tuple[date, str] | None:
+    if first_contact_at is not None:
+        explicit = _to_local_date(first_contact_at)
+        if explicit is not None:
+            return (explicit, "first_contact_at")
+    if bio is not None:
+        for key in ("first_contact_date", "first_met_date", "relationship_started_at"):
+            d = _to_local_date(bio.get(key))
+            if d is not None:
+                return (d, "biographical_context")
+    if facts:
+        for fact in facts:
+            rec = _extract_fact_record(fact)
+            if rec is None:
+                continue
+            pred = str(rec["predicate_code"]).lower()
+            if pred in _MILESTONE_PREDICATES:
+                parsed = _parse_explicit_ymd_or_md(rec["value"]) or _parse_explicit_ymd_or_md(
+                    rec["text"]
+                )
+                if parsed is not None and parsed[0] is not None:
+                    return (_safe_date(parsed[0], parsed[1], parsed[2]), "committed_fact")
+    observed_dates: list[date] = []
+    if facts:
+        for fact in facts:
+            rec = _extract_fact_record(fact)
+            if rec is None:
+                continue
+            subj = str(rec["subject_ref"])
+            if not subj.startswith(("user:", "counterpart")):
+                continue
+            d = _to_local_date(rec["committed_at"])
+            if d is not None:
+                observed_dates.append(d)
+    if message_observations and committed_world_event_refs:
+        inbound_event_ids = {
+            str(_read_attr_or_key(obs, "source_event_id") or "").strip()
+            for obs in message_observations
+            if not str(_read_attr_or_key(obs, "actor") or "").startswith(("agent:", "system:"))
+        }
+        inbound_event_ids.discard("")
+        if inbound_event_ids:
+            for ref in committed_world_event_refs:
+                eid = str(_read_attr_or_key(ref, "event_id") or "").strip()
+                if eid in inbound_event_ids:
+                    d = _to_local_date(_read_attr_or_key(ref, "logical_time"))
+                    if d is not None:
+                        observed_dates.append(d)
+    if observed_dates:
+        return (min(observed_dates), "committed_history")
+    return None
+
+
+def _relative_day_prefix_zh(days_until: int) -> str:
+    if days_until == 0:
+        return ""
+    if days_until == 1:
+        return "明天"
+    if days_until == 2:
+        return "后天"
+    return f"{days_until}天后"
+
+
+def _relative_day_suffix_en(days_until: int) -> str:
+    if days_until == 0:
+        return "today"
+    if days_until == 1:
+        return "tomorrow"
+    return f"in {days_until}d"
+
+
+def extract_personal_special_date_cues(
+    logical_time: datetime | None,
+    *,
+    biographical_context: Mapping[str, object] | Sequence[object] | None = None,
+    facts: Sequence[object] | None = None,
+    memory_understandings: Sequence[object] | None = None,
+    identity_frame: object | None = None,
+    first_contact_at: datetime | date | str | None = None,
+    committed_world_event_refs: Sequence[object] | None = None,
+    message_observations: Sequence[object] | None = None,
+    lookahead_days: int = 2,
+) -> tuple[PersonalSpecialDateCue, ...]:
+    """Return strictly source-grounded personal/dyadic special dates within [0, lookahead_days].
+
+    Zero fabricated dates: emits cues only when verified against biographical context,
+    identity frame, committed active counterpart facts/understandings, or verified
+    first-contact history. Strictly timing evidence; never prescribes greetings.
+    """
+    if logical_time is None:
+        return ()
+    window = max(0, min(int(lookahead_days), 3))
+    today = (
+        logical_time.astimezone(_LOCAL_TZ).date()
+        if logical_time.tzinfo is not None and logical_time.utcoffset() is not None
+        else logical_time.date()
+    )
+    bio = _unwrap_biographical_context(biographical_context)
+    cues: list[PersonalSpecialDateCue] = []
+
+    comp_bday = _extract_companion_birthday(
+        bio=bio,
+        identity_frame=identity_frame,
+        facts=facts,
+    )
+    if comp_bday is not None:
+        mo, dy, src = comp_bday
+        days_until, _target = _days_until_annual_md(today, mo, dy)
+        if 0 <= days_until <= window:
+            prefix = _relative_day_prefix_zh(days_until)
+            rel_en = _relative_day_suffix_en(days_until)
+            cues.append(
+                PersonalSpecialDateCue(
+                    kind="companion_birthday",
+                    days_until=days_until,
+                    month=mo,
+                    day=dy,
+                    label_zh=f"{prefix}自己生日",
+                    advisory_en=f"her birthday {rel_en} ({mo:02d}-{dy:02d})",
+                    source_kind=src,
+                )
+            )
+
+    cp_bday = _extract_counterpart_birthday(
+        bio=bio,
+        facts=facts,
+        memory_understandings=memory_understandings,
+    )
+    if cp_bday is not None:
+        mo, dy, src = cp_bday
+        days_until, _target = _days_until_annual_md(today, mo, dy)
+        if 0 <= days_until <= window:
+            prefix = _relative_day_prefix_zh(days_until)
+            rel_en = _relative_day_suffix_en(days_until)
+            cues.append(
+                PersonalSpecialDateCue(
+                    kind="counterpart_birthday",
+                    days_until=days_until,
+                    month=mo,
+                    day=dy,
+                    label_zh=f"{prefix}他生日",
+                    advisory_en=f"counterpart birthday {rel_en} ({mo:02d}-{dy:02d})",
+                    source_kind=src,
+                )
+            )
+
+    first_contact = _extract_first_contact_date(
+        bio=bio,
+        facts=facts,
+        first_contact_at=first_contact_at,
+        committed_world_event_refs=committed_world_event_refs,
+        message_observations=message_observations,
+    )
+    if first_contact is not None:
+        fc_date, src = first_contact
+        if today > fc_date:
+            half_year = _add_calendar_months(fc_date, 6)
+            hy_days = (half_year - today).days
+            if 0 <= hy_days <= window:
+                prefix = _relative_day_prefix_zh(hy_days)
+                rel_en = _relative_day_suffix_en(hy_days)
+                cues.append(
+                    PersonalSpecialDateCue(
+                        kind="relationship_milestone",
+                        days_until=hy_days,
+                        month=half_year.month,
+                        day=half_year.day,
+                        label_zh=f"{prefix}认识满半年",
+                        advisory_en=(
+                            f"6-month acquaintance mark {rel_en} "
+                            f"({half_year.month:02d}-{half_year.day:02d})"
+                        ),
+                        source_kind=src,
+                    )
+                )
+            else:
+                ann_days, target_date = _days_until_annual_md(today, fc_date.month, fc_date.day)
+                years = target_date.year - fc_date.year
+                if years >= 1 and 0 <= ann_days <= window:
+                    prefix = _relative_day_prefix_zh(ann_days)
+                    rel_en = _relative_day_suffix_en(ann_days)
+                    zh_yr = "一周年" if years == 1 else f"{years}周年"
+                    cues.append(
+                        PersonalSpecialDateCue(
+                            kind="relationship_milestone",
+                            days_until=ann_days,
+                            month=fc_date.month,
+                            day=fc_date.day,
+                            label_zh=f"{prefix}认识满{zh_yr}",
+                            advisory_en=(
+                                f"{years}y since first contact {rel_en} "
+                                f"({fc_date.month:02d}-{fc_date.day:02d})"
+                            ),
+                            source_kind=src,
+                        )
+                    )
+
+    kind_order = {
+        "companion_birthday": 0,
+        "counterpart_birthday": 1,
+        "relationship_milestone": 2,
+    }
+    cues.sort(key=lambda c: (c.days_until, kind_order[c.kind]))
+    return tuple(cues)
+
+
 def _calendar_day_phrase(
     logical_time: datetime | None,
-    biographical_context: Mapping[str, object] | None = None,
+    biographical_context: Mapping[str, object] | Sequence[object] | None = None,
+    *,
+    facts: Sequence[object] | None = None,
+    memory_understandings: Sequence[object] | None = None,
+    identity_frame: object | None = None,
+    first_contact_at: datetime | date | str | None = None,
 ) -> str | None:
-    """Render local calendar date, weekday, weekend/holiday rhythm, and exam-week tags."""
+    """Render local calendar date, weekday, holiday rhythm, exam-week, and sparse personal dates."""
     if logical_time is None:
         return None
-    local_dt = logical_time.astimezone(ZoneInfo("Asia/Shanghai"))
+    local_dt = logical_time.astimezone(_LOCAL_TZ)
     wd = local_dt.weekday()
     base = f"{local_dt.month}月{local_dt.day}日{_WEEKDAY_CN[wd]}"
     notes: list[str] = []
     hol = _CALENDAR_HOLIDAY_LABELS.get((local_dt.month, local_dt.day))
     if hol:
         notes.append(hol)
-    if isinstance(biographical_context, Mapping):
-        cal_tags = biographical_context.get("calendar_context_tags")
-        if isinstance(cal_tags, list):
+    personal_cues = extract_personal_special_date_cues(
+        logical_time,
+        biographical_context=biographical_context,
+        facts=facts,
+        memory_understandings=memory_understandings,
+        identity_frame=identity_frame,
+        first_contact_at=first_contact_at,
+        lookahead_days=2,
+    )
+    for cue in personal_cues[:2]:
+        if cue.label_zh not in notes:
+            notes.append(cue.label_zh)
+    bio = _unwrap_biographical_context(biographical_context)
+    if isinstance(bio, Mapping):
+        cal_tags = bio.get("calendar_context_tags")
+        if isinstance(cal_tags, (list, tuple)):
             for t in cal_tags:
                 if isinstance(t, str) and "exam" in t.lower() and "考试周" not in notes:
                     notes.append("考试周")
@@ -342,8 +994,9 @@ def _calendar_day_phrase(
         notes.append("月初")
     elif local_dt.day >= 28:
         notes.append("月底")
+    cap = 4 if personal_cues else 3
     if notes:
-        return f"{base}（{'、'.join(notes[:3])}）"
+        return f"{base}（{'、'.join(notes[:cap])}）"
     return base
 _ATMOSPHERE_BANDS: dict[str, dict[str, tuple[str, str]]] = {
     "late_autumn_winter": {
@@ -447,6 +1100,10 @@ def _walking_in_ambient_scene(
     biographical_context: object,
     *,
     logical_time: datetime | None = None,
+    facts: Sequence[object] | None = None,
+    memory_understandings: Sequence[object] | None = None,
+    identity_frame: object | None = None,
+    first_contact_at: datetime | date | str | None = None,
 ) -> str | None:
     if isinstance(biographical_context, list):
         biographical_context = next(
@@ -527,7 +1184,14 @@ def _walking_in_ambient_scene(
                     scene_pieces.append(label)
     season = biographical_context.get("season")
     season_label = _SEASON_LABELS.get(str(season).strip()) if isinstance(season, str) else None
-    calendar_label = _calendar_day_phrase(logical_time, biographical_context)
+    calendar_label = _calendar_day_phrase(
+        logical_time,
+        biographical_context,
+        facts=facts,
+        memory_understandings=memory_understandings,
+        identity_frame=identity_frame,
+        first_contact_at=first_contact_at,
+    )
     if calendar_label:
         scene_pieces.append(calendar_label)
     atmosphere_label = _seasonal_sky_and_atmosphere_phrase(logical_time, biographical_context)

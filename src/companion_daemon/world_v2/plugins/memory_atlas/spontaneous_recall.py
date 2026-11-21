@@ -25,6 +25,7 @@ WAVE_A1_EPISTEMIC_TAGS: dict[str, str] = {
     "personal_longing": "[心里萌芽的小念头，非已定计划]",
     "cherished_object": "[常伴物件/礼物]",
     "relational_norms": "[相处分寸默契]",
+    "self_narrative": "[动态自我认识，可随新经历修正]",
 }
 _NPC_ONLY_TOPIC_NAMES: tuple[str, ...] = ("林晚", "周叙", "周雨微", "范予安")
 _DYADIC_COUNTERPART_TOKENS: tuple[str, ...] = ("他", "Geoff", "我们", "聊天")
@@ -42,12 +43,35 @@ def _classify_wave_a1_facet(facet: str) -> str | None:
         return "cherished_object"
     if norm == "relational_norms" or norm.startswith("relational_norm"):
         return "relational_norms"
+    if norm == "self_narrative" or norm.startswith("self_narrative"):
+        return "self_narrative"
     return None
 
 
 def _wave_a1_epistemic_tag(facet: str) -> str:
     kind = _classify_wave_a1_facet(facet)
     return WAVE_A1_EPISTEMIC_TAGS.get(kind or "", "")
+
+
+def _format_natural_first_person_summary(summary: str, *, max_chars: int = 115) -> str:
+    """Normalize an understanding summary into clean, first-person natural Chinese."""
+    cleaned = (
+        _to_first_person_self_reference(str(summary or ""))
+        .replace("\n", " ")
+        .replace("「", "“")
+        .replace("」", "”")
+        .strip()
+        .rstrip("。；; ")
+        .replace("。", "，")
+        .replace("；", "，")
+        .replace(";", "，")
+    )
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned:
+        return ""
+    if len(cleaned) <= max_chars:
+        return cleaned
+    return _clip_narrative_clause(cleaned, max_chars)
 
 
 def _is_npc_only_dyadic_summary(summary: str) -> bool:
@@ -65,14 +89,15 @@ def extract_wave_a1_spotlight_understandings(
     materials: Mapping[str, object] | None,
     ref_to_id: Mapping[str, str] | None = None,
 ) -> WaveA1SpotlightUnderstandings:
-    """Extract Wave A1 facets with explicit epistemic isolation tags for spotlight pools."""
+    """Extract Wave A1 + self_narrative facets with explicit epistemic tags for spotlight pools."""
     inner: list[dict[str, str]] = []
     pretext: list[dict[str, str]] = []
     if not isinstance(materials, Mapping):
         return WaveA1SpotlightUnderstandings(inner=inner, pretext=pretext)
     cite_map = ref_to_id if isinstance(ref_to_id, Mapping) else {}
-    seen_kinds: set[str] = set()
-    for mu in _material_entries(materials, "memory_understandings"):
+    best_by_kind: dict[str, tuple[float | None, int, str, dict[str, str]]] = {}
+    kind_order: list[str] = []
+    for idx, mu in enumerate(_material_entries(materials, "memory_understandings")):
         if (
             not isinstance(mu, Mapping)
             or mu.get("status") not in {None, "active"}
@@ -81,21 +106,36 @@ def extract_wave_a1_spotlight_understandings(
             continue
         facet = str(mu.get("facet") or "").strip()
         kind = _classify_wave_a1_facet(facet)
-        if kind is None or kind in seen_kinds:
+        if kind is None:
             continue
-        summary = str(mu.get("summary") or "").replace("\n", " ").strip()
-        if not summary or _is_corrupted_sampling_text(summary):
+        raw_summary = str(mu.get("summary") or "").replace("\n", " ").strip()
+        if not raw_summary or _is_corrupted_sampling_text(raw_summary):
             continue
-        if kind == "relational_norms" and _is_npc_only_dyadic_summary(summary):
+        if kind == "relational_norms" and _is_npc_only_dyadic_summary(raw_summary):
             continue
-        tag = WAVE_A1_EPISTEMIC_TAGS[kind]
+        clean_summary = _format_natural_first_person_summary(raw_summary, max_chars=115)
+        if not clean_summary:
+            continue
+        mu_dt = _instant(mu.get("updated_at") or mu.get("selected_at") or mu.get("occurred_at"))
+        ts_val = mu_dt.timestamp() if mu_dt is not None else None
         sref = str(mu.get("source_ref") or "").strip()
         cite_kw = {"citeable_id": cite_map[sref]} if sref and sref in cite_map else {}
+        if kind not in best_by_kind:
+            kind_order.append(kind)
+            best_by_kind[kind] = (ts_val, idx, clean_summary, cite_kw)
+        else:
+            prev_ts, _prev_idx, _prev_sum, _prev_cite = best_by_kind[kind]
+            if ts_val is not None and (prev_ts is None or ts_val > prev_ts):
+                best_by_kind[kind] = (ts_val, idx, clean_summary, cite_kw)
+
+    for kind in kind_order:
+        _ts, _idx, clean_summary, cite_kw = best_by_kind[kind]
+        tag = WAVE_A1_EPISTEMIC_TAGS[kind]
         if kind == "shared_wishlist":
             pretext.append(
                 {
                     "focus_kind": "shared_wishlist",
-                    "text": f"{tag} 之前一起聊过的轻畅想：{summary[:115]}",
+                    "text": f"{tag} 之前一起随口聊过的轻畅想：{clean_summary}",
                     **cite_kw,
                 }
             )
@@ -103,7 +143,7 @@ def extract_wave_a1_spotlight_understandings(
             inner.append(
                 {
                     "focus_kind": "personal_longing",
-                    "text": f"{tag} 最近心里悄悄萌芽的小念头：{summary[:115]}",
+                    "text": f"{tag} 最近心里悄悄萌芽的小念头：{clean_summary}",
                     **cite_kw,
                 }
             )
@@ -111,7 +151,7 @@ def extract_wave_a1_spotlight_understandings(
             pretext.append(
                 {
                     "focus_kind": "cherished_object",
-                    "text": f"{tag} 常伴身边的物件或旧物记忆：{summary[:115]}",
+                    "text": f"{tag} 常伴身边的旧物、礼物或小家伙：{clean_summary}",
                     **cite_kw,
                 }
             )
@@ -119,11 +159,18 @@ def extract_wave_a1_spotlight_understandings(
             inner.append(
                 {
                     "focus_kind": "relational_norms",
-                    "text": f"{tag} 两人自然长出的相处分寸与小仪式：{summary[:115]}",
+                    "text": f"{tag} 两人自然处出来的相处分寸与小默契：{clean_summary}",
                     **cite_kw,
                 }
             )
-        seen_kinds.add(kind)
+        elif kind == "self_narrative":
+            inner.append(
+                {
+                    "focus_kind": "self_narrative",
+                    "text": f"{tag} 最近从亲历小事里重新看清自己的地方：{clean_summary}",
+                    **cite_kw,
+                }
+            )
     return WaveA1SpotlightUnderstandings(inner=inner, pretext=pretext)
 
 def _walking_in_spontaneous_memory_flash(
@@ -358,20 +405,12 @@ def _walking_in_spontaneous_memory_flash(
             ):
                 continue
             kind = _classify_wave_a1_facet(str(mu.get("facet") or ""))
-            if kind not in {"personal_longing", "cherished_object"}:
+            if kind not in {"personal_longing", "cherished_object", "self_narrative"}:
                 continue
             mu_sum = str(mu.get("summary") or "").strip()
             if not mu_sum or _is_corrupted_sampling_text(mu_sum):
                 continue
-            clean_mu = (
-                _to_first_person_self_reference(mu_sum)
-                .rstrip("。；; ")
-                .replace("\n", " ")
-                .replace("。", "，")
-                .replace("；", "，")
-            )
-            if len(clean_mu) > 68:
-                clean_mu = clean_mu[:67].rstrip("，、 ") + "…"
+            clean_mu = _format_natural_first_person_summary(mu_sum, max_chars=68)
             if not clean_mu or clean_mu in seen_self_flashes:
                 continue
             if recent_tail and _recent_novelty_ratio(clean_mu, recent_tail) < 0.45:
@@ -383,10 +422,15 @@ def _walking_in_spontaneous_memory_flash(
                     f"脑海顺带闪过的旧事：{tag} {clean_mu}"
                     "（只是最近动过心的小愿望，不是已定计划或承诺，是否提起或悄悄放着由你决定）"
                 )
+            elif kind == "cherished_object":
+                self_flash_lines.append(
+                    f"脑海顺带闪过的旧事：{tag} {clean_mu}"
+                    "（常伴身边的旧物、礼物或小家伙，仅心头自然闪回，是否顺势提起完全由你决定）"
+                )
             else:
                 self_flash_lines.append(
                     f"脑海顺带闪过的旧事：{tag} {clean_mu}"
-                    "（常伴身边的物件或旧物记忆，仅心头自然闪回，是否顺势提起完全由你决定）"
+                    "（从亲历小事里悟出的动态自我认识，非固定标签、可随新经历修正，是否提起由你决定）"
                 )
     if not prehistory_flash and not self_flash_lines:
         return None
@@ -977,12 +1021,7 @@ def _walking_in_shared_dialogue_callback(
                     anchor_hit = bool(d_anchors and (d_anchors & _extract_concrete_story_anchors(mu_sum)))
                     is_anchor_scoped = is_shared_cb or is_shared_wishlist
                     if mu_sum and (anchor_hit or (not is_anchor_scoped and (not d_anchors or not linked_reflection))):
-                        clipped_refl = (
-                            mu_sum.rstrip("。；; ")
-                            .replace("。", "，")
-                            .replace("；", "，")
-                            .replace(";", "，")[:52]
-                        )
+                        clipped_refl = _format_natural_first_person_summary(mu_sum, max_chars=52)
                         ep_tag = WAVE_A1_EPISTEMIC_TAGS.get(wave_a1_kind or "", "")
                         linked_reflection = f"{ep_tag}{clipped_refl}" if ep_tag else clipped_refl
                         if anchor_hit:
@@ -1060,9 +1099,9 @@ def _walking_in_shared_dialogue_callback(
                 continue
             if recall_kind == "relational_norms" and _is_npc_only_dyadic_summary(mu_sum):
                 continue
-            clean_cb = mu_sum.rstrip("。；; ").replace("\n", " ").replace("。", "，")
-            if len(clean_cb) > 68:
-                clean_cb = clean_cb[:67].rstrip("，、 ") + "…"
+            clean_cb = _format_natural_first_person_summary(mu_sum, max_chars=68)
+            if not clean_cb:
+                continue
             if recent_comp_tail and _recent_novelty_ratio(clean_cb, recent_comp_tail) < 0.45:
                 continue
             if clean_cb not in seen_dyadic_texts:

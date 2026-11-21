@@ -900,6 +900,27 @@ def _private_impression_provider_payload(
         "and must not be echoed by the character."
     )
     return projected
+_SELF_NARRATIVE_FACET_GUIDANCE = (
+    "⑫ self_narrative：可随真实经历修正或推翻的动态自我认识"
+    "（从亲历小事里重新看清自己脾气、嘴硬程度、界限感或软肋的变化，"
+    "如发现自己其实没以前那么爱硬撑、或原以为不在意的事真碰上了还是会介意；"
+    "与静态人设背景解耦，后续经历与旧看法矛盾时应直接 revise 或 release 旧条，不写成固定标签）。"
+)
+
+
+def _with_self_narrative_facet_guidance(instruction: str) -> str:
+    if "self_narrative" in instruction:
+        return instruction
+    anchor = "⑪ relational_norms："
+    idx = instruction.find(anchor)
+    if idx >= 0:
+        end_idx = instruction.find("。", idx)
+        if end_idx >= 0:
+            insert_at = end_idx + 1
+            return instruction[:insert_at] + _SELF_NARRATIVE_FACET_GUIDANCE + instruction[insert_at:]
+    return f"{instruction}{_SELF_NARRATIVE_FACET_GUIDANCE}"
+
+
 def _memory_consolidation_provider_payload(payload, *, compact=False):
     if compact:
         from ..memory_consolidation_contract import quote_handle_view
@@ -922,6 +943,9 @@ def _memory_consolidation_provider_payload(payload, *, compact=False):
             if isinstance(item, dict) and isinstance(item.get("summary"), str):
                 item["summary"] = sanitize_inner_thought_prose(item["summary"])
     if not compact:
+        raw_inst = result.get("understanding_instruction")
+        if isinstance(raw_inst, str) and raw_inst.strip():
+            result["understanding_instruction"] = _with_self_narrative_facet_guidance(raw_inst)
         return result
     from .inbound_context_presentation import pack_flat_literal_rows
     for field in ("memories",):
@@ -935,7 +959,7 @@ def _memory_consolidation_provider_payload(payload, *, compact=False):
     )
     from ..memory_consolidation_runtime import UNDERSTANDING_INSTRUCTION
     base_understanding_instruction = result.get("understanding_instruction")
-    semantic_instruction = (
+    semantic_instruction = _with_self_narrative_facet_guidance(
         base_understanding_instruction
         if isinstance(base_understanding_instruction, str) and base_understanding_instruction.strip()
         else UNDERSTANDING_INSTRUCTION

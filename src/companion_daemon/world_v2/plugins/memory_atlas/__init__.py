@@ -457,8 +457,8 @@ def _annotate_unshared_materials_and_trigger(
             if not mu_sum:
                 continue
             mu_facet = str(mu.get("facet") or "").strip()
-            if mu_facet in {"shared_wishlist", "relational_norms"} or mu_facet.startswith(
-                ("shared_wishlist", "wishlist", "relational_norm")
+            if mu_facet in {"shared_wishlist", "relational_norms", "self_narrative"} or mu_facet.startswith(
+                ("shared_wishlist", "wishlist", "relational_norm", "self_narrative")
             ):
                 continue
             if mu_facet == "subjective_relationship" and any(
@@ -1537,6 +1537,32 @@ def _build_memory_tree_index(
     return tree
 
 
+def _atlas_understanding_label(facet: str, *, is_self: bool) -> str:
+    """Render natural Chinese atlas labels for Wave A1/B3 facets without schema jargon.
+
+    Always preserves the `[长期体会:` / `[阶段心气:` / `[个人审美偏见]` prefixes expected by
+    `enforce_single_place_slim4_hygiene` single-place deduplication, and retains legacy
+    facet labels for older facets tested verbatim downstream.
+    """
+    norm = str(facet or "").strip()
+    low = norm.lower()
+    if is_self:
+        if low == "personal_taste" or low.startswith(("personal_taste", "aesthetic", "taste")):
+            return "个人审美偏见"
+        if low == "self_narrative" or low.startswith("self_narrative"):
+            return "阶段心气:自我认识"
+        if low == "personal_longing" or low.startswith(("personal_longing", "longing")):
+            return "阶段心气:心头小念头"
+        if low == "cherished_object" or low.startswith(("cherished_object", "cherished")):
+            return "阶段心气:常伴旧物"
+        return f"阶段心气:{norm}"
+    if low == "shared_wishlist" or low.startswith(("shared_wishlist", "wishlist")):
+        return "长期体会:共同畅想"
+    if low == "relational_norms" or low.startswith("relational_norm"):
+        return "长期体会:相处分寸"
+    return f"长期体会:{norm}"
+
+
 def _build_core_life_atlas(
     materials: Mapping[str, object],
     shortcuts: Sequence[Mapping[str, object]],
@@ -2299,6 +2325,16 @@ def _build_core_life_atlas(
         )
         if not summary:
             continue
+        from ..fate_world.walking_in import _to_first_person_self_reference
+
+        summary = (
+            _to_first_person_self_reference(summary)
+            .replace("「", "“")
+            .replace("」", "”")
+            .strip()
+        )
+        if not summary:
+            continue
         if facet in {"counterpart_portrait", "prospective_concern"} or facet.startswith(
             ("counterpart", "prospective")
         ):
@@ -2439,11 +2475,13 @@ def _build_core_life_atlas(
     reserved_rel_lines: list[str] = []
     for facet, summary in remaining_rel_understandings[:2]:
         epistemic_tag = _wave_a1_epistemic_tag(facet)
-        reserved_rel_lines.append(f"[长期体会:{facet}]{epistemic_tag} {summary[:220]}")
+        rel_lbl = _atlas_understanding_label(facet, is_self=False)
+        reserved_rel_lines.append(f"[{rel_lbl}]{epistemic_tag} {summary[:220]}")
     extra_rel_lines: list[str] = []
     for facet, summary in remaining_rel_understandings[2:4]:
         epistemic_tag = _wave_a1_epistemic_tag(facet)
-        extra_rel_lines.append(f"[长期体会:{facet}]{epistemic_tag} {summary[:220]}")
+        rel_lbl = _atlas_understanding_label(facet, is_self=False)
+        extra_rel_lines.append(f"[{rel_lbl}]{epistemic_tag} {summary[:220]}")
     inter_budget = max(0, 6 - len(shared_milestones) - len(reserved_rel_lines))
     for rec in remaining_interactions:
         if inter_budget <= 0:
@@ -2673,14 +2711,7 @@ def _build_core_life_atlas(
         facet = str(s_item["facet"])
         summary = str(s_item["summary"])
         epistemic_tag = _wave_a1_epistemic_tag(facet)
-        lbl = (
-            "个人审美偏见"
-            if (
-                facet == "personal_taste"
-                or facet.startswith(("personal_taste", "aesthetic", "taste"))
-            )
-            else f"阶段心气:{facet}"
-        )
+        lbl = _atlas_understanding_label(facet, is_self=True)
         s_line = f"[{lbl}]{epistemic_tag} {summary[:220]}"
         if s_line not in reserved_self_arc_lines:
             reserved_self_arc_lines.append(s_line)

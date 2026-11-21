@@ -270,6 +270,7 @@ def tool_contract(*, capability_payload, source_refs, recall_allowed, compact_sy
                      "retain genuinely new aspects, or choose [] if already well-captured. "
                      "Understandings record your first-person durable realizations in pure natural Chinese (never mix English words) "
                      "across whatever facet genuinely stood out—such as your own stage posture, self-regard, unresolved pressures, and habits (e.g. private_self), "
+                     "your evolving, revisable self-understanding shaped by real lived experiences—realizations about how your own temper, pride, boundaries, or coping patterns are shifting or contradicting an earlier self-view, decoupled from fixed background facts and meant to be revised or released when later experiences overturn them (e.g. self_narrative), "
                      "who the counterpart is in your eyes—their personality, habits, likes/dislikes, sore spots, and recurring claims or excuses they have stated to you (e.g. counterpart_portrait), "
                      "concrete upcoming events, schedules, exams, defenses, trips, or loose ends in the counterpart's life you want to keep in mind and naturally ask about afterward (e.g. prospective_concern), "
                      "lingering curiosities, half-formed questions, viewpoints, or everyday corners of the counterpart's life you still wonder about and might casually probe or bring up (e.g. open_curiosity), "
