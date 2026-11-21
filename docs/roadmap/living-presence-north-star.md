@@ -1,7 +1,7 @@
 # Girl-Agent 活人感北极星验收清单（Living-Presence North Star）
 
 > 目标：跳出“大肥鱼 plus（单轮纯文本精修）”的局部内卷，在 **100% 模型无关的 Harness 层** 建立真正的数字生命护城河。每完成一项机制，都回到这里对照真实场景逐条验收并更新状态。
-> **全景总账与四态勾选看板**（含 10 类真人聊天形态全员代码原语、现行架构兼容性审计与 Wave A–D 精炼 22 项核心施工顺序）：见 [`living-presence-master-ledger.md`](./living-presence-master-ledger.md)。
+> **全景总账与双层勾选看板**（整合全史 8 套设计思路母库——含 8 大类 26 行为、80 项基线 B01–B80、S1–S26 与 §11.8 因果联动、10 类对话全员代码原语、现行兼容 26+2 项 Wave A–D 施工顺序）：见 [`living-presence-master-ledger.md`](./living-presence-master-ledger.md)。
 >
 > **综合活人感评判铁律（拒绝单指标隧道视野）**：
 > 每次修改代码与跑实测，严禁只凭单一指标（如“没提稿子”“命中热评”“缓存 99%”）宣布通过，必须用**综合成年人活人感**做对抗式体检：
