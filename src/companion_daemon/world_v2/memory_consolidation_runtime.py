@@ -1,7 +1,8 @@
 from __future__ import annotations
 import asyncio
-from collections.abc import Mapping
-from datetime import timedelta
+from collections.abc import Callable, Mapping, Sequence, Set as AbstractSet
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import logging
@@ -69,25 +70,41 @@ UNDERSTANDING_INSTRUCTION = (
 _COUNTERPART_DYADIC_SOURCE_KINDS: frozenset[str] = frozenset(
     {"fact", "observation", "dialogue", "relationship", "expression"}
 )
-def _is_counterpart_subject_ref(ref: object) -> bool:
-    return isinstance(ref, str) and ref.startswith(("user:", "counterpart"))
-def _is_counterpart_dyadic_candidate(candidate) -> bool:
+WINDOW_SLIDEOUT_HORIZON_HOURS = 18.0
+WINDOW_SLIDEOUT_APPROACH_HOURS = 12.0
+def _as_utc_dt(value: object) -> datetime | None:
+    if not isinstance(value, datetime):
+        return None
+    if value.tzinfo is None or value.utcoffset() is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+def _candidate_source_kinds(candidate) -> frozenset[str]:
     values = getattr(candidate, "values", None)
     if values is None:
-        return False
+        return frozenset()
     source_bindings = (
         values.get("source_bindings", ())
         if isinstance(values, Mapping)
         else getattr(values, "source_bindings", ())
     ) or ()
+    kinds: set[str] = set()
     for binding in source_bindings:
         kind = (
             binding.get("source_kind")
             if isinstance(binding, Mapping)
             else getattr(binding, "source_kind", None)
         )
-        if isinstance(kind, str) and kind in _COUNTERPART_DYADIC_SOURCE_KINDS:
-            return True
+        if isinstance(kind, str) and kind:
+            kinds.add(kind)
+    return frozenset(kinds)
+def _is_counterpart_subject_ref(ref: object) -> bool:
+    return isinstance(ref, str) and ref.startswith(("user:", "counterpart"))
+def _is_counterpart_dyadic_candidate(candidate) -> bool:
+    values = getattr(candidate, "values", None)
+    if values is None:
+        return False
+    if _candidate_source_kinds(candidate) & _COUNTERPART_DYADIC_SOURCE_KINDS:
+        return True
     subject_ref = (
         values.get("subject_ref")
         if isinstance(values, Mapping)
@@ -104,23 +121,195 @@ def _is_counterpart_dyadic_candidate(candidate) -> bool:
         if any(_is_counterpart_subject_ref(ref) for ref in subject_refs):
             return True
     return False
-def _memory_review_due_sort_key(candidate, *, now, due_at_value, acknowledged: bool):
+def _is_window_slideout_candidate(candidate) -> bool:
+    """True for live dialogue, counterpart, or lived-experience candidates (excludes archival prehistory)."""
+    if _is_counterpart_dyadic_candidate(candidate):
+        return True
+    kinds = _candidate_source_kinds(candidate)
+    if not kinds:
+        return False
+    return kinds != frozenset({"prehistory"})
+def _candidate_age_hours(candidate, *, now: datetime) -> float | None:
+    now_utc = _as_utc_dt(now)
+    if now_utc is None:
+        return None
+    updated_utc = _as_utc_dt(getattr(candidate, "updated_at", None))
+    values = getattr(candidate, "values", None)
+    reviewed_utc = _as_utc_dt(
+        values.get("reviewed_at")
+        if isinstance(values, Mapping)
+        else getattr(values, "reviewed_at", None)
+    ) if values is not None else None
+    anchor = updated_utc or reviewed_utc
+    if anchor is None:
+        return None
+    return max(0.0, (now_utc - anchor).total_seconds() / 3600.0)
+def _is_window_slideout_at_risk(
+    candidate,
+    *,
+    now: datetime,
+    acknowledged: bool,
+    approach_hours: float = WINDOW_SLIDEOUT_APPROACH_HOURS,
+) -> bool:
+    if acknowledged:
+        return False
+    values = getattr(candidate, "values", None)
+    status = (
+        values.get("status")
+        if isinstance(values, Mapping)
+        else getattr(values, "status", None)
+    ) if values is not None else None
+    if status != "active":
+        return False
+    if not _is_window_slideout_candidate(candidate):
+        return False
+    age_hours = _candidate_age_hours(candidate, now=now)
+    return age_hours is not None and age_hours >= approach_hours
+@dataclass(frozen=True, slots=True)
+class WindowSlideoutDigestionAudit:
+    evaluated_at: datetime
+    horizon_hours: float
+    approach_hours: float
+    total_active_candidates: int
+    live_window_active_candidates: int
+    counterpart_dyadic_active: int
+    acknowledged_count: int
+    unacknowledged_count: int
+    counterpart_unacknowledged_count: int
+    approaching_slideout_unacknowledged_ids: tuple[str, ...]
+    past_horizon_unacknowledged_ids: tuple[str, ...]
+    past_horizon_counterpart_unacknowledged_ids: tuple[str, ...]
+    digestion_coverage_ratio: float
+    counterpart_digestion_coverage_ratio: float
+    invariant_satisfied: bool
+def audit_window_slideout_digestion_coverage(
+    candidates: Sequence[object],
+    *,
+    acknowledged_fingerprints: AbstractSet[str],
+    now: datetime,
+    horizon_hours: float = WINDOW_SLIDEOUT_HORIZON_HOURS,
+    approach_hours: float = WINDOW_SLIDEOUT_APPROACH_HOURS,
+    fingerprint_fn: Callable[[object], str] = support_fingerprint,
+) -> WindowSlideoutDigestionAudit:
+    """Strictly read-only diagnostic for the N11 Window Slide-Out Seamless Digestion Invariant.
+
+    Reports whether any meaningful dialogue, counterpart, or lived-experience candidate
+    has aged past (or is approaching) the live verbatim context window horizon without
+    having been acknowledged by a MemoryConsolidation / MemoryUnderstanding review batch.
+    """
+    if approach_hours < 0 or horizon_hours <= 0 or approach_hours > horizon_hours:
+        raise ValueError("slide-out audit requires 0 <= approach_hours <= horizon_hours and horizon_hours > 0")
+    total_active = 0
+    live_active = 0
+    cp_active = 0
+    ack_count = 0
+    unack_count = 0
+    cp_unack_count = 0
+    approaching_ids: list[str] = []
+    past_ids: list[str] = []
+    past_cp_ids: list[str] = []
+    for candidate in candidates:
+        values = getattr(candidate, "values", None)
+        status = (
+            values.get("status")
+            if isinstance(values, Mapping)
+            else getattr(values, "status", None)
+        ) if values is not None else None
+        if status != "active":
+            continue
+        total_active += 1
+        is_live = _is_window_slideout_candidate(candidate)
+        is_cp = _is_counterpart_dyadic_candidate(candidate)
+        if is_live:
+            live_active += 1
+        if is_cp:
+            cp_active += 1
+        is_ack = fingerprint_fn(candidate) in acknowledged_fingerprints
+        if is_ack:
+            ack_count += 1
+            continue
+        unack_count += 1
+        if is_cp:
+            cp_unack_count += 1
+        if not is_live:
+            continue
+        age_hours = _candidate_age_hours(candidate, now=now)
+        if age_hours is None:
+            continue
+        cid = str(getattr(candidate, "candidate_id", ""))
+        if age_hours >= horizon_hours:
+            past_ids.append(cid)
+            if is_cp:
+                past_cp_ids.append(cid)
+        elif age_hours >= approach_hours:
+            approaching_ids.append(cid)
+    approaching_sorted = tuple(sorted(approaching_ids))
+    past_sorted = tuple(sorted(past_ids))
+    past_cp_sorted = tuple(sorted(past_cp_ids))
+    coverage = round(ack_count / total_active, 4) if total_active > 0 else 1.0
+    cp_coverage = round((cp_active - cp_unack_count) / cp_active, 4) if cp_active > 0 else 1.0
+    return WindowSlideoutDigestionAudit(
+        evaluated_at=now,
+        horizon_hours=horizon_hours,
+        approach_hours=approach_hours,
+        total_active_candidates=total_active,
+        live_window_active_candidates=live_active,
+        counterpart_dyadic_active=cp_active,
+        acknowledged_count=ack_count,
+        unacknowledged_count=unack_count,
+        counterpart_unacknowledged_count=cp_unack_count,
+        approaching_slideout_unacknowledged_ids=approaching_sorted,
+        past_horizon_unacknowledged_ids=past_sorted,
+        past_horizon_counterpart_unacknowledged_ids=past_cp_sorted,
+        digestion_coverage_ratio=coverage,
+        counterpart_digestion_coverage_ratio=cp_coverage,
+        invariant_satisfied=(len(past_cp_sorted) == 0),
+    )
+def _memory_review_due_sort_key(
+    candidate,
+    *,
+    now,
+    due_at_value,
+    acknowledged: bool,
+    approach_hours: float = WINDOW_SLIDEOUT_APPROACH_HOURS,
+):
     is_counterpart = _is_counterpart_dyadic_candidate(candidate)
+    at_risk = _is_window_slideout_at_risk(
+        candidate,
+        now=now,
+        acknowledged=acknowledged,
+        approach_hours=approach_hours,
+    )
     return (
         due_at_value > now,
+        not (is_counterpart and at_risk),
         not is_counterpart,
+        not at_risk,
         acknowledged,
         due_at_value,
         candidate.candidate_id,
     )
-def _round_robin_by_source_kinds(candidates, *, limit: int):
+def _round_robin_by_source_kinds(
+    candidates,
+    *,
+    limit: int,
+    priority_ids: AbstractSet[str] = frozenset(),
+):
     if limit <= 0 or not candidates:
         return []
+    selected = []
+    if priority_ids:
+        urgent = [c for c in candidates if getattr(c, "candidate_id", None) in priority_ids]
+        rest = [c for c in candidates if getattr(c, "candidate_id", None) not in priority_ids]
+        if urgent:
+            selected.extend(urgent[:limit])
+            if len(selected) >= limit:
+                return selected[:limit]
+            candidates = rest
     lanes = {}
     for candidate in candidates:
         key = tuple(sorted({b.source_kind for b in candidate.values.source_bindings}))
         lanes.setdefault(key, []).append(candidate)
-    selected = []
     while len(selected) < limit and any(lanes.values()):
         for lane in lanes.values():
             if lane and len(selected) < limit:
@@ -130,14 +319,27 @@ def review_due(candidate):
     if candidate.values.status != "active":
         return None
     return candidate.values.review_due_at or (candidate.values.reviewed_at + timedelta(days=1))
-def balanced_memory_batch(ordered, *, limit=8):
+def balanced_memory_batch(
+    ordered,
+    *,
+    limit=8,
+    slideout_urgent_ids: AbstractSet[str] = frozenset(),
+):
     if limit <= 0 or not ordered:
         return []
     counterpart_dyadic = [c for c in ordered if _is_counterpart_dyadic_candidate(c)]
     self_world = [c for c in ordered if not _is_counterpart_dyadic_candidate(c)]
     if not counterpart_dyadic:
-        return _round_robin_by_source_kinds(self_world, limit=limit)
-    selected_cp = _round_robin_by_source_kinds(counterpart_dyadic, limit=limit)
+        return _round_robin_by_source_kinds(
+            self_world,
+            limit=limit,
+            priority_ids=slideout_urgent_ids,
+        )
+    selected_cp = _round_robin_by_source_kinds(
+        counterpart_dyadic,
+        limit=limit,
+        priority_ids=slideout_urgent_ids,
+    )
     remaining = limit - len(selected_cp)
     if remaining <= 0 or not self_world:
         return selected_cp
@@ -145,7 +347,11 @@ def balanced_memory_batch(ordered, *, limit=8):
         self_pad_limit = min(remaining, 3)
     else:
         self_pad_limit = min(remaining, 2, len(selected_cp))
-    selected_self = _round_robin_by_source_kinds(self_world, limit=self_pad_limit)
+    selected_self = _round_robin_by_source_kinds(
+        self_world,
+        limit=self_pad_limit,
+        priority_ids=slideout_urgent_ids,
+    )
     return [*selected_cp, *selected_self]
 class MemoryConsolidationRuntime(MemoryReviewLease):
     PROCESS_KIND = "memory_consolidation_review"
@@ -231,12 +437,24 @@ class MemoryConsolidationRuntime(MemoryReviewLease):
         clock, _ = await self._lookup(clocks[-1].event_id)
         compiler = MemoryRetrievalCompiler(ledger=self._ledger, life_content_store=self._content,
                                            max_excerpt_characters=1200)
+        slideout_urgent_ids = frozenset(
+            c.candidate_id
+            for c in due
+            if _is_window_slideout_at_risk(
+                c,
+                now=now,
+                acknowledged=support_fingerprint(c) in snapshot.acknowledged,
+            )
+        )
         def select_batch(pool):
-            batch = balanced_memory_batch(pool)
+            batch = balanced_memory_batch(pool, slideout_urgent_ids=slideout_urgent_ids)
             if batch and not any((d := due_at(c)) is not None and d <= now for c in batch):
                 due_now_pool = [c for c in pool if (d := due_at(c)) is not None and d <= now]
                 if due_now_pool:
-                    return balanced_memory_batch(due_now_pool)
+                    return balanced_memory_batch(
+                        due_now_pool,
+                        slideout_urgent_ids=slideout_urgent_ids,
+                    )
             return batch
         readable = {}
         unreadable_seen = set()

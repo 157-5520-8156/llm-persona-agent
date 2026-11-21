@@ -33,6 +33,8 @@ from .recall_index import (
     RecallIndexSnapshot,
     RecallQuery,
     RecallResult,
+    document_time_bucket,
+    evaluate_chinese_rerank_eligibility,
 )
 from .schema_core import FrozenModel
 logger = logging.getLogger(__name__)
@@ -1300,7 +1302,7 @@ class RecallCoordinator:
                                     self._clean_prehistory_vectors[(emb_ver, c_txt)] = tuple(
                                         float(x) / v_norm for x in c_vec
                                     )
-                        best_cp_by_doc: dict[str, tuple[int, str, object]] = {}
+                        best_cp_by_doc: dict[str, tuple[int, int, str, object]] = {}
                         for doc, clean_cp_txt in cp_clean_pairs:
                             d_vec = self._clean_prehistory_vectors.get((emb_ver, clean_cp_txt))
                             if d_vec is None or len(d_vec) != len(query_vec_norm):
@@ -1308,32 +1310,72 @@ class RecallCoordinator:
                             raw_sim_bp = round(
                                 sum(a * b for a, b in zip(query_vec_norm, d_vec)) * 10_000
                             )
+                            rerank = evaluate_chinese_rerank_eligibility(cleaned_query, clean_cp_txt)
+                            rerank_bonus = (rerank.boost_bp // 2) if rerank.eligible and raw_sim_bp >= 4200 else 0
                             recency_bonus = 0
                             doc_ts = doc.occurred_to or doc.occurred_from or doc.valid_from
                             if raw_sim_bp >= 4600 and doc_ts is not None and context.logical_time is not None:
                                 age_days = max(0.0, (context.logical_time - doc_ts).total_seconds() / 86400.0)
                                 if age_days <= 7.0:
-                                    recency_bonus = 500
+                                    recency_bonus = 400
                                 elif age_days <= 14.0:
                                     recency_bonus = 200
-                            sim_bp = raw_sim_bp + recency_bonus
+                            sim_bp = raw_sim_bp + recency_bonus + rerank_bonus
                             prev = best_cp_by_doc.get(doc.document_id)
                             if prev is None or sim_bp > prev[0]:
-                                best_cp_by_doc[doc.document_id] = (sim_bp, doc.document_id, doc)
+                                best_cp_by_doc[doc.document_id] = (sim_bp, raw_sim_bp, doc.document_id, doc)
                         cp_ranked = list(best_cp_by_doc.values())
-                        cp_ranked.sort(key=lambda item: (-item[0], item[1]))
+                        cp_ranked.sort(key=lambda item: (-item[0], item[2]))
                         used_clean_cp_dense = bool(cp_ranked)
-                        for sim_bp, _doc_id, doc in cp_ranked:
-                            if sim_bp >= 4800:
-                                anchor_ref = (
-                                    doc.source_item_ref
-                                    if doc.source_item_ref.startswith("dialogue-episode:")
-                                    else (doc.link_refs[0] if doc.link_refs else (doc.source_refs[0] if doc.source_refs else ""))
+                        selected_cp_buckets: set[str] = set()
+                        def _cp_anchor_ref(candidate_doc) -> str:
+                            return (
+                                candidate_doc.source_item_ref
+                                if candidate_doc.source_item_ref.startswith("dialogue-episode:")
+                                else (
+                                    candidate_doc.link_refs[0]
+                                    if candidate_doc.link_refs
+                                    else (candidate_doc.source_refs[0] if candidate_doc.source_refs else "")
                                 )
-                                if anchor_ref and anchor_ref not in counterpart_contrast_refs:
-                                    counterpart_contrast_refs.append(anchor_ref)
-                            if len(counterpart_contrast_refs) >= 2:
-                                break
+                            )
+                        qualified_cp = [
+                            entry for entry in cp_ranked if entry[0] >= 4800 and _cp_anchor_ref(entry[3])
+                        ]
+                        if qualified_cp:
+                            first_entry = qualified_cp[0]
+                            first_ref = _cp_anchor_ref(first_entry[3])
+                            counterpart_contrast_refs.append(first_ref)
+                            if context.logical_time is not None:
+                                selected_cp_buckets.add(
+                                    document_time_bucket(first_entry[3], at=context.logical_time)
+                                )
+                            # Preserve bounded cross-temporal representation in slot 2 when a strong medium/distant match exists.
+                            second_entry = None
+                            if (
+                                context.logical_time is not None
+                                and "recent" in selected_cp_buckets
+                            ):
+                                second_entry = next(
+                                    (
+                                        entry
+                                        for entry in qualified_cp[1:]
+                                        if _cp_anchor_ref(entry[3]) not in counterpart_contrast_refs
+                                        and document_time_bucket(entry[3], at=context.logical_time) in {"medium", "distant"}
+                                        and entry[1] >= 4600
+                                    ),
+                                    None,
+                                )
+                            if second_entry is None:
+                                second_entry = next(
+                                    (
+                                        entry
+                                        for entry in qualified_cp[1:]
+                                        if _cp_anchor_ref(entry[3]) not in counterpart_contrast_refs
+                                    ),
+                                    None,
+                                )
+                            if second_entry is not None:
+                                counterpart_contrast_refs.append(_cp_anchor_ref(second_entry[3]))
                     except (RecallEmbeddingUnavailable, ValueError) as exc:
                         logger.warning("clean counterpart contrast scoring degraded to snapshot search: %s", exc)
                 if not used_clean_cp_dense:

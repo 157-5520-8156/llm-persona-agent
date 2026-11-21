@@ -10,6 +10,12 @@ from zoneinfo import ZoneInfo
 from ..affect_relationship.walking_in import _is_corrupted_sampling_text
 from ..bus import _instant, _material_entries
 from ..fate_world.walking_in import _to_first_person_self_reference
+from ...recall_model_reading import (
+    DISTANT_HAZY_TAG,
+    MEDIUM_GIST_TAG,
+    classify_autobiographical_granularity,
+    render_autobiographical_granularity_text,
+)
 from .disclosure_ledger import (
     _clip_narrative_clause,
     _extract_companion_chat_texts,
@@ -237,13 +243,13 @@ def _walking_in_spontaneous_memory_flash(
         )
         if not is_prehistory and not is_lived_experience:
             continue
+        occ_dt = _instant(
+            item.get("occurred_to")
+            or item.get("occurred_from")
+            or item.get("occurred_at")
+            or item.get("settled_at")
+        )
         if is_lived_experience and today_local is not None:
-            occ_dt = _instant(
-                item.get("occurred_to")
-                or item.get("occurred_from")
-                or item.get("occurred_at")
-                or item.get("settled_at")
-            )
             if occ_dt is not None and (today_local - occ_dt.astimezone(zone).date()).days < 1:
                 continue
         raw_text = ""
@@ -319,7 +325,27 @@ def _walking_in_spontaneous_memory_flash(
         if not clean_text or clean_text in seen_clean_texts:
             continue
         seen_clean_texts.add(clean_text)
-        if len(clean_text) > 165:
+        granularity_tier = "recent_verbatim"
+        if is_lived_experience and occ_dt is not None and logical_time is not None:
+            granularity_tier, age_days = classify_autobiographical_granularity(
+                occ_dt,
+                as_of=logical_time,
+            )
+            if granularity_tier in {"medium_gist", "distant_hazy"}:
+                tone_hint = str(
+                    item.get("emotional_tone")
+                    or item.get("feeling_residue")
+                    or item.get("impression_residue")
+                    or ""
+                ).strip() or None
+                clean_text = render_autobiographical_granularity_text(
+                    clean_text,
+                    tier=granularity_tier,
+                    age_days=age_days,
+                    emotional_tone=tone_hint,
+                    is_factual_anchor=False,
+                )
+        if granularity_tier == "recent_verbatim" and len(clean_text) > 165:
             clean_text = clean_text[:164].rstrip("，、 ") + "…"
         disclosed = _lookup_disclosed_claim(ref_candidates, materials=materials)
         is_shared = False
@@ -351,6 +377,7 @@ def _walking_in_spontaneous_memory_flash(
                 "record_ids": record_ids,
                 "related_ids": related_ids,
                 "episode_refs": episode_refs,
+                "granularity_tier": granularity_tier,
             }
         )
     prehistory_flash: str | None = None
@@ -358,6 +385,7 @@ def _walking_in_spontaneous_memory_flash(
         primary = next((p for p in parsed_prehistory if not p["is_shared"]), parsed_prehistory[0])
         primary_text = str(primary["clean_text"])
         status_tag = str(primary["status_tag"])
+        primary_tier = str(primary.get("granularity_tier") or "recent_verbatim")
         primary_rec_ids: set[str] = set(primary["record_ids"])  # type: ignore[arg-type]
         primary_rel_ids: set[str] = set(primary["related_ids"])  # type: ignore[arg-type]
         primary_ep_refs: set[str] = set(primary["episode_refs"])  # type: ignore[arg-type]
@@ -383,10 +411,16 @@ def _walking_in_spontaneous_memory_flash(
             if neighbor_text
             else primary_text
         )
-        prehistory_flash = (
-            f"脑海顺带闪过的旧事：{body_text}"
-            f"（{status_tag}，仅心头自然闪回，是否顺势提起完全由你决定）"
-        )
+        if primary_tier == "distant_hazy":
+            prehistory_flash = (
+                f"脑海顺带闪过的旧事：{body_text}"
+                f"（{status_tag}，细节已有些模糊，如记不太准也可诚实说记不清或顺口问回来，是否提起完全由你决定）"
+            )
+        else:
+            prehistory_flash = (
+                f"脑海顺带闪过的旧事：{body_text}"
+                f"（{status_tag}，仅心头自然闪回，是否顺势提起完全由你决定）"
+            )
     self_flash_lines: list[str] = []
     if isinstance(materials, Mapping):
         recent_tail: list[str] = [t for t in companion_texts[-8:] if isinstance(t, str) and t.strip()]
@@ -905,7 +939,11 @@ def _walking_in_shared_dialogue_callback(
     remembered_material: object = None,
     unresolved: object = None,
     materials: Mapping[str, object] | None = None,
+    logical_time: datetime | None = None,
 ) -> str | None:
+    now_dt = logical_time or (
+        _instant(materials.get("logical_time")) if isinstance(materials, Mapping) else None
+    )
     candidates: list[Mapping[str, object]] = []
     if isinstance(automatic_prefetch, Mapping) and isinstance(automatic_prefetch.get("items"), list):
         for it in automatic_prefetch["items"]:
@@ -938,8 +976,8 @@ def _walking_in_shared_dialogue_callback(
             vt = str(rd["volatile_last_turn"].get("text") or "").strip().replace("\n", " ")
             if vt:
                 visible_diag_tail.append(vt)
-    two_way_Dialogues: list[str] = []
-    one_way_Dialogues: list[str] = []
+    two_way_Dialogues: list[tuple[str, str, str, float | None]] = []
+    one_way_Dialogues: list[tuple[str, str, str, float | None]] = []
     for item in candidates:
         if item.get("privacy_class") == "withhold" or item.get("privacy_ceiling") == "withhold":
             continue
@@ -984,16 +1022,29 @@ def _walking_in_shared_dialogue_callback(
         snippet = " / ".join(lines[:2])
         if len(snippet) > 74:
             snippet = snippet[:73].rstrip("，、 ") + "…"
+        item_occ_dt = _instant(
+            item.get("occurred_to")
+            or item.get("occurred_from")
+            or item.get("occurred_at")
+        )
+        tier = "recent_verbatim"
+        age_days: float | None = None
+        if item_occ_dt is not None and now_dt is not None:
+            tier, age_days = classify_autobiographical_granularity(item_occ_dt, as_of=now_dt)
+        elif item.get("faded_grain") is True:
+            tier = "distant_hazy"
+        entry_tuple = (snippet, raw_text, tier, age_days)
         if has_counterpart and has_self:
-            two_way_Dialogues.append(snippet)
+            two_way_Dialogues.append(entry_tuple)
         else:
-            one_way_Dialogues.append(snippet)
-    chosen_dialogue = (
+            one_way_Dialogues.append(entry_tuple)
+    chosen_entry = (
         two_way_Dialogues[0]
         if two_way_Dialogues
         else (one_way_Dialogues[0] if one_way_Dialogues else None)
     )
-    if chosen_dialogue:
+    if chosen_entry is not None:
+        chosen_dialogue, chosen_raw_text, chosen_tier, chosen_age_days = chosen_entry
         linked_reflection = ""
         if isinstance(materials, Mapping):
             d_anchors = _extract_concrete_story_anchors(chosen_dialogue)
@@ -1065,6 +1116,30 @@ def _walking_in_shared_dialogue_callback(
                                     .replace(";", "，")[:52]
                                 )
                                 break
+        if chosen_tier == "distant_hazy":
+            faded_body = render_autobiographical_granularity_text(
+                chosen_raw_text,
+                tier="distant_hazy",
+                age_days=chosen_age_days,
+                emotional_tone=linked_reflection or None,
+                is_factual_anchor=False,
+            )
+            return (
+                f"被勾起的你们旧话头/小梗：{faded_body}"
+                "（很久以前聊过的模糊印象，具体细节记不太清，可以凭大概感觉顺口问回去或由你决定是否提起）"
+            )
+        if chosen_tier == "medium_gist":
+            medium_body = render_autobiographical_granularity_text(
+                chosen_raw_text,
+                tier="medium_gist",
+                age_days=chosen_age_days,
+                emotional_tone=linked_reflection or None,
+                is_factual_anchor=False,
+            )
+            return (
+                f"被勾起的你们旧话头/小梗：{medium_body}"
+                "（前一阵聊过的大致印象，仅心头闪回，是否拿来打趣、接梗或翻旧账由你决定）"
+            )
         chain_tail = f" ➔ 由此留下的体会/心意：{linked_reflection}" if linked_reflection else ""
         return (
             f"被勾起的你们旧话头/小梗：{chosen_dialogue}{chain_tail}"

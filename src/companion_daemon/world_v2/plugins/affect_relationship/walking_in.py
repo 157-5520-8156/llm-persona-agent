@@ -1,11 +1,20 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 import re
 
 from ..bus import _elapsed_phrase, _instant, _material_entries
 from ..memory_atlas.disclosure_ledger import _is_unshared_in_companion_dialogue
+from ...affect_decay_runtime import (
+    LivingRegulationContext,
+    LivingRegulationEvidence,
+    _clean_evidence_summary,
+    _has_conflict_distress_text,
+    _is_sleep_completion_text,
+    _is_soothing_activity_text,
+)
+from ...affect_math import is_late_night_rumination_hour
 from ...mood_view import MOOD_LABELS
 
 def _walking_in_residue(appraisals: object, logical_time: datetime | None = None) -> str | None:
@@ -375,7 +384,218 @@ _AFFECT_FELT_TEXTURE: dict[str, tuple[str, str]] = {
     "warmth": ("心里暖融融的，肩颈都松快些", "心口像被温水泡开一样柔暖熨帖"),
     "joy": ("心情亮堂轻快，人很松弛", "心里亮闪闪的满是雀跃，轻快得像要飘起来"),
 }
-def _felt_affect_experiential_gloss(dim_peak: Mapping[str, int]) -> str:
+_NEGATIVE_REGULATION_DIMS: frozenset[str] = frozenset(
+    {"hurt", "anger", "sadness", "loneliness", "anxiety", "resentment"}
+)
+
+
+def _extract_committed_material_regulation_evidences(
+    *,
+    recent_self_experiences: object = None,
+    recently_ended_activities: object = None,
+    logical_time: datetime | None = None,
+    actor_ref: str = "agent:companion",
+    window_hours: float = 12.0,
+) -> tuple[LivingRegulationEvidence, ...]:
+    """Extract strictly source-bound regulation evidences from already-committed material slices."""
+    evidences: list[LivingRegulationEvidence] = []
+    seen_refs: set[str] = set()
+    cutoff = (
+        logical_time - timedelta(hours=window_hours)
+        if logical_time is not None
+        else None
+    )
+
+    def _collect(rows: Sequence[object], source_kind: str) -> None:
+        for row in rows:
+            if not isinstance(row, Mapping):
+                continue
+            if row.get("privacy_class") == "withhold":
+                continue
+            src_ref = str(
+                row.get("source_ref")
+                or row.get("accepted_event_ref")
+                or row.get("settlement_event_ref")
+                or row.get("experience_id")
+                or row.get("occurrence_id")
+                or row.get("activity_id")
+                or ""
+            ).strip()
+            if not src_ref or src_ref in seen_refs:
+                continue
+            occ_dt = _instant(
+                row.get("occurred_to")
+                or row.get("occurred_from")
+                or row.get("settled_at")
+                or row.get("ended_at")
+                or row.get("completed_at")
+                or row.get("occurred_at")
+            )
+            if cutoff is not None and occ_dt is not None and occ_dt < cutoff:
+                continue
+            if logical_time is not None and occ_dt is not None and occ_dt > logical_time:
+                continue
+            raw_parts = row.get("participant_refs")
+            parts = tuple(
+                str(p).strip()
+                for p in (raw_parts if isinstance(raw_parts, (list, tuple)) else ())
+                if isinstance(p, str) and p.strip()
+            )
+            if parts and actor_ref not in parts:
+                continue
+            text = str(
+                row.get("response_text")
+                or row.get("what_happened")
+                or row.get("summary")
+                or row.get("text")
+                or row.get("title")
+                or row.get("activity_kind")
+                or ""
+            ).strip()
+            if not text and isinstance(row.get("content"), Mapping):
+                text = str(row["content"].get("text") or "").strip()
+            if not text or _is_corrupted_sampling_text(text):
+                continue
+            npc_peers = tuple(p for p in parts if p.startswith("npc:"))
+            ev_dt = occ_dt or logical_time or _instant("1970-01-01T00:00:00Z")
+            assert ev_dt is not None
+            if _is_sleep_completion_text(text):
+                seen_refs.add(src_ref)
+                evidences.append(
+                    LivingRegulationEvidence(
+                        source_event_ref=src_ref,
+                        source_kind=source_kind,  # type: ignore[arg-type]
+                        regulation_kind="sleep_reset",
+                        occurred_at=ev_dt,
+                        summary=_clean_evidence_summary(text, max_chars=36),
+                        participant_refs=parts or (actor_ref,),
+                        attenuation_boost_bp=0,
+                    )
+                )
+            elif npc_peers and not _has_conflict_distress_text(text):
+                seen_refs.add(src_ref)
+                evidences.append(
+                    LivingRegulationEvidence(
+                        source_event_ref=src_ref,
+                        source_kind=source_kind,  # type: ignore[arg-type]
+                        regulation_kind="npc_social_support",
+                        occurred_at=ev_dt,
+                        summary=_clean_evidence_summary(text, max_chars=36),
+                        participant_refs=parts,
+                        attenuation_boost_bp=3_000,
+                    )
+                )
+            elif _is_soothing_activity_text(text):
+                seen_refs.add(src_ref)
+                evidences.append(
+                    LivingRegulationEvidence(
+                        source_event_ref=src_ref,
+                        source_kind=source_kind,  # type: ignore[arg-type]
+                        regulation_kind="soothing_activity",
+                        occurred_at=ev_dt,
+                        summary=_clean_evidence_summary(text, max_chars=36),
+                        participant_refs=parts or (actor_ref,),
+                        attenuation_boost_bp=2_500,
+                    )
+                )
+
+    if recently_ended_activities is not None:
+        _collect(
+            _material_entries({"activities": recently_ended_activities}, "activities")
+            if isinstance(recently_ended_activities, Mapping)
+            else (recently_ended_activities if isinstance(recently_ended_activities, Sequence) and not isinstance(recently_ended_activities, (str, bytes)) else ()),
+            "activity_completed",
+        )
+    if recent_self_experiences is not None:
+        _collect(
+            _material_entries({"experiences": recent_self_experiences}, "experiences")
+            if isinstance(recent_self_experiences, Mapping)
+            else (recent_self_experiences if isinstance(recent_self_experiences, Sequence) and not isinstance(recent_self_experiences, (str, bytes)) else ()),
+            "experience_committed",
+        )
+    evidences.sort(key=lambda ev: (ev.occurred_at, ev.source_event_ref), reverse=True)
+    return tuple(evidences)
+
+
+def project_living_emotion_regulation_cue(
+    *,
+    dim_peak: Mapping[str, int] | None = None,
+    regulation_context: LivingRegulationContext | None = None,
+    recent_self_experiences: object = None,
+    recently_ended_activities: object = None,
+    logical_time: datetime | None = None,
+    actor_ref: str = "agent:companion",
+    local_timezone: str = "Asia/Shanghai",
+) -> str | None:
+    """Concise, source-bound first-person somatic cue for §11.8 living emotion regulation (N10).
+
+    Strictly grounded in real committed activities/experiences and local circadian state:
+    never fabricates events or emotions, never emits 「」, never prescribes speech.
+    """
+    neg_peak = max(
+        (
+            val
+            for dim, val in (dim_peak or {}).items()
+            if str(dim) in _NEGATIVE_REGULATION_DIMS
+            and isinstance(val, int)
+            and not isinstance(val, bool)
+        ),
+        default=0,
+    )
+    if dim_peak is not None and neg_peak < 1_500:
+        return None
+    evidences: tuple[LivingRegulationEvidence, ...] = ()
+    if regulation_context is not None and regulation_context.evidences:
+        evidences = tuple(
+            sorted(
+                regulation_context.evidences,
+                key=lambda ev: (ev.occurred_at, ev.source_event_ref),
+                reverse=True,
+            )
+        )
+    else:
+        evidences = _extract_committed_material_regulation_evidences(
+            recent_self_experiences=recent_self_experiences,
+            recently_ended_activities=recently_ended_activities,
+            logical_time=logical_time,
+            actor_ref=actor_ref,
+        )
+    sleep_ev = next((ev for ev in evidences if ev.regulation_kind == "sleep_reset"), None)
+    social_ev = next((ev for ev in evidences if ev.regulation_kind == "npc_social_support"), None)
+    soothing_ev = next((ev for ev in evidences if ev.regulation_kind == "soothing_activity"), None)
+    if sleep_ev is not None:
+        if neg_peak >= 5_500:
+            return "睡过一觉后急躁那股火气松了些，不过心底那点沉重还没散透"
+        return "睡过一觉后，人比之前平顺松快了一些"
+    if social_ev is not None:
+        fact_clip = _clean_evidence_summary(social_ev.summary, max_chars=28).rstrip("，、。；;… ")
+        if fact_clip:
+            return f"刚刚{fact_clip}，跟身边人待过一阵后心口那股堵劲缓开了些"
+        return "刚刚跟身边人待过一阵，心口那股堵劲缓开了些"
+    if soothing_ev is not None:
+        fact_clip = _clean_evidence_summary(soothing_ev.summary, max_chars=28).rstrip("，、。；;… ")
+        if fact_clip:
+            return f"刚才{fact_clip}，自己缓过一阵后心绪稍微平复了些"
+        return "刚才自己缓过一阵后，心绪稍微平复了些"
+    if (
+        logical_time is not None
+        and neg_peak >= 2_500
+        and is_late_night_rumination_hour(logical_time, local_timezone=local_timezone)
+    ):
+        return "夜深还没睡，安静下来反而容易把这点心事越想越清醒，散得比白天慢"
+    return None
+
+
+def _felt_affect_experiential_gloss(
+    dim_peak: Mapping[str, int],
+    *,
+    regulation_context: LivingRegulationContext | None = None,
+    recent_self_experiences: object = None,
+    recently_ended_activities: object = None,
+    logical_time: datetime | None = None,
+    actor_ref: str = "agent:companion",
+    local_timezone: str = "Asia/Shanghai",
+) -> str:
     if not dim_peak:
         return ""
     ranked = sorted(
@@ -396,6 +616,23 @@ def _felt_affect_experiential_gloss(dim_peak: Mapping[str, int]) -> str:
         notes.append(pair[1] if val >= 4500 else pair[0])
     if not notes:
         return ""
+    if (
+        regulation_context is not None
+        or recent_self_experiences is not None
+        or recently_ended_activities is not None
+        or logical_time is not None
+    ):
+        reg_cue = project_living_emotion_regulation_cue(
+            dim_peak=dim_peak,
+            regulation_context=regulation_context,
+            recent_self_experiences=recent_self_experiences,
+            recently_ended_activities=recently_ended_activities,
+            logical_time=logical_time,
+            actor_ref=actor_ref,
+            local_timezone=local_timezone,
+        )
+        if reg_cue:
+            notes.append(reg_cue)
     return f"（此刻真切体感：{'，'.join(notes)}）"
 def _extract_authored_relationship_note(
     entry: Mapping[str, object], *, is_npc: bool = False
