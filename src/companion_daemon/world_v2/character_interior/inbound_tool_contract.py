@@ -1,4 +1,5 @@
 from __future__ import annotations
+from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from hashlib import sha256
@@ -6,6 +7,7 @@ import json
 import logging
 from os import getenv
 from pathlib import Path
+import re
 from typing import Literal
 from ..expression_draft import (
     ExpressionDraft,
@@ -449,6 +451,285 @@ def _expand_compact_gate_payload(value: dict[str, object]) -> dict[str, object]:
         return {"result_kind": kind, "full_turn_json": payload_json}
     return {**payload, "result_kind": kind}
 _ATOMIC_SLIM_TRANSPORT_KEYS = frozenset({"result_kind", "payload_json"})
+_CLEAN_QQ_MSG_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_LEADING_REPLY_CQ_RE = re.compile(
+    r"^\s*\[CQ:reply,id=(?:qq-message:)?([A-Za-z0-9_-]{1,64})\]\s*(.+)\Z",
+    re.DOTALL,
+)
+_LEADING_VOICE_CQ_PREFIX_RE = re.compile(
+    r"^\s*(?:\[CQ:voice\]|\[voice\]|\[语音\])\s*",
+    re.IGNORECASE,
+)
+_COLLECT_STICKER_ALLOWED_KEYS = frozenset(
+    {"attachment_ref", "source_image_ref", "sticker_note", "note", "mood_tag"}
+)
+_MAX_COLLECT_STICKERS_PER_TURN = 3
+
+
+@dataclass(frozen=True, slots=True)
+class CollectStickerRequest:
+    attachment_ref: str
+    sticker_note: str
+    mood_tag: str = ""
+
+
+def _normalize_clean_message_id(raw: object, *, field_name: str) -> str:
+    if isinstance(raw, bool):
+        raise ValueError(f"{field_name} 必须是有效的单条消息 ID")
+    if isinstance(raw, int):
+        mid = str(raw)
+    elif isinstance(raw, str):
+        mid = raw.strip().removeprefix("qq-message:")
+    else:
+        raise ValueError(f"{field_name} 必须是有效的单条消息 ID")
+    if not _CLEAN_QQ_MSG_ID_RE.match(mid):
+        raise ValueError(f"{field_name} 必须是有效的单条消息 ID")
+    return mid
+
+
+def _canonicalize_single_slim_message(item: object) -> object:
+    if isinstance(item, str):
+        stripped = item.strip()
+        if stripped.startswith("{") and stripped.endswith("}"):
+            try:
+                parsed = json.loads(stripped)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict) and (
+                set(parsed)
+                & {
+                    "modality",
+                    "voice",
+                    "poke",
+                    "recall_message_id",
+                    "reply_to_message_id",
+                    "reply_to",
+                    "sticker_id",
+                    "reaction_id",
+                    "typing",
+                }
+            ):
+                item = parsed
+            else:
+                return item
+        else:
+            return item
+    if not isinstance(item, dict):
+        return item
+
+    # Clean up optional null padding fields that structured-output models sometimes emit.
+    compact = {k: v for k, v in item.items() if v is not None}
+    keys = set(compact)
+
+    # 1. Explicit modality wrappers -> canonical slim shapes.
+    modality = compact.get("modality")
+    if isinstance(modality, str) and modality.strip():
+        mod = modality.strip().lower()
+        rest = {k: v for k, v in compact.items() if k != "modality"}
+        if mod == "sticker" and set(rest) == {"sticker_id"}:
+            return {"sticker_id": rest["sticker_id"]}
+        if mod == "reaction" and set(rest) == {"reaction_id"}:
+            return {"reaction_id": rest["reaction_id"]}
+        if mod == "typing" and (
+            not rest
+            or rest == {"typing": True}
+            or rest == {"state": "composing"}
+        ):
+            return {"typing": True}
+        if mod == "poke" and (not rest or rest == {"poke": True}):
+            return {"poke": True}
+        if mod == "recall" and (
+            set(rest) == {"recall_message_id"} or set(rest) == {"message_id"}
+        ):
+            raw_mid = rest.get("recall_message_id", rest.get("message_id"))
+            mid = _normalize_clean_message_id(raw_mid, field_name="recall_message_id")
+            return {"recall_message_id": mid}
+        if mod == "voice":
+            raw_v = rest.get("voice") if "voice" in rest else rest.get("text")
+            reply_raw = rest.get("reply_to_message_id", rest.get("reply_to"))
+            allowed_rest = {"voice", "text", "reply_to_message_id", "reply_to"}
+            if (
+                isinstance(raw_v, str)
+                and raw_v.strip()
+                and set(rest) <= allowed_rest
+                and not ("voice" in rest and "text" in rest)
+                and not ("reply_to_message_id" in rest and "reply_to" in rest)
+            ):
+                if reply_raw is not None:
+                    mid = _normalize_clean_message_id(
+                        reply_raw, field_name="reply_to_message_id"
+                    )
+                    spoken = _LEADING_VOICE_CQ_PREFIX_RE.sub("", raw_v.strip()).strip()
+                    if not spoken:
+                        raise ValueError("voice 气泡台词不能为空")
+                    return f"[CQ:reply,id={mid}] [CQ:voice]{spoken}"
+                compact = {"voice": raw_v.strip()}
+                keys = {"voice"}
+        if mod == "text":
+            raw_t = rest.get("text")
+            reply_raw = rest.get("reply_to_message_id", rest.get("reply_to"))
+            allowed_rest = {"text", "reply_to_message_id", "reply_to"}
+            if (
+                isinstance(raw_t, str)
+                and raw_t.strip()
+                and set(rest) <= allowed_rest
+                and not ("reply_to_message_id" in rest and "reply_to" in rest)
+            ):
+                if reply_raw is not None:
+                    mid = _normalize_clean_message_id(
+                        reply_raw, field_name="reply_to_message_id"
+                    )
+                    txt = raw_t.strip()
+                    if _LEADING_REPLY_CQ_RE.match(txt):
+                        return txt
+                    return f"[CQ:reply,id={mid}] {txt}"
+                return raw_t.strip()
+
+    # 2. Structured quote-reply wrapper: {"reply_to_message_id": "...", "text"|"voice": "..."}
+    if ("reply_to_message_id" in keys or "reply_to" in keys) and not (
+        "reply_to_message_id" in keys and "reply_to" in keys
+    ):
+        reply_key = "reply_to_message_id" if "reply_to_message_id" in keys else "reply_to"
+        other_keys = keys - {reply_key}
+        if other_keys == {"text"} and isinstance(compact.get("text"), str) and compact["text"].strip():
+            mid = _normalize_clean_message_id(compact[reply_key], field_name=reply_key)
+            txt = compact["text"].strip()
+            if _LEADING_REPLY_CQ_RE.match(txt):
+                return txt
+            return f"[CQ:reply,id={mid}] {txt}"
+        if other_keys == {"voice"} and isinstance(compact.get("voice"), str) and compact["voice"].strip():
+            mid = _normalize_clean_message_id(compact[reply_key], field_name=reply_key)
+            spoken = _LEADING_VOICE_CQ_PREFIX_RE.sub("", compact["voice"].strip()).strip()
+            if not spoken:
+                raise ValueError("voice 气泡台词不能为空")
+            return f"[CQ:reply,id={mid}] [CQ:voice]{spoken}"
+
+    # 3. Voice object that already starts with [CQ:reply,id=...] -> put reply BEFORE [CQ:voice]
+    if keys == {"voice"} and isinstance(compact.get("voice"), str):
+        v_text = compact["voice"].strip()
+        reply_m = _LEADING_REPLY_CQ_RE.match(v_text)
+        if reply_m is not None:
+            mid = reply_m.group(1)
+            spoken = _LEADING_VOICE_CQ_PREFIX_RE.sub("", reply_m.group(2)).strip()
+            if not spoken:
+                raise ValueError("voice 气泡台词不能为空")
+            return f"[CQ:reply,id={mid}] [CQ:voice]{spoken}"
+        return {"voice": v_text}
+
+    # 4. Recall object: normalize int or qq-message: prefixed ID cleanly
+    if keys == {"recall_message_id"}:
+        mid = _normalize_clean_message_id(
+            compact["recall_message_id"], field_name="recall_message_id"
+        )
+        return {"recall_message_id": mid}
+
+    return item
+
+
+def _canonicalize_slim_crossmodal_messages(payload: dict[str, object]) -> dict[str, object]:
+    raw_messages = payload.get("messages")
+    if not isinstance(raw_messages, list):
+        return payload
+    canonical_messages = [_canonicalize_single_slim_message(item) for item in raw_messages]
+    if canonical_messages == raw_messages:
+        return payload
+    return {**payload, "messages": canonical_messages}
+
+
+def parse_collect_sticker_requests(
+    payload: Mapping[str, object],
+) -> tuple[CollectStickerRequest, ...]:
+    has_single = "collect_sticker" in payload
+    has_multi = "collect_stickers" in payload
+    if has_single and has_multi:
+        raise ValueError("collect_sticker 与 collect_stickers 不能同时填写")
+    if not has_single and not has_multi:
+        return ()
+    raw_val = payload.get("collect_sticker") if has_single else payload.get("collect_stickers")
+    if raw_val is None or raw_val is False or raw_val == [] or raw_val == {}:
+        return ()
+    if isinstance(raw_val, dict):
+        items: list[object] = [raw_val]
+    elif isinstance(raw_val, list):
+        if len(raw_val) > _MAX_COLLECT_STICKERS_PER_TURN:
+            raise ValueError(f"单轮 collect_sticker 最多收藏 {_MAX_COLLECT_STICKERS_PER_TURN} 张图片")
+        items = list(raw_val)
+    else:
+        raise ValueError("collect_sticker 必须是对象或对象数组")
+    parsed: list[CollectStickerRequest] = []
+    seen_refs: set[str] = set()
+    for entry in items:
+        if not isinstance(entry, dict):
+            raise ValueError("collect_sticker 项必须是 JSON 对象")
+        unknown = set(entry) - _COLLECT_STICKER_ALLOWED_KEYS
+        if unknown:
+            raise ValueError(
+                "collect_sticker 包含不支持的字段：" + ",".join(sorted(unknown))
+            )
+        if "attachment_ref" in entry and "source_image_ref" in entry:
+            raise ValueError("collect_sticker 请只写 attachment_ref（不要同时写 source_image_ref）")
+        if "sticker_note" in entry and "note" in entry:
+            raise ValueError("collect_sticker 请只写 sticker_note（不要同时写 note）")
+        raw_ref = entry.get("attachment_ref") if "attachment_ref" in entry else entry.get("source_image_ref")
+        raw_note = entry.get("sticker_note") if "sticker_note" in entry else entry.get("note")
+        raw_mood = entry.get("mood_tag", "")
+        if not isinstance(raw_ref, str) or not raw_ref.strip():
+            raise ValueError("collect_sticker.attachment_ref 必须是非空图片引用")
+        ref = raw_ref.strip()
+        if not (ref.startswith("qq-attachment:image:") or ref.startswith("@r:")):
+            raise ValueError("collect_sticker.attachment_ref 必须是收到的图片附件引用（qq-attachment:image:*）")
+        if not isinstance(raw_note, str) or not raw_note.strip():
+            raise ValueError("collect_sticker.sticker_note 必须是非空自用备注（1..64字）")
+        note = " ".join(raw_note.replace("「", "“").replace("」", "”").split()).strip()
+        if not (1 <= len(note) <= 64):
+            raise ValueError("collect_sticker.sticker_note 长度须在 1..64 字符内")
+        if raw_mood is None:
+            mood = ""
+        elif isinstance(raw_mood, str):
+            mood = " ".join(raw_mood.replace("「", "“").replace("」", "”").split()).strip()
+            if len(mood) > 24:
+                raise ValueError("collect_sticker.mood_tag 长度不能超过 24 字符")
+        else:
+            raise ValueError("collect_sticker.mood_tag 必须是字符串")
+        if ref not in seen_refs:
+            seen_refs.add(ref)
+            parsed.append(
+                CollectStickerRequest(
+                    attachment_ref=ref,
+                    sticker_note=note,
+                    mood_tag=mood,
+                )
+            )
+    return tuple(parsed)
+
+
+def extract_collect_sticker_requests_from_raw_tool_args(
+    raw_arguments: str,
+) -> tuple[CollectStickerRequest, ...]:
+    if not isinstance(raw_arguments, str) or not raw_arguments.strip():
+        return ()
+    try:
+        outer = json.loads(raw_arguments)
+    except ValueError:
+        return ()
+    if not isinstance(outer, dict):
+        return ()
+    if isinstance(outer.get("result"), dict):
+        outer = outer["result"]
+    if outer.get("result_kind") == "recall":
+        return ()
+    payload_json = outer.get("payload_json")
+    if isinstance(payload_json, str) and payload_json.strip():
+        try:
+            inner = _loads_compact_gate_payload_object(payload_json)
+        except ValueError:
+            return ()
+        return parse_collect_sticker_requests(inner)
+    if isinstance(payload_json, dict):
+        return parse_collect_sticker_requests(payload_json)
+    return parse_collect_sticker_requests(outer)
+
+
 def expand_atomic_slim_payload(
     value: dict[str, object],
     *,
@@ -482,6 +763,15 @@ def expand_atomic_slim_payload(
                     request[field] = sorted(set(values))
             payload = {**payload, "recall_request": request}
         return {"result_kind": "recall", **payload}
+    # Validate optional collect_sticker capability and strip before slim compiler.
+    parse_collect_sticker_requests(payload)
+    if "collect_sticker" in payload or "collect_stickers" in payload:
+        payload = {
+            k: v
+            for k, v in payload.items()
+            if k not in {"collect_sticker", "collect_stickers"}
+        }
+    payload = _canonicalize_slim_crossmodal_messages(payload)
     if require_media_choice:
         if set(payload) == {"appraisal_draft", "expression_draft"}:
             expression = payload.get("expression_draft")
@@ -1816,6 +2106,7 @@ class InboundToolContracts:
             wrapped_result_fields=wrapped_result_fields,
         )
 __all__ = [
+    "CollectStickerRequest",
     "InboundGateToolContract",
     "InboundAtomicEnvelopeVersion",
     "InboundToolContract",
@@ -1824,4 +2115,6 @@ __all__ = [
     "InboundToolSchemaDialect",
     "InboundToolPhase",
     "InboundToolTransport",
+    "extract_collect_sticker_requests_from_raw_tool_args",
+    "parse_collect_sticker_requests",
 ]

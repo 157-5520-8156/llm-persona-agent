@@ -2,6 +2,7 @@ from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from datetime import datetime, timedelta
 import hashlib
+from pathlib import Path
 import re
 from zoneinfo import ZoneInfo
 from ..shared_string_view import unpack_shared_strings
@@ -107,6 +108,533 @@ def _local_hour(instant: datetime) -> int:
     if instant.utcoffset() == timedelta(0):
         return instant.astimezone(_DEFAULT_LOCAL_TZ).hour
     return instant.hour
+
+
+_NON_REACTABLE_NOTICE_PREFIXES: tuple[str, ...] = (
+    "qq-friend-recall:",
+    "notice:",
+    "qq-input-status:",
+)
+_SYNTHETIC_MESSAGE_ID_PREFIXES: tuple[str, ...] = (
+    *_NON_REACTABLE_NOTICE_PREFIXES,
+    "qq-coalesced:",
+)
+_REACTION_LABEL_ZH: dict[str, str] = {
+    "heart": "比心",
+    "haha": "笑哭",
+    "wow": "惊讶",
+    "sad": "难过",
+    "fire": "火",
+    "like": "点赞",
+    "star": "星星眼",
+    "bolt": "闪电",
+    "ok": "OK",
+    "clap": "鼓掌",
+    "hug": "抱抱",
+    "tear": "泪目",
+    "doge": "狗头",
+}
+_QQ_FACE_LABEL_ZH: dict[str, str] = {
+    "qq-face:5": "撇嘴",
+    "qq-face:6": "害羞",
+    "qq-face:13": "偷笑",
+    "qq-face:14": "微笑",
+    "qq-face:21": "可爱",
+    "qq-face:32": "疑问",
+    "qq-face:66": "爱心",
+    "qq-face:76": "赞",
+    "qq-face:179": "狗头",
+}
+_COPRESENCE_URL_RE = re.compile(r"https?://[^\s\]）】>\"']+")
+_COPRESENCE_BV_RE = re.compile(r"\b(BV1[0-9A-Za-z]{9})\b")
+_COPRESENCE_SHARE_CARD_RE = re.compile(
+    r"\[(?:QQ)?(链接分享|音乐分享|小程序分享|卡片分享|分享|XML卡片|视频分享)[：:]([^\]]{1,260})\]"
+)
+_COPRESENCE_OUTBOUND_PHOTO_RE = re.compile(
+    r"\[(?:一张照片|发了一张照片|照片|图片)[：:]([^\]]{1,120})\]"
+)
+_COPRESENCE_DEICTIC_CUES: tuple[str, ...] = (
+    "这张",
+    "那张",
+    "这图",
+    "那图",
+    "截图",
+    "照片",
+    "表情包",
+    "动图",
+    "视频",
+    "链接",
+    "弹幕",
+    "评论区",
+    "画风",
+    "封面",
+    "配乐",
+    "bgm",
+    "up主",
+    "刚才发",
+    "里头",
+    "画面",
+    "那只",
+    "这只",
+)
+_COPRESENCE_GENERIC_BIGRAMS: frozenset[str] = frozenset(
+    {
+        "一个",
+        "这个",
+        "那个",
+        "什么",
+        "怎么",
+        "一下",
+        "就是",
+        "还是",
+        "可以",
+        "没有",
+        "不是",
+        "真的",
+        "哈哈",
+        "应该",
+        "时候",
+        "今天",
+        "刚才",
+        "觉得",
+        "有点",
+        "一样",
+    }
+)
+_COPRESENCE_GENERIC_ASCII: frozenset[str] = frozenset(
+    {"http", "https", "www", "com", "cn", "net", "org", "html", "htm", "video", "share", "item"}
+)
+
+
+def _is_real_qq_message_id(raw: object) -> bool:
+    if not isinstance(raw, str):
+        return False
+    val = raw.strip()
+    if not val:
+        return False
+    return not val.startswith(_SYNTHETIC_MESSAGE_ID_PREFIXES)
+
+
+def _sanitize_tail_prose(value: object, *, max_len: int = 160) -> str:
+    text = " ".join(str(value or "").replace("「", "“").replace("」", "”").split()).strip()
+    if len(text) <= max_len:
+        return text
+    return text[:max_len].rstrip()
+
+
+def _format_recallable_palette_clause(recallable_msgs: object) -> str | None:
+    if not isinstance(recallable_msgs, (list, tuple)) or not recallable_msgs:
+        return None
+    parts: list[str] = []
+    for item in recallable_msgs[:3]:
+        if not isinstance(item, Mapping):
+            continue
+        mid = str(item.get("message_id") or "").strip().removeprefix("qq-message:")
+        if not mid:
+            continue
+        snippet = _sanitize_tail_prose(item.get("text") or "", max_len=16)
+        ago = item.get("sent_ago_seconds")
+        ago_str = (
+            f"({ago}秒前)"
+            if isinstance(ago, int) and not isinstance(ago, bool) and ago >= 0
+            else ""
+        )
+        if snippet:
+            parts.append(f"{mid}“{snippet}”{ago_str}")
+        else:
+            parts.append(f"{mid}{ago_str}")
+    if not parts:
+        return None
+    return (
+        '撤回刚发消息：{"recall_message_id":"<ID>"}（2分钟内：'
+        + " / ".join(parts)
+        + "）"
+    )
+
+
+def _copresence_continuity_tokens(text: str) -> set[str]:
+    tokens: set[str] = set()
+    cleaned = text.strip()
+    if not cleaned:
+        return tokens
+    for run in re.findall(r"[\u4e00-\u9fff]{2,}", cleaned):
+        for i in range(len(run) - 1):
+            bg = run[i : i + 2]
+            if bg not in _COPRESENCE_GENERIC_BIGRAMS:
+                tokens.add(bg)
+    for word in re.findall(r"[A-Za-z0-9]{3,}", cleaned):
+        low = word.lower()
+        if low not in _COPRESENCE_GENERIC_ASCII:
+            tokens.add(low)
+    return tokens
+
+
+def _match_link_perception_summary(
+    *,
+    url: str,
+    bv_id: str,
+    perception_items: Sequence[object] | None,
+) -> tuple[str, str]:
+    if not isinstance(perception_items, Sequence) or isinstance(perception_items, (str, bytes)):
+        return "", ""
+    for item in perception_items:
+        if not isinstance(item, Mapping):
+            continue
+        item_url = str(item.get("canonical_url") or item.get("url") or "").strip()
+        haystack = " ".join(
+            str(item.get(k) or "")
+            for k in ("canonical_url", "url", "headline", "title", "source_id", "text", "licensed_summary")
+        )
+        matched = bool(
+            (bv_id and bv_id in haystack)
+            or (url and (url in haystack or (item_url and item_url in url)))
+        )
+        if not matched:
+            continue
+        title = _sanitize_tail_prose(item.get("headline") or item.get("title") or "", max_len=60)
+        summary = _sanitize_tail_prose(
+            item.get("subjective_summary")
+            or item.get("summary")
+            or item.get("licensed_summary")
+            or item.get("text")
+            or "",
+            max_len=120,
+        )
+        return title, summary
+    return "", ""
+
+
+def extract_shared_copresence_anchor(
+    *,
+    dialogue_rows: Sequence[Mapping[str, object]],
+    perception_items: Sequence[object] | None = None,
+    photos_i_shared: Sequence[object] | None = None,
+    current_trigger_message: Mapping[str, object] | None = None,
+    logical_time: datetime | None = None,
+    max_turn_age: int = 6,
+    max_age_seconds: int = 3600,
+) -> dict[str, object] | None:
+    """Strictly read-only, deterministic Shared Co-Presence Focus Anchor (Direction 7 / N15).
+
+    Detects when counterpart & companion are actively co-viewing an inbound/outbound image,
+    Bilibili/article/music link, or shared photo in the recent window, keeping a compact
+    focus anchor alive for 3-6 turns until conversation naturally shifts or ages out.
+    """
+    from .qq_attachment_perception import match_vision_perception_summary
+
+    timeline: list[dict[str, object]] = [
+        dict(row) for row in dialogue_rows if isinstance(row, Mapping)
+    ]
+    if isinstance(current_trigger_message, Mapping):
+        trig_text = str(current_trigger_message.get("text") or "").strip()
+        trig_refs = tuple(
+            str(r).strip()
+            for r in (current_trigger_message.get("attachment_refs") or ())
+            if isinstance(r, str) and r.strip()
+        )
+        trig_ts = (
+            str(
+                current_trigger_message.get("recorded_at")
+                or current_trigger_message.get("observed_at")
+                or ""
+            ).strip()
+            or (logical_time.isoformat() if isinstance(logical_time, datetime) else "")
+        )
+        trig_mid = str(
+            current_trigger_message.get("reaction_target_message_id")
+            or current_trigger_message.get("platform_message_id")
+            or ""
+        ).strip()
+        already_last = False
+        if timeline:
+            last_row = timeline[-1]
+            last_sp = str(last_row.get("speaker") or "").strip().lower()
+            last_txt = str(last_row.get("text") or "").strip()
+            last_refs = tuple(
+                str(r).strip()
+                for r in (last_row.get("attachment_refs") or ())
+                if isinstance(r, str) and r.strip()
+            )
+            last_mid = str(
+                last_row.get("reply_message_id") or last_row.get("msg_id") or ""
+            ).strip()
+            if last_sp in {"counterpart", "user", ""} and (
+                (trig_text and last_txt == trig_text)
+                or (trig_refs and bool(set(trig_refs) & set(last_refs)))
+                or (trig_mid and last_mid and trig_mid == last_mid)
+            ):
+                already_last = True
+                if trig_refs and not last_refs:
+                    timeline[-1] = {**last_row, "attachment_refs": list(trig_refs)}
+        if not already_last and (trig_text or trig_refs):
+            timeline.append(
+                {
+                    "speaker": "counterpart",
+                    "text": trig_text,
+                    "attachment_refs": list(trig_refs),
+                    "occurred_at": trig_ts,
+                }
+            )
+
+    if not timeline:
+        return None
+
+    total = len(timeline)
+    scan_start = max(0, total - 1 - max(0, max_turn_age))
+    for idx in range(total - 1, scan_start - 1, -1):
+        row = timeline[idx]
+        turn_age = total - 1 - idx
+        row_ts_raw = row.get("occurred_at") or row.get("recorded_at") or row.get("created_at")
+        row_dt = _recorded_second(row_ts_raw) if isinstance(row_ts_raw, str) else None
+        if (
+            isinstance(logical_time, datetime)
+            and row_dt is not None
+            and (logical_time - row_dt).total_seconds() > max_age_seconds
+        ):
+            break
+
+        speaker_raw = str(row.get("speaker") or "").strip().lower()
+        shared_by = "companion" if speaker_raw in {"companion", "self", "assistant", "我"} else "counterpart"
+        row_text = str(row.get("text") or "").strip()
+        row_refs = [
+            str(r).strip()
+            for r in (row.get("attachment_refs") or ())
+            if isinstance(r, str) and r.strip()
+        ]
+        image_refs = [r for r in row_refs if r.startswith("qq-attachment:image:")]
+
+        candidate: dict[str, object] | None = None
+        continuity_corpus = ""
+
+        # 1. Inbound image / meme attachment
+        if image_refs and shared_by == "counterpart":
+            primary_ref = image_refs[-1]
+            visual_summary = match_vision_perception_summary(
+                attachment_ref=primary_ref,
+                perception_items=perception_items,
+                recorded_at=str(row_ts_raw) if isinstance(row_ts_raw, str) else None,
+                allow_single_unscoped_fallback=(turn_age <= 1),
+                max_len=140,
+            )
+            caption = _sanitize_tail_prose(row_text, max_len=60)
+            if visual_summary and caption and caption not in visual_summary:
+                focus_text = _sanitize_tail_prose(f"{visual_summary}（配文：“{caption}”）", max_len=160)
+            elif visual_summary:
+                focus_text = visual_summary
+            elif caption:
+                focus_text = _sanitize_tail_prose(f"对方发来一张图（配文：“{caption}”）", max_len=160)
+            else:
+                focus_text = "对方发来一张图（画面细节以已收到的视觉描述为准）"
+            candidate = {
+                "kind": "inbound_image",
+                "shared_by": "counterpart",
+                "turn_age": turn_age,
+                "attachment_ref": primary_ref,
+                "focus": focus_text,
+            }
+            if len(image_refs) > 1:
+                candidate["image_count"] = len(image_refs)
+            continuity_corpus = f"{visual_summary} {caption}"
+
+        # 2. Shared video / Bilibili / QQ share card / article URL
+        if candidate is None and row_text:
+            bv_match = _COPRESENCE_BV_RE.search(row_text)
+            url_match = _COPRESENCE_URL_RE.search(row_text)
+            card_match = _COPRESENCE_SHARE_CARD_RE.search(row_text)
+            if bv_match or url_match or card_match:
+                bv_id = bv_match.group(1) if bv_match else ""
+                url = url_match.group(0).rstrip(".,;!?，。！？；") if url_match else ""
+                card_kind = card_match.group(1) if card_match else ""
+                card_body = _sanitize_tail_prose(card_match.group(2), max_len=120) if card_match else ""
+                low_url = url.lower()
+                is_bilibili = bool(bv_id) or ("bilibili.com" in low_url) or ("b23.tv" in low_url)
+                is_video = is_bilibili or any(
+                    dom in low_url for dom in ("douyin.com", "youtube.com", "youtu.be", "xiaohongshu.com/discovery")
+                ) or card_kind == "视频分享"
+                kind = (
+                    "shared_video"
+                    if is_video
+                    else "shared_music"
+                    if card_kind == "音乐分享"
+                    else "shared_link"
+                )
+                perc_title, perc_summary = _match_link_perception_summary(
+                    url=url, bv_id=bv_id, perception_items=perception_items
+                )
+                plain_caption = _sanitize_tail_prose(
+                    _COPRESENCE_SHARE_CARD_RE.sub("", _COPRESENCE_URL_RE.sub("", row_text)),
+                    max_len=80,
+                )
+                title = perc_title or (card_body.split("|", 1)[0].strip()[:60] if card_body else "")
+                focus_parts: list[str] = []
+                if is_bilibili and not title:
+                    focus_parts.append(f"B站视频({bv_id})" if bv_id else "B站视频链接")
+                elif title:
+                    focus_parts.append(title)
+                elif card_body:
+                    focus_parts.append(card_body)
+                if perc_summary and perc_summary != title:
+                    focus_parts.append(perc_summary[:90])
+                elif plain_caption and plain_caption not in (title, card_body):
+                    focus_parts.append(plain_caption)
+                if not focus_parts and url:
+                    focus_parts.append(url[:80])
+                candidate = {
+                    "kind": kind,
+                    "shared_by": shared_by,
+                    "turn_age": turn_age,
+                    "focus": _sanitize_tail_prose(" — ".join(focus_parts), max_len=160),
+                }
+                if title:
+                    candidate["title"] = title
+                if url:
+                    candidate["url"] = url[:160]
+                elif bv_id:
+                    candidate["url"] = f"https://www.bilibili.com/video/{bv_id}"
+                continuity_corpus = " ".join(p for p in (title, perc_summary, card_body, plain_caption, bv_id) if p)
+
+        # 3. Outbound photo shared by companion
+        if candidate is None and shared_by == "companion":
+            photo_match = _COPRESENCE_OUTBOUND_PHOTO_RE.search(row_text)
+            photo_about = ""
+            if photo_match:
+                photo_about = _sanitize_tail_prose(photo_match.group(1), max_len=120)
+            elif row.get("photo_ref") or row.get("media_ref") or row.get("image_ref"):
+                photo_about = _sanitize_tail_prose(row_text or "刚才分享的照片", max_len=120)
+            elif (
+                isinstance(photos_i_shared, Sequence)
+                and not isinstance(photos_i_shared, (str, bytes))
+                and row_dt is not None
+            ):
+                for p_item in photos_i_shared:
+                    if not isinstance(p_item, Mapping):
+                        continue
+                    p_dt = _recorded_second(p_item.get("recorded_at") or p_item.get("occurred_at"))
+                    if p_dt is not None and abs((row_dt - p_dt).total_seconds()) <= 90:
+                        photo_about = _sanitize_tail_prose(
+                            p_item.get("about") or p_item.get("line") or p_item.get("caption") or "",
+                            max_len=120,
+                        )
+                        break
+            if photo_about:
+                candidate = {
+                    "kind": "outbound_photo",
+                    "shared_by": "companion",
+                    "turn_age": turn_age,
+                    "focus": photo_about,
+                }
+                continuity_corpus = f"{photo_about} {row_text}"
+
+        if candidate is None:
+            continue
+
+        # Turns 0..3 stay alive automatically (prevents 1-turn visual/link amnesia);
+        # turns 4..max_turn_age stay alive only while follow-up dialogue retains continuity.
+        if turn_age <= 3:
+            return candidate
+        recent_followups = timeline[idx + 1 :][-2:]
+        recent_text = " ".join(
+            str(item.get("text") or "").strip() for item in recent_followups if isinstance(item, Mapping)
+        )
+        recent_lower = recent_text.lower()
+        anchor_tokens = _copresence_continuity_tokens(continuity_corpus)
+        has_token_overlap = any(tok in recent_lower for tok in anchor_tokens)
+        has_deictic = any(cue in recent_lower for cue in _COPRESENCE_DEICTIC_CUES)
+        if has_token_overlap or has_deictic:
+            return candidate
+        # Conversation moved on cleanly after turn 3; stop surfacing stale focus.
+        return None
+
+    return None
+
+
+def resolve_inbound_friend_recall_context(
+    *,
+    current_trigger_message: Mapping[str, object] | None,
+    dialogue_rows: Sequence[Mapping[str, object]],
+) -> dict[str, object] | None:
+    """Resolve an inbound QQ friend_recall notice with strict epistemic honesty.
+
+    Distinguishes:
+    - unread_before_recall: recalled before seen; never fabricates content.
+    - seen_before_recall: matched against exact observed text in recent dialogue.
+    - original_not_in_window: recall ID known, original turn outside window; never guesses.
+    """
+    if not isinstance(current_trigger_message, Mapping):
+        return None
+    trig_text = str(current_trigger_message.get("text") or "").strip()
+    platform_mid = str(current_trigger_message.get("platform_message_id") or "").strip()
+    reaction_mid = str(current_trigger_message.get("reaction_target_message_id") or "").strip()
+    raw_bubble_ids = current_trigger_message.get("inbound_bubble_ids")
+    bubble_ids = (
+        [str(b).strip() for b in raw_bubble_ids if isinstance(b, str) and b.strip()]
+        if isinstance(raw_bubble_ids, (list, tuple))
+        else []
+    )
+    is_recall_trigger = (
+        "[对方撤回" in trig_text
+        or platform_mid.startswith("qq-friend-recall:")
+        or reaction_mid.startswith("qq-friend-recall:")
+        or any(bid.startswith("qq-friend-recall:") for bid in bubble_ids)
+    )
+    if not is_recall_trigger:
+        return None
+
+    if "撤回前未读" in trig_text:
+        return {
+            "status": "unread_before_recall",
+            "epistemic_note": "对方撤回了一条你还没看到内容的消息；你不知道原话写了什么，不要编造或假装看过原文。",
+        }
+
+    recalled_id = ""
+    raw_reply_refs = current_trigger_message.get("reply_refs")
+    if isinstance(raw_reply_refs, (list, tuple)):
+        for ref in reversed(raw_reply_refs):
+            if isinstance(ref, str) and ref.startswith("qq-message:"):
+                recalled_id = ref.removeprefix("qq-message:").strip()
+                if recalled_id:
+                    break
+    if not recalled_id:
+        for cand in (platform_mid, reaction_mid, *reversed(bubble_ids)):
+            if cand.startswith("qq-friend-recall:"):
+                recalled_id = cand.removeprefix("qq-friend-recall:").strip()
+                if recalled_id:
+                    break
+
+    if recalled_id:
+        for row in reversed(dialogue_rows):
+            if not isinstance(row, Mapping):
+                continue
+            sp = str(row.get("speaker") or "").strip().lower()
+            if sp and sp not in {"counterpart", "user", "对方", "他"}:
+                continue
+            row_ids = {
+                str(row.get(k) or "").strip().removeprefix("qq-message:")
+                for k in ("reply_message_id", "msg_id", "platform_message_id", "message_id")
+                if row.get(k)
+            }
+            if recalled_id not in row_ids:
+                continue
+            row_txt = str(row.get("text") or "").strip()
+            if "[对方撤回" in row_txt:
+                continue
+            observed = _sanitize_tail_prose(row_txt, max_len=160)
+            payload: dict[str, object] = {
+                "status": "seen_before_recall",
+                "recalled_message_id": recalled_id,
+                "epistemic_note": "对方撤回了刚才那条你已经看到过的消息。",
+            }
+            if observed:
+                payload["observed_text"] = observed
+            if row.get("attachment_refs"):
+                payload["had_attachment"] = True
+            return payload
+
+    return {
+        "status": "original_not_in_window",
+        **({"recalled_message_id": recalled_id} if recalled_id else {}),
+        "epistemic_note": "对方撤回了一条消息，但当前对话窗口里看不到原话内容，不要编造或臆测原文。",
+    }
 
 
 def _unanswered_prior_counterpart_texts(raw_rows: object, cur_msg: object) -> list[str]:
@@ -1247,27 +1775,16 @@ def bounded_inbound_context(
                 lived_moment.pop("current_moment", None)
         else:
             lived_moment.pop("current_moment", None)
-    def _summarize_sticker_label(opt_id: str, raw_label: str) -> str:
-        lbl = str(raw_label or "").strip()
-        if not lbl:
-            return opt_id
-        if not lbl.startswith("收存表情包"):
-            head = lbl.split("[", 1)[0].strip()
-            return f"{opt_id}({head[:10]})" if head else opt_id
-        # User-collected meme from chat history: extract quoted caption if present
-        m_cap = re.search(r"(?:配字|字幕|写着|文字)[：:]?\s*[“\"「]([^”\"」]{1,14})[”\"」]", lbl)
-        if m_cap:
-            return f"{opt_id}(收存:{m_cap.group(1).strip()})"
-        inner = lbl.split("[", 1)[1].rstrip("]") if "[" in lbl else lbl
-        inner = re.sub(r"【[^】]{1,12}】|^(?:静态表情包|二次元动漫GIF动图|这是GIF动图的\d+帧关键画面)[：:，,\s]*", "", inner).strip()
-        return f"{opt_id}(收存:{inner[:12].rstrip('，、： ')})" if inner else opt_id
-
     def _build_compact_qq_expressive_palette(
         caps_obj: object,
         *,
         friction_snap: object,
         recallable_msgs: object,
         cur_msg_obj: Mapping[str, object] | None = None,
+        dialogue_rows: Sequence[Mapping[str, object]] = (),
+        copresence_anchor: Mapping[str, object] | None = None,
+        recalled_ctx: Mapping[str, object] | None = None,
+        rotation_seed: str = "",
     ) -> str | None:
         if not isinstance(caps_obj, dict):
             return None
@@ -1277,41 +1794,157 @@ def bounded_inbound_context(
         mod_set = {str(m) for m in mods}
         if not (mod_set & {"sticker", "reaction"}):
             return None
+        from ..sticker_vault import (
+            StickerVaultEntry,
+            format_sticker_palette_entry,
+            read_sticker_vault_entries,
+            select_bounded_sticker_palette,
+        )
+
         segments: list[str] = []
         raw_stickers = caps_obj.get("sticker_options")
         if isinstance(raw_stickers, (list, tuple)) and raw_stickers:
-            meme_items: list[str] = []
+            vault_by_id: dict[str, StickerVaultEntry] = {}
+            default_catalog = Path("data/sticker_vault/catalog.json")
+            if default_catalog.is_file():
+                try:
+                    vault_by_id = {
+                        entry.option_id: entry for entry in read_sticker_vault_entries()
+                    }
+                except Exception:
+                    vault_by_id = {}
+            meme_entries: list[StickerVaultEntry] = []
             face_items: list[str] = []
             for opt in raw_stickers:
                 if not isinstance(opt, dict):
                     continue
                 oid = str(opt.get("option_id") or "").strip()
-                lbl = str(opt.get("label") or "").strip()
+                lbl = _sanitize_tail_prose(opt.get("label") or "", max_len=120)
                 if not oid:
                     continue
-                rendered = _summarize_sticker_label(oid, lbl)
                 if oid.startswith("meme:"):
-                    meme_items.append(rendered)
+                    vmeta = vault_by_id.get(oid)
+                    opt_note = _sanitize_tail_prose(opt.get("sticker_note") or "", max_len=64)
+                    opt_mood = _sanitize_tail_prose(opt.get("mood_tag") or "", max_len=24)
+                    allow_vault_note = bool(
+                        vmeta is not None
+                        and not opt_note
+                        and (not lbl or lbl == vmeta.label or lbl.startswith("自存["))
+                    )
+                    opt_use = opt.get("use_count")
+                    use_count = (
+                        opt_use
+                        if isinstance(opt_use, int) and not isinstance(opt_use, bool) and opt_use >= 0
+                        else (vmeta.use_count if vmeta is not None else 0)
+                    )
+                    source = str(
+                        opt.get("source")
+                        or (vmeta.source if vmeta is not None else "")
+                        or (
+                            "collected_by_character"
+                            if (opt_note or lbl.startswith("自存["))
+                            else "harvested_inbound"
+                            if oid.startswith("meme:user_")
+                            else "builtin"
+                        )
+                    ).strip()
+                    meme_entries.append(
+                        StickerVaultEntry(
+                            option_id=oid,
+                            label=lbl or (vmeta.label if vmeta is not None else oid),
+                            filename="",
+                            source=source,
+                            sticker_note=(
+                                opt_note
+                                if opt_note
+                                else (vmeta.sticker_note if allow_vault_note and vmeta is not None else "")
+                            ),
+                            mood_tag=(
+                                opt_mood
+                                if opt_mood
+                                else (vmeta.mood_tag if allow_vault_note and vmeta is not None else "")
+                            ),
+                            collected_at=str(
+                                opt.get("collected_at")
+                                or (vmeta.collected_at if vmeta is not None else "")
+                            ),
+                            use_count=use_count,
+                            last_used_at=str(
+                                opt.get("last_used_at")
+                                or (vmeta.last_used_at if vmeta is not None else "")
+                            ),
+                        )
+                    )
                 else:
-                    face_items.append(rendered)
-            shown = [*meme_items[:16], *face_items[:6]]
+                    zh_face = _QQ_FACE_LABEL_ZH.get(oid)
+                    if zh_face:
+                        face_items.append(f"{oid}({zh_face})")
+                    else:
+                        head = lbl.split("[", 1)[0].strip()
+                        face_items.append(f"{oid}({head[:10]})" if head else oid)
+            selected_memes = select_bounded_sticker_palette(
+                meme_entries,
+                rotation_seed=rotation_seed,
+                max_total=12,
+                max_collected_recent=4,
+                max_frequent=3,
+                max_exploration=3,
+            )
+            meme_rendered = [format_sticker_palette_entry(entry) for entry in selected_memes]
+            shown = [*meme_rendered, *face_items[:9]]
             if shown:
                 segments.append('表情包{"sticker_id":"ID"}：' + " / ".join(shown))
+
+        is_pure_synthetic_notice = False
+        if isinstance(cur_msg_obj, Mapping):
+            raw_b_ids_chk = cur_msg_obj.get("inbound_bubble_ids")
+            has_real_bubble = isinstance(raw_b_ids_chk, (list, tuple)) and any(
+                _is_real_qq_message_id(bid) for bid in raw_b_ids_chk
+            )
+            r_target_str = str(cur_msg_obj.get("reaction_target_message_id") or "").strip()
+            p_mid_str = str(cur_msg_obj.get("platform_message_id") or "").strip()
+            t_str = str(cur_msg_obj.get("text") or "").strip()
+            if not has_real_bubble and (
+                bool(cur_msg_obj.get("reaction_target_is_synthetic"))
+                or r_target_str.startswith(_NON_REACTABLE_NOTICE_PREFIXES)
+                or p_mid_str.startswith(_NON_REACTABLE_NOTICE_PREFIXES)
+                or (
+                    recalled_ctx is not None
+                    and not _is_real_qq_message_id(r_target_str)
+                )
+                or (
+                    t_str.startswith("[对方在QQ戳了戳你]")
+                    and "\n" not in t_str
+                    and not _is_real_qq_message_id(r_target_str)
+                )
+            ):
+                is_pure_synthetic_notice = True
+
         raw_reactions = caps_obj.get("reaction_options")
-        if isinstance(raw_reactions, (list, tuple)) and raw_reactions:
-            r_ids = [
-                str(opt.get("option_id") or "").strip()
-                for opt in raw_reactions
-                if isinstance(opt, dict) and str(opt.get("option_id") or "").strip()
-            ]
-            if r_ids:
-                segments.append('贴表情{"reaction_id":"ID"}：' + "/".join(r_ids[:10]))
+        if (
+            not is_pure_synthetic_notice
+            and isinstance(raw_reactions, (list, tuple))
+            and raw_reactions
+        ):
+            r_rendered: list[str] = []
+            for opt in raw_reactions:
+                if not isinstance(opt, dict):
+                    continue
+                rid = str(opt.get("option_id") or "").strip()
+                if not rid:
+                    continue
+                zh = _REACTION_LABEL_ZH.get(rid)
+                r_rendered.append(f"{rid}({zh})" if zh else rid)
+            if r_rendered:
+                segments.append('贴表情{"reaction_id":"ID"}：' + "/".join(r_rendered[:10]))
+
         voice_note = getattr(friction_snap, "voice_friction_note", None)
         if getattr(friction_snap, "voice_inconvenient", False) and voice_note:
             segments.append(f"语音：{voice_note}")
         else:
             segments.append('语音：{"voice":"（平实语气）口语台词"}')
         segments.append('戳一戳：{"poke":true}')
+
         if isinstance(cur_msg_obj, Mapping):
             raw_b_ids = cur_msg_obj.get("inbound_bubble_ids")
             raw_b_txts = cur_msg_obj.get("inbound_bubbles")
@@ -1322,19 +1955,86 @@ def bounded_inbound_context(
                 and len(raw_b_ids) >= 2
             ):
                 pairs = [
-                    f"{bid}:{str(bt)[:10]}"
+                    f"{str(bid).strip()}:{_sanitize_tail_prose(bt, max_len=10)}"
                     for bid, bt in zip(raw_b_ids[:6], raw_b_txts[:6], strict=True)
-                    if str(bid).strip()
+                    if _is_real_qq_message_id(str(bid).strip())
                 ]
                 if pairs:
                     segments.append(
                         "引用单条：[CQ:reply,id=<ID>] 内容（本轮：" + " / ".join(pairs) + "）"
                     )
+            else:
+                quotable_pairs: list[str] = []
+                seen_q_ids: set[str] = set()
+                recalled_mid = (
+                    str(recalled_ctx.get("recalled_message_id") or "").strip()
+                    if isinstance(recalled_ctx, Mapping)
+                    else ""
+                )
+                if recalled_mid:
+                    seen_q_ids.add(recalled_mid)
+                cur_mid_cand = str(
+                    cur_msg_obj.get("reaction_target_message_id")
+                    or cur_msg_obj.get("platform_message_id")
+                    or ""
+                ).strip()
+                cur_txt_cand = _sanitize_tail_prose(cur_msg_obj.get("text") or "", max_len=10)
+                if (
+                    _is_real_qq_message_id(cur_mid_cand)
+                    and cur_mid_cand not in seen_q_ids
+                    and cur_txt_cand
+                    and not cur_txt_cand.startswith("[对方撤回")
+                ):
+                    seen_q_ids.add(cur_mid_cand)
+                    quotable_pairs.append(f"{cur_mid_cand}:{cur_txt_cand}")
+                for row in reversed(dialogue_rows):
+                    if len(quotable_pairs) >= 3:
+                        break
+                    if not isinstance(row, Mapping):
+                        continue
+                    sp = str(row.get("speaker") or "").strip().lower()
+                    if sp and sp not in {"counterpart", "user", "对方", "他"}:
+                        continue
+                    mid_val = str(
+                        row.get("reply_message_id")
+                        or row.get("msg_id")
+                        or row.get("platform_message_id")
+                        or ""
+                    ).strip().removeprefix("qq-message:")
+                    if not _is_real_qq_message_id(mid_val) or mid_val in seen_q_ids:
+                        continue
+                    r_snip = _sanitize_tail_prose(row.get("text") or "", max_len=10)
+                    if not r_snip or r_snip.startswith("[对方撤回"):
+                        continue
+                    seen_q_ids.add(mid_val)
+                    quotable_pairs.append(f"{mid_val}:{r_snip}")
+                if quotable_pairs:
+                    segments.append(
+                        "引用单条：[CQ:reply,id=<ID>] 内容（近期：" + " / ".join(quotable_pairs) + "）"
+                    )
+
+        has_collectable_img = bool(
+            isinstance(copresence_anchor, Mapping)
+            and copresence_anchor.get("kind") == "inbound_image"
+            and copresence_anchor.get("attachment_ref")
+        ) or bool(
+            isinstance(cur_msg_obj, Mapping)
+            and any(
+                isinstance(r, str) and r.startswith("qq-attachment:image:")
+                for r in (cur_msg_obj.get("attachment_refs") or ())
+            )
+        )
+        if has_collectable_img:
+            segments.append(
+                '收藏对方表情：可选collect_sticker{"attachment_ref":"<图ref>","sticker_note":"自用备注","mood_tag":"情绪词"}'
+            )
+
         photo_hints = getattr(friction_snap, "shareable_photo_hints", ()) or ()
         if photo_hints and caps_obj.get("media_request_mode") == "candidate_only":
             segments.append("手头可分享画面（设photo:true可附发）：" + " / ".join(photo_hints))
-        if isinstance(recallable_msgs, (list, tuple)) and recallable_msgs:
-            segments.append('撤回刚发消息：{"recall_message_id":"<2分钟内已发ID>"}')
+        recall_clause = _format_recallable_palette_clause(recallable_msgs)
+        if recall_clause:
+            segments.append(recall_clause)
         if not segments:
             return None
         return "手边可用的QQ表达（文字、语音、表情包、贴表情、引用单条或戳一戳按当下心情自然取用）：" + "；".join(segments)
@@ -1366,17 +2066,58 @@ def bounded_inbound_context(
                 if inner_now_str
                 else friction_snap.occupied_clause
             )
+        copresence_anchor = extract_shared_copresence_anchor(
+            dialogue_rows=raw_diag_rows_for_tail,
+            perception_items=materials.get("perception")
+            if isinstance(materials.get("perception"), Sequence)
+            and not isinstance(materials.get("perception"), (str, bytes))
+            else None,
+            photos_i_shared=materials.get("photos_i_shared")
+            if isinstance(materials.get("photos_i_shared"), Sequence)
+            and not isinstance(materials.get("photos_i_shared"), (str, bytes))
+            else None,
+            current_trigger_message=updated_cur_msg,
+            logical_time=logical_dt_for_friction,
+        )
+        if copresence_anchor is not None:
+            updated_cur_msg["shared_copresence_focus"] = copresence_anchor
+        recalled_ctx = resolve_inbound_friend_recall_context(
+            current_trigger_message=updated_cur_msg,
+            dialogue_rows=raw_diag_rows_for_tail,
+        )
+        if recalled_ctx is not None:
+            updated_cur_msg["recalled_counterpart_message"] = recalled_ctx
         cw_obj = result.get("context_window")
         recallable_now = (
             cw_obj.get("recallable_own_messages")
             if isinstance(cw_obj, dict)
             else None
         )
+        if not recallable_now and isinstance(materials.get("recallable_own_messages"), list):
+            recallable_now = materials["recallable_own_messages"]
+        rotation_seed = "|".join(
+            part
+            for part in (
+                str(raw_logical_time or "")[:10],
+                str(
+                    updated_cur_msg.get("event_ref")
+                    or updated_cur_msg.get("observation_ref")
+                    or updated_cur_msg.get("platform_message_id")
+                    or updated_cur_msg.get("text")
+                    or ""
+                )[:64],
+            )
+            if part
+        )
         palette_str = _build_compact_qq_expressive_palette(
             result.get("expression_capabilities"),
             friction_snap=friction_snap,
             recallable_msgs=recallable_now,
             cur_msg_obj=updated_cur_msg,
+            dialogue_rows=raw_diag_rows_for_tail,
+            copresence_anchor=copresence_anchor,
+            recalled_ctx=recalled_ctx,
+            rotation_seed=rotation_seed,
         )
         if palette_str:
             updated_cur_msg["qq_expressive_palette"] = palette_str
@@ -1669,17 +2410,11 @@ def bounded_inbound_context(
         if recallable_own_messages and isinstance(result.get("current_trigger_message"), dict):
             cur_for_rec = result["current_trigger_message"]
             existing_pal = cur_for_rec.get("qq_expressive_palette")
-            if isinstance(existing_pal, str) and existing_pal and "recall_message_id" not in existing_pal:
-                rec_ids = "/".join(
-                    str(it.get("message_id"))
-                    for it in recallable_own_messages[:3]
-                    if it.get("message_id")
-                )
+            rec_clause = _format_recallable_palette_clause(recallable_own_messages)
+            if isinstance(existing_pal, str) and existing_pal and rec_clause and "recall_message_id" not in existing_pal:
                 result["current_trigger_message"] = {
                     **cur_for_rec,
-                    "qq_expressive_palette": (
-                        f'{existing_pal}；撤回刚发消息：{{"recall_message_id":"<ID>"}}（2分钟内：{rec_ids}）'
-                    ),
+                    "qq_expressive_palette": f"{existing_pal}；{rec_clause}",
                 }
         shortcuts = _citable_memory_shortcuts(
             materials,
@@ -1746,7 +2481,7 @@ def bounded_inbound_context(
             {
                 **entry,
                 "line": re.sub(
-                    r"\[CQ:recall,id=[A-Za-z0-9_-]{1,64}\]",
+                    r"\[CQ:recall,id=(?:qq-message:)?[A-Za-z0-9_-]{1,64}\]",
                     "[撤回了刚才发的一条消息]",
                     entry["line"],
                 ).replace("[CQ:poke]", "[戳了戳对方]"),

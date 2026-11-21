@@ -21,6 +21,13 @@ _IMAGE_SIGNATURES: tuple[tuple[bytes, str], ...] = (
     (b"GIF89a", "image/gif"),
 )
 DEFAULT_MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+DEFAULT_QQ_ATTACHMENT_ARCHIVE_DIR = Path("data/attachments/qq")
+def default_qq_attachment_archive(
+    root: Path | None = None,
+    *,
+    max_bytes: int = DEFAULT_MAX_ATTACHMENT_BYTES,
+) -> "QQAttachmentArchive":
+    return QQAttachmentArchive(root or DEFAULT_QQ_ATTACHMENT_ARCHIVE_DIR, max_bytes=max_bytes)
 def sniff_image_media_type(data: bytes) -> str | None:
     for signature, media_type in _IMAGE_SIGNATURES:
         if data.startswith(signature):
@@ -78,6 +85,11 @@ class QQAttachmentArchive:
         if media_type is None:
             raise ValueError("archived attachment is not a supported image format")
         return f"data:{media_type};base64,{base64.b64encode(data).decode('ascii')}"
+    def read_image_data_url(self, attachment_ref: str) -> str | None:
+        try:
+            return self._canonical_body(attachment_ref)
+        except ValueError:
+            return None
     def describe(
         self, *, attachment_ref: str, analysis_kind: Literal["vision", "transcription"]
     ) -> PerceptionInputDescriptor:
@@ -201,8 +213,10 @@ class QQOneBotAttachmentArchiver:
                 return bytes(collected)
 __all__ = [
     "DEFAULT_MAX_ATTACHMENT_BYTES",
+    "DEFAULT_QQ_ATTACHMENT_ARCHIVE_DIR",
     "QQAttachmentArchive",
     "QQAttachmentArchiveReport",
     "QQOneBotAttachmentArchiver",
+    "default_qq_attachment_archive",
     "sniff_image_media_type",
 ]

@@ -128,6 +128,7 @@ class QQC2CPlatformTransport:
         recipients_by_target: Mapping[str, str],
         now: Callable[[], datetime],
         owned_recent_message_ids: Callable[[], Collection[str]] | None = None,
+        sticker_vault_dir: Path | None = None,
     ) -> None:
         if not recipients_by_target or any(not key or not value for key, value in recipients_by_target.items()):
             raise ValueError("QQ C2C transport requires non-empty owned target mappings")
@@ -137,6 +138,7 @@ class QQC2CPlatformTransport:
         self._receipts: dict[str, PlatformDispatchReceipt] = {}
         self._recent_own_message_ids: dict[str, datetime] = {}
         self._owned_recent_message_ids_provider = owned_recent_message_ids
+        self._sticker_vault_dir = sticker_vault_dir
     def bind_owned_recent_message_ids(
         self, provider: Callable[[], Collection[str]]
     ) -> None:
@@ -205,7 +207,7 @@ class QQC2CPlatformTransport:
                     )
                 return await self._call_provider(send_poke_fn(recipient_id))
             recall_match = re.match(
-                r"^\[CQ:recall,id=([A-Za-z0-9_-]{1,64})\]\Z",
+                r"^\[CQ:recall,id=(?:qq-message:)?([A-Za-z0-9_-]{1,64})\]\Z",
                 request.body.strip(),
             )
             if recall_match is not None:
@@ -262,11 +264,36 @@ class QQC2CPlatformTransport:
                     error_class="local_preflight_payload_semantics_rejected",
                     message="QQ sticker payload is invalid",
                 ) from exc
-            return await self._call_provider(
+            result = await self._call_provider(
                 self._delivery.send_sticker(
                     recipient_id, sticker_id=payload.sticker_id
                 )
             )
+            if (
+                payload.sticker_id.startswith("meme:")
+                and not QQDelivery.response_is_rejected(result)
+                and (
+                    self._sticker_vault_dir is not None
+                    or isinstance(self._delivery, QQDelivery)
+                )
+            ):
+                try:
+                    from .sticker_vault import record_sticker_usage
+
+                    if self._sticker_vault_dir is not None:
+                        record_sticker_usage(
+                            payload.sticker_id,
+                            vault_dir=self._sticker_vault_dir,
+                            used_at=self._now().isoformat(),
+                        )
+                    else:
+                        record_sticker_usage(
+                            payload.sticker_id,
+                            used_at=self._now().isoformat(),
+                        )
+                except Exception:
+                    pass
+            return result
         if (
             request.kind == "typing"
             and request.content_type == "application/vnd.world-v2.typing+json"

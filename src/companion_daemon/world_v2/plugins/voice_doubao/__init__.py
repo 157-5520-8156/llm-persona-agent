@@ -16,6 +16,8 @@ from ...qq_voice import (
     clean_spoken_text_for_tts,
     enrich_qq_fragment_with_voice_message,
     extract_voice_tag_and_clean_text,
+    normalize_spoken_pauses_for_doubao,
+    prepare_doubao_spoken_payload,
     recent_delivered_voice_notes,
     resolve_delivered_voice_audio_path,
     synthesize_companion_voice_note,
@@ -36,6 +38,7 @@ VOICE_DOUBAO_SPEC = PluginDomainSpec(
     capabilities=(
         "seed_icl_2_cot_expressive_tts",
         "paralinguistic_breath_and_laugh_tags",
+        "natural_spoken_pause_normalization",
         "inbound_voice_asr_and_tone_perception",
     ),
     hard_boundaries=(
@@ -75,6 +78,8 @@ __all__ = [
     "clean_spoken_text_for_tts",
     "enrich_qq_fragment_with_voice_message",
     "extract_voice_tag_and_clean_text",
+    "normalize_spoken_pauses_for_doubao",
+    "prepare_doubao_spoken_payload",
     "recent_delivered_voice_notes",
     "resolve_delivered_voice_audio_path",
     "synthesize_companion_voice_note",
