@@ -50,11 +50,12 @@ SHANGHAI = ZoneInfo("Asia/Shanghai")
 def test_proactive_six_way_orthogonal_prompt_covers_c1_to_c10_and_grounding() -> None:
     prompt = _build_latent_impulse_task_prompt("proactive_contact")
 
-    # 6 orthogonal buckets present
-    for marker in ("①", "②", "③", "④", "⑤", "⑥"):
-        assert marker in prompt
-    assert "6 种彼此正交的真实潜念" in prompt
-    assert "列出 6 种彼此明显不同" in prompt
+    # Anti-four-dilemma invariant: NO rigid numbered 6-slot fill-in-the-blank menu
+    for forbidden_slot in ("①", "②", "③", "④", "⑤", "⑥"):
+        assert forbidden_slot not in prompt
+    assert "自由写出 2 到 5 个彼此角度明显不同、不换皮重复的自然念头" in prompt
+    assert "切忌为了凑数硬编弱念头" in prompt
+    assert "把沉默也作为一个真实选项标上对应权重" in prompt
 
     # All C1-C10 hooks and new context fields referenced cleanly
     for required_token in (
@@ -63,31 +64,24 @@ def test_proactive_six_way_orthogonal_prompt_covers_c1_to_c10_and_grounding() ->
         "fresh_browsed_tidbit",
         "scheduled_come_back",
         "recallable_own_messages",
-        "纯废话",
-        "抽象玩梗",
-        "平行陪伴",
         "npc_recent_drama",
-        "悬念钩子",
-        "绝不在结尾强行拐回关系敲打或说教",
         "prospective_cues",
         "counterpart_recent_facts",
         "counterpart_and_shared_understandings",
         "special_date_cues",
-        "无真实线索绝不硬凑尬问",
-        "内心倾诉",
-        "二选一求助",
         "personal_taste_and_dilemmas",
-        "可留白，不必一次倒完底牌",
-        "观点审美碰撞",
-        "借热点试探价值观",
         "private_afterglow",
-        "沉默克制",
+        "无真实对方线索绝不硬凑尬问",
+        "白日梦畅想不算既定承诺",
+        "留白露半句心事",
+        "也不必在结尾强行拐回关系敲打或说教",
+        "沉默",
     ):
         assert required_token in prompt, f"missing expected token: {required_token}"
 
     # Strict grounding + pure hypothetical / idle chatter exemption
-    assert "绝不无中生有虚构上下文之外的新物品、新场景或新事件" in prompt
-    assert "纯假设脑洞或无目的轻废话不构成虚构世界事实" in prompt
+    assert "绝不无中生有虚构上下文之外的新物品、新场景或新经历" in prompt
+    assert "纯假设脑洞与无目的轻闲扯不构成虚构世界事实" in prompt
     assert "「" not in prompt and "」" not in prompt
 
     # private_impression_reflection prompt remains cleanly 4-way

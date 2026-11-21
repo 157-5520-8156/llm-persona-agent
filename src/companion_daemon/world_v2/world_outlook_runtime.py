@@ -189,7 +189,7 @@ Organize persistent, intersecting life storylines and high-stakes external oppor
    • 当某条故事线是从当前人生阶段自然展开的新切面、与 `history_offer` 里的旧背景日程无直接因果继承时，该 `thread` 的 `history_anchors` 应设为空列表 `[]`，不要为了凑锚点而把故事线强行绑在旧日程上；一旦线程绑定了 `history_anchors` 或机会关联了 NPC，对应 `opportunity.execution.privacy_class` 必须至少为 `"personal"`（若锚点或 NPC 为 `"private"` 则用 `"private"`），切勿因写成 `"shareable"` 触发校验失败。
    • 未被本轮变化影响的既有故事线请直接输出 `{"retain_thread_id":"<thread_id>"}` 原样保留，切勿凭记忆重复重写或微调措辞；若某个 `world_changes` 连锁推进了多条相关故事线，务必把所有实际修改的 `thread_id` 一并写入对应 `change_responses[*].thread_refs`！
 3. 从真实人生坐标、个人心愿与既有经历中自然推演多维长线（拒绝套路化模板）：根据 `biographical_context`、`configured_companion_identity`、`active_aspirations`、`counterpart_world_leads`（若存在）与 `realized_story_history` 中真实的身份处境、个人兴趣心愿、身边熟人网络与在途事务，自然生长出相互交织的长期故事线（`threads`）：
-   • `counterpart_world_leads`（若存在）仅提供对方聊起过的书/影/去处/建议与共同畅想等低干扰客观线索，不构成事实证明或行动指令——是否让这些线索以偶然路过、书店展映或日常闲事的形式自然落进她的离线世界机会，完全视情境而定，且绝不预设她是否去看、去逛、采纳、婉拒或忘了。
+   • `counterpart_world_leads`（若存在）仅提供对方聊起过的书/影/去处/建议与共同畅想等低干扰客观线索，不构成事实证明或行动指令——是否让这些线索自然融入她离线世界的偶发情境，完全视生活脉络而定，且绝不预设她是否去看、去逛、采纳、婉拒或忘了。
    • 冷暖色调大致一比一均衡（拒绝全苦瓜局，但也不写死固定配额）：命运机负责把控她人生阶段的大事件与中长期脉络。活跃故事线（`threads`）整体应保持冷暖相济、大致约 1:1 的自然平衡（随近况呼吸浮动，不机械硬卡数量），绝不能把所有故事线全写成生存危机、家庭重压或人际决裂的“全苦瓜局”：
      - 冷线（现实摩擦与牵挂）：如家中长辈病后复查与医药开销牵挂、生活费或兼职排班压力、学业/评优中的现实竞争与室友/社团人际摩擦；
      - 暖线（生活盼头与想做的小事）：如从勤工助学或生活费里一点点攒钱想买件喜欢已久的小物件/新衣服或完成一件心心念念的小事、和投缘的朋友筹划一次周末看展/短途出游、投入一个自己真正感兴趣的社团小企划/读书会/小爱好、或是既有矛盾缓和后的关系回暖与阶段性小收获。

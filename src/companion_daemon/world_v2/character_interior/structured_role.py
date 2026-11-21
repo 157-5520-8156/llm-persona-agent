@@ -902,8 +902,7 @@ def _private_impression_provider_payload(
     return projected
 _SELF_NARRATIVE_FACET_GUIDANCE = (
     "⑫ self_narrative：可随真实经历修正或推翻的动态自我认识"
-    "（从亲历小事里重新看清自己脾气、嘴硬程度、界限感或软肋的变化，"
-    "如发现自己其实没以前那么爱硬撑、或原以为不在意的事真碰上了还是会介意；"
+    "（从亲历小事里重新看清自己脾气、嘴硬程度、界限感或内心软肋的变化；"
     "与静态人设背景解耦，后续经历与旧看法矛盾时应直接 revise 或 release 旧条，不写成固定标签）。"
 )
 

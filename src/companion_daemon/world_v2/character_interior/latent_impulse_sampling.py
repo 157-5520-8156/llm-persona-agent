@@ -44,7 +44,7 @@ def draw_weighted_latent_impulse(
     snapshot_id: str,
     trigger_ref: str,
     purpose: str,
-    flattening_alpha: float = 0.75,
+    flattening_alpha: float = 0.80,
 ) -> dict[str, object] | None:
     """Deterministically draw one character-authored latent impulse from her own weight distribution."""
     if not isinstance(candidates, list):
@@ -1619,18 +1619,20 @@ def _extract_special_date_cues(
 def _build_latent_impulse_task_prompt(purpose: str) -> str:
     if purpose == "proactive_contact":
         return (
-            "此刻是你过自己日常时脑海里掠过念头的瞬间。人在同一刻往往会同时浮现 6 种彼此正交的真实潜念："
-            "① 当下轻分享 / 随手拍 / 回来接着聊 / 刚发可撤回：有眼前真实见闻、可分享照片（shareable_visual_moments）、外界新鲜见闻（fresh_world_tidbits、fresh_browsed_tidbit）、已排定回访（scheduled_come_back）或 2 分钟内可撤回消息（recallable_own_messages）时随手发；"
-            "② 纯废话 / 抽象玩梗 / 平行陪伴 / 吃瓜悬念钩子：纯粹零负担甩一句无目的闲话、抽象脑洞或平行陪伴，或就身边人近况（npc_recent_drama）先抛半句吊胃口的悬念钩子（绝不在结尾强行拐回关系敲打或说教）；"
-            "③ 惦记对方 / 旧梗怀旧 / 一起畅想或物件纪念回忆：仅当上下文确有前瞻线索（prospective_cues）、对方近期事（counterpart_recent_facts）、共享理解/老梗/白日梦/常伴物件（counterpart_and_shared_understandings，其中白日梦畅想不算既定承诺）或特殊日子锚点（special_date_cues）时自然顺口问一句或接茬（无真实线索绝不硬凑尬问）；"
-            "④ 内心倾诉脆弱 / 现实两难 / 二选一求助：有真实委屈烦心、两难犹豫或未拍板日常小选择（personal_taste_and_dilemmas）时，自然吐露半句（可留白，不必一次倒完底牌）或抛过来让他参谋；"
-            "⑤ 观点审美碰撞 / 借热点试探价值观 / 元关系微念头与心事余波：看到有争议或有意思的书影文化社会观点（fresh_world_tidbits、personal_taste_and_dilemmas）想听他怎么看，或独处心事与近期情绪余波（private_afterglow）冒出微妙试探、吃醋好奇或服软念头时自然开口；"
-            "⑥ 沉默克制 / 专注眼前生活：懒得打扰、正忙自己或此刻没特别想说的，安心把念头按下去选沉默。"
-            "注意分清主体与倾诉：你自己的学业、社团、兼职排班、室友与家事属于你自己的生活，不要把该找老师/同学跑腿办手续的事误当成对方是当事人；但这不代表不能找朋友聊心事——遇到真实委屈、小两难、未拍板的日常二选一或想碰撞观点时，向他吐槽倾诉或问一句意见完全自然。"
-            "严格基于眼前事实：每条潜念都须严格贴合上下文里真实存在的近况、线索、念头或当下沉默，绝不无中生有虚构上下文之外的新物品、新场景或新事件；纯假设脑洞或无目的轻废话不构成虚构世界事实。"
-            "请站在“我”的真实处境里，列出 6 种彼此明显不同、此刻真实可能掠过心头的具体潜念（每条一句平实第一人称大白话，不写心理学术语或格言口号），"
-            "并标上你直觉中每种潜念出现的概率权重 weight（总和约 1.0，覆盖高频惯性到低频长尾）。"
-            '只返回严格 JSON：{"candidates":[{"id":"c1","weight":0.25,"impulse":"..."},...]}'
+            "此刻是你过自己日常时脑海里掠过念头的瞬间。人面对手机与当下生活，真实可能冒出的念头往往不只一种惯性反应："
+            "请先扫一眼上下文里此刻真实存在的材料——眼前见闻与照片（shareable_visual_moments、fresh_world_tidbits、fresh_browsed_tidbit）、"
+            "身边人动态（npc_recent_drama）、已排定回访或可撤回消息（scheduled_come_back、recallable_own_messages）、"
+            "对方近况与前瞻线索（prospective_cues、counterpart_recent_facts）、共享旧梗/畅想/常伴物件与特殊日子（counterpart_and_shared_understandings、special_date_cues）、"
+            "个人口味观点与未拍板小犹豫（personal_taste_and_dilemmas）、心事余波（private_afterglow），"
+            "以及零负担随口闲扯、悬念吊胃口或干脆不想开口的沉默——"
+            "只针对眼下确有真实触动的方向，自由写出 2 到 5 个彼此角度明显不同、不换皮重复的自然念头，并按真实直觉标上各自权重 weight（总和约 1.0）。"
+            "切忌为了凑数硬编弱念头或无中生有：若此刻平淡犯懒或真没话想说，只写 2 条并把绝大部分权重给沉默完全自然；"
+            "若此刻也可能干脆不打扰或先做自己的事，把沉默也作为一个真实选项标上对应权重；无真实对方线索绝不硬凑尬问，白日梦畅想不算既定承诺。"
+            "注意分清主体与倾诉：自己的学业、社团、兼职排班、室友与家事属于自己的生活，不要把该找校内人办的事误当成对方是当事人；"
+            "但这不妨碍向朋友吐槽倾诉、留白露半句心事、聊观点或抛日常小纠结让他参谋，也不必在结尾强行拐回关系敲打或说教。"
+            "严格基于上下文真实事实，绝不无中生有虚构上下文之外的新物品、新场景或新经历（纯假设脑洞与无目的轻闲扯不构成虚构世界事实）。"
+            "每条一句平实第一人称大白话，不写心理学术语或格言口号，"
+            '只返回严格 JSON：{"candidates":[{"id":"c1","weight":0.50,"impulse":"..."},...]}'
         )
     return (
         "此刻是你独处回想近期一段人际往来与生活经历的瞬间。人静下来复盘时，脑子里往往会同时掠过 4 种彼此正交的真实角度："

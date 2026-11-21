@@ -329,18 +329,17 @@ def test_compact_sampling_context_extracts_full_horizon_with_privacy_and_caps() 
 async def test_proactive_latent_impulse_four_way_prompt_and_confiding_unsuppressed() -> None:
     prompt = _build_latent_impulse_task_prompt("proactive_contact")
 
-    # 4-way orthogonal perspectives present
-    for marker in ("①", "②", "③", "④"):
-        assert marker in prompt
-    assert "当下轻分享" in prompt and "悬念钩子" in prompt
-    assert "prospective_cues" in prompt and "无真实线索绝不硬凑尬问" in prompt
-    assert "内心倾诉" in prompt and "二选一求助" in prompt and "personal_taste_and_dilemmas" in prompt
-    assert "沉默克制" in prompt
+    # Open anti-collapse prompt (no rigid numbered slot menu; covers full materials + silence)
+    for forbidden_slot in ("①", "②", "③", "④", "⑤", "⑥"):
+        assert forbidden_slot not in prompt
+    assert "自由写出 2 到 5 个彼此角度明显不同" in prompt
+    assert "prospective_cues" in prompt and "无真实对方线索绝不硬凑尬问" in prompt
+    assert "personal_taste_and_dilemmas" in prompt and "沉默" in prompt
 
     # Old suppressing line replaced with subject clarity + explicit confiding/consulting openness
     assert "不要把该找老师/同学处理的事混成找他" not in prompt
-    assert "不要把该找老师/同学跑腿办手续的事误当成对方是当事人" in prompt
-    assert "吐槽倾诉" in prompt and "问一句意见完全自然" in prompt
+    assert "不要把该找校内人办的事误当成对方是当事人" in prompt
+    assert "吐槽倾诉" in prompt and "抛日常小纠结让他参谋" in prompt
     assert "「" not in prompt and "」" not in prompt
 
     # End-to-end sample_latent_impulse_spotlight wires new context & draws via p^0.75
@@ -408,7 +407,7 @@ async def test_proactive_latent_impulse_four_way_prompt_and_confiding_unsuppress
     assert spotlight["contract"] == "latent-impulse-spotlight.1"
     assert len(captured_messages) == 1
     sys_msg, usr_msg = captured_messages[0]
-    assert "内心倾诉" in sys_msg["content"]
+    assert "吐槽倾诉" in sys_msg["content"]
     user_ctx = json.loads(usr_msg["content"])
     assert any("复查膝盖" in c for c in user_ctx.get("prospective_cues", []))
     assert any("非承诺白日梦" in s for s in user_ctx.get("counterpart_and_shared_understandings", []))

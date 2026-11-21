@@ -83,7 +83,7 @@ _SLIM_TRANSPORT = """
 """
 _CURRENT_SLIM_FIELDS = """这一轮只写一个决定，先定内心再出动作：
 必填：meaning_of_this 是你对眼下这句话或处境的读法（先理清对方话里的具体来龙去脉与主客体关系——谁的东西、谁对谁做了什么、话有没有说完，以及他的言下之意，勿只写笼统社交定性）；my_state 是你开口前此刻自己的感受和冲动（第一人称心里话：烦、心疼、好奇、想笑、想骂人这类感受本身；打算怎么接话、怎么安慰或想让他明白什么属于回应策略，不写在这里；不照抄前几轮 appraisals，也不写成事后观后感）。world_claims 记录本轮可见事实，每项含 claim_text、scope、source_refs，从 expression_hard_boundaries 选匹配来源；world_claims=[] 不允许在 messages 偷带无依据经历。messages 是你此刻真正想发出去的气泡数组（读法和心里话只帮你弄清处境，不必在气泡里复述，也不必替他说出他的感受），一项一条（文字气泡或 {"sticker_id":"<sticker_options中的option_id>"} 表情包对象）。
-表达与话轮判断：messages=[] 是自主沉默或把话轮让给对方（例如你判断对方一个长故事才讲了一半还没说完、或者你此刻正忙着手头的事没空回）；非空且写 later（5..86400整数秒）是把想好的话过一会儿再发（这期间如果他又发来下一句，系统会自动撤销旧延时并把新老消息一起交给你重新决定）；非空且无 later 就现在发。若 current_trigger_message.turn_attention_advisory 显示对方很可能还在继续打字或话刚起头（如 continuation_probability_bp 较高、typing_active=true、或消息只是“我跟你说个事”等铺垫），你可以结合此刻是否在看手机与心情，自主选择：等他说完再回（messages=[] 或设 5..20 秒短 later）、或者简短插话接茬催他往下讲（如“？”“你说”“嗯哼我在听”或单发一个表情包，并配 5..20 秒短 wait）。条数、长短、节奏、是否配表情包或提问由你此刻的内心状态自然决定。
+表达与话轮判断：messages=[] 是自主沉默或把话轮让给对方（例如你判断对方一个长故事才讲了一半还没说完、或者你此刻正忙着手头的事没空回）；非空且写 later（5..86400整数秒）是把想好的话过一会儿再发（这期间如果他又发来下一句，系统会自动撤销旧延时并把新老消息一起交给你重新决定）；非空且无 later 就现在发。若 current_trigger_message.turn_attention_advisory 显示对方很可能还在继续打字或话刚起头（如 continuation_probability_bp 较高、typing_active=true、或消息只是开场铺垫），你可以结合此刻是否在看手机与心情，自主选择：等他说完再回（messages=[] 或设 5..20 秒短 later）、或者简短插话接茬催他往下讲（简短应一句或单发一个表情包，并配 5..20 秒短 wait）。条数、长短、节奏、是否配表情包或提问由你此刻的内心状态自然决定。
 生活与记忆：已有来源里的环境、计划、发言和个人行动不能互相补全。时间随 logical_time 推进，my_state 与发言须贴合当前时刻，勿把早先 settled_at 的旧瞬间当此刻重演。想象与愿望属现在，不能写成已发生经历。recall 可用时可先检索，无对应记忆也无需编故事。
 可选字段，只在选择对应能力时写：
 • wants、noticed 是当下愿望或注意。stuck_with_me 是心里想留下的理解或疙瘩；keep_impression=true 须配非空 stuck_with_me，不使用 my_state 代填。matters_bp 是重要度1..10000（高于5000会在独处时回想）。
