@@ -2,6 +2,12 @@ from __future__ import annotations
 from collections import OrderedDict
 from datetime import datetime, timedelta
 from threading import RLock
+from typing import Sequence
+from .media_delivery_interaction import (
+    PhotoDeliveryReactionAftermath,
+    compile_photo_delivery_reaction_aftermath,
+    format_photo_reaction_aftermath_line,
+)
 from .projection_lookup import lookup_all, lookup_first
 _PAYLOAD_CACHE_LOCK = RLock()
 _DISPLAY_PAYLOAD_CACHE: OrderedDict[tuple[str, str], object] = OrderedDict()
@@ -407,9 +413,54 @@ def active_declined_candidate_revisions(
             continue
         active.add((cid, rev))
     return active
+def photo_delivery_aftermath_facts(
+    projection: object,
+    *,
+    logical_time: datetime | None = None,
+    ledger: object | None = None,
+    character_actor_ref: str = "agent:companion",
+    recent_dialogue: Sequence[object] = (),
+    limit: int = 2,
+) -> tuple[dict[str, object], ...]:
+    """Compile source-bound photo reaction / silence aftermath facts (B46/S9)."""
+    aftermaths = compile_photo_delivery_reaction_aftermath(
+        projection,
+        logical_time=logical_time,
+        ledger=ledger,
+        character_actor_ref=character_actor_ref,
+        recent_dialogue=recent_dialogue,
+        limit=limit,
+    )
+    facts: list[dict[str, object]] = []
+    for item in aftermaths:
+        fact: dict[str, object] = {
+            "kind": "photo_reaction_aftermath",
+            "source_ref": item.delivery_event_ref,
+            "privacy": "personal",
+            "delivery_id": item.delivery_id,
+            "shared_at": item.shared_at.isoformat(),
+            "photo_family": item.photo_family,
+            "photo_kind": item.photo_kind,
+            "photo_about": item.photo_about,
+            "reaction_status": item.reaction_status,
+            "line": format_photo_reaction_aftermath_line(item),
+        }
+        if item.reaction_event_refs:
+            fact["reaction_event_refs"] = list(item.reaction_event_refs)
+        if item.reaction_excerpts:
+            fact["reaction_excerpts"] = list(item.reaction_excerpts)
+        if item.reaction_latency_seconds is not None:
+            fact["reaction_latency_seconds"] = item.reaction_latency_seconds
+        if item.silence_seconds is not None:
+            fact["silence_seconds"] = item.silence_seconds
+        facts.append(fact)
+    return tuple(facts)
+
+
 __all__ = [
     "CONVERSATION_SELECTION_TTL",
     "MEDIA_DECLINE_COOLDOWN",
+    "PhotoDeliveryReactionAftermath",
     "REASK_STATUSES",
     "active_declined_candidate_revisions",
     "candidate_has_delivery",
@@ -418,5 +469,6 @@ __all__ = [
     "is_reask_eligible",
     "latest_selection_decided_at",
     "media_cross_lane_timing_clause",
+    "photo_delivery_aftermath_facts",
     "selection_decision_at",
 ]

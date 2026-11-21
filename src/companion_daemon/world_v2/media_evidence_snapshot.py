@@ -16,10 +16,16 @@ from .media_v2 import (
     ImageEventSnapshot,
     ImageEventSnapshotV2,
     MediaEvidenceSource,
+    MobilePhotoPerformanceLanguageV1,
     PhotoCandidate,
     canonical_media_json,
     media_digest,
     media_payload_hash,
+)
+from .plugins.media_embodiment.evidence_grounding import (
+    effective_capture_capabilities,
+    enrich_hollow_image_evidence,
+    extract_grounded_visual_evidence,
 )
 from .schemas import ProjectionCursor, WorldEvent
 from .schema_core import PrivacyClass
@@ -63,6 +69,7 @@ class MediaEvidenceCompileRequest:
     candidate: PhotoCandidate
     category: str
     cursor: ProjectionCursor
+    performance_language: MobilePhotoPerformanceLanguageV1 | None = None
 @dataclass(frozen=True, slots=True)
 class CompiledMediaEvidence:
     snapshot: FrozenMediaEvidenceSnapshot
@@ -203,7 +210,10 @@ class MediaEvidenceSnapshotCompiler:
                     origins=origins,
                     event=event,
                     fallback_visibility=candidate.privacy_ceiling,
-                    raw=declaration.image_evidence.planner_payload(),
+                    raw=enrich_hollow_image_evidence(
+                        declaration.image_evidence.planner_payload(),
+                        fallback_visibility=declaration.image_evidence.visibility,
+                    ),
                 )
                 continue
             if event.event_type == "VisualFactRecorded":
@@ -226,6 +236,11 @@ class MediaEvidenceSnapshotCompiler:
             MediaEvidenceSource(event_ref=event.event_id, payload_hash=event.payload_hash)
             for event in sorted({event.event_id: event for event in (*events, *supplemental_events)}.values(), key=lambda item: item.event_id)
         )
+        if request.performance_language is not None:
+            requirements = dict(body["visual_requirements"])  # type: ignore[arg-type]
+            requirements.update(request.performance_language.to_visual_requirements())
+            requirements["requires_readable_text"] = False
+            body["visual_requirements"] = requirements
         if not any(
             body[name]
             for name in ("location", "activity", "participants", "objects", "environment", "existing_media")
@@ -556,7 +571,8 @@ class MediaEvidenceSnapshotCompiler:
             character = parsed.image_evidence.character_media
             if character is None or character.character_ref != contract.subject_ref:
                 continue
-            if not set(contract.allowed_capture_modes) <= set(character.capture_capabilities):
+            effective_modes = set(effective_capture_capabilities(character.capture_capabilities))
+            if not set(contract.allowed_capture_modes) <= effective_modes:
                 continue
             if not self._character_contract_is_proven(contract=contract, declaration=parsed):
                 continue
@@ -626,7 +642,7 @@ class MediaEvidenceSnapshotCompiler:
     @staticmethod
     def _character_contract_is_proven(*, contract, declaration: ImageEvidenceDeclaredPayload) -> bool:  # type: ignore[no-untyped-def]
         evidence = declaration.image_evidence
-        modes = set(evidence.character_media.capture_capabilities)  # type: ignore[union-attr]
+        modes = set(effective_capture_capabilities(evidence.character_media.capture_capabilities))  # type: ignore[union-attr]
         if contract.kind == "selfie":
             return "character_front_camera" in modes
         if contract.kind == "mirror":
@@ -645,16 +661,40 @@ class MediaEvidenceSnapshotCompiler:
                 for item in evidence.participants
                 if isinstance(item, dict)
             )
+        if contract.kind == "candid_partial":
+            if not bool({"character_front_camera", "character_rear_camera", "mirror"}.intersection(modes)):
+                return False
+            grounded = extract_grounded_visual_evidence(
+                evidence.planner_payload(), fallback_visibility=evidence.visibility
+            )
+            return grounded.photographable
+        if contract.kind == "pov_scene":
+            if "character_rear_camera" not in modes:
+                return False
+            grounded = extract_grounded_visual_evidence(
+                evidence.planner_payload(), fallback_visibility=evidence.visibility
+            )
+            return grounded.photographable and bool(
+                grounded.location or grounded.environment or grounded.objects
+            )
         if contract.kind == "body_detail":
             detail = evidence.character_media.body_detail  # type: ignore[union-attr]
-            return (
-                detail is not None
-                and bool({"character_front_camera", "character_rear_camera"}.intersection(modes))
-                and any(
-                    item.get("id") == detail.object_ref and item.get("visibility") in _PUBLIC_VISIBILITIES
-                    for item in evidence.objects
-                    if isinstance(item, dict)
+            if detail is not None:
+                return (
+                    bool({"character_front_camera", "character_rear_camera"}.intersection(modes))
+                    and any(
+                        item.get("id") == detail.object_ref and item.get("visibility") in _PUBLIC_VISIBILITIES
+                        for item in evidence.objects
+                        if isinstance(item, dict)
+                    )
                 )
+            grounded = extract_grounded_visual_evidence(
+                evidence.planner_payload(), fallback_visibility=evidence.visibility
+            )
+            return (
+                "character_rear_camera" in modes
+                and grounded.photographable
+                and bool(grounded.objects or grounded.body_detail)
             )
         return False
     def _state_events(self, *, projection: _ProjectionLike, state, event_type: str, payload_model):  # type: ignore[no-untyped-def]

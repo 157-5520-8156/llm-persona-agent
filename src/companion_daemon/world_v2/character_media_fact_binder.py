@@ -15,6 +15,10 @@ from .media_v2 import (
     media_digest,
 )
 from .event_identity import domain_idempotency_key
+from .plugins.media_embodiment.evidence_grounding import (
+    effective_capture_capabilities,
+    extract_grounded_visual_evidence,
+)
 from .schemas import ProjectionCursor, WorldEvent
 _PUBLIC_VISIBILITIES = frozenset({"public", "shareable"})
 class CharacterMediaFactBinderError(ValueError):
@@ -139,18 +143,38 @@ class CharacterMediaFactBinder:
             return tuple(values)
         if evidence.visibility not in {"public", "shareable", "personal", "private"}:
             return ()
-        if "character_front_camera" in modes:
-            values.append(("selfie", ("character_front_camera",), ("identifiable",)))
-        if "mirror" in modes and isinstance(evidence.location, dict) and evidence.location.get("mirror_available") is True:
+        grounded = extract_grounded_visual_evidence(
+            evidence.planner_payload(),
+            fallback_visibility=evidence.visibility,
+        )
+        if not grounded.photographable:
+            return ()
+        effective_modes = set(effective_capture_capabilities(character.capture_capabilities))
+        if "character_front_camera" in effective_modes:
+            allowed_selfie_modes = tuple(
+                sorted(
+                    mode
+                    for mode in effective_modes
+                    if mode in {"character_front_camera", "character_rear_camera"}
+                )
+            )
+            values.append(
+                (
+                    "selfie",
+                    allowed_selfie_modes,  # type: ignore[arg-type]
+                    ("body_detail", "identifiable"),
+                )
+            )
+        if "mirror" in effective_modes and isinstance(evidence.location, dict) and evidence.location.get("mirror_available") is True:
             values.append(("mirror", ("mirror",), ("identifiable",)))
         if (
-            {"timer_fixed", "requested_helper"}.intersection(modes)
+            {"timer_fixed", "requested_helper"}.intersection(effective_modes)
             and isinstance(evidence.location, dict)
             and evidence.location.get("publicness") == "public"
         ):
-            allowed = tuple(sorted({mode for mode in modes if mode in {"timer_fixed", "requested_helper"}}))
+            allowed = tuple(sorted({mode for mode in effective_modes if mode in {"timer_fixed", "requested_helper"}}))
             values.append(("public_checkin", allowed, ("identifiable",)))
-        if "known_companion" in modes and any(
+        if "known_companion" in effective_modes and any(
             item.get("id") != character.character_ref
             and item.get("present") is True
             and item.get("visibility_permission") in _PUBLIC_VISIBILITIES
@@ -164,9 +188,15 @@ class CharacterMediaFactBinder:
             for item in evidence.objects
             if isinstance(item, dict)
         ):
-            allowed = tuple(sorted({mode for mode in modes if mode in {"character_front_camera", "character_rear_camera"}}))
+            allowed = tuple(sorted({mode for mode in effective_modes if mode in {"character_front_camera", "character_rear_camera"}}))
             if allowed:
                 values.append(("body_detail", allowed, ("body_detail",)))
+        elif (
+            "character_front_camera" not in effective_modes
+            and "character_rear_camera" in effective_modes
+            and (grounded.objects or grounded.body_detail)
+        ):
+            values.append(("body_detail", ("character_rear_camera",), ("body_detail",)))
         return tuple(values)
 class CharacterMediaCandidateRuntime:
     def __init__(self, *, ledger: _Ledger, binder: CharacterMediaFactBinder | None = None) -> None:
