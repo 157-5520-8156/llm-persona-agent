@@ -948,6 +948,11 @@ class WorldV2TurnApplication:
         self._deferred_store_close_task: asyncio.Task[None] | None = None
         self._last_character_outcome: str | None = None
         deployment_digest = hashlib.sha256(ledger.world_id.encode("utf-8")).hexdigest()[:24]
+        ledger_db_path = getattr(ledger, "_database_path", None)
+        cache_attribution_reader = None
+        if isinstance(ledger_db_path, Path):
+            from .model_usage_budget import read_cache_hit_attribution_board
+            cache_attribution_reader = lambda _p=ledger_db_path: read_cache_hit_attribution_board(_p)
         self._dashboard_home = DashboardHomeSnapshotModule(
             ledger=ledger,
             deployment_id=f"deployment:{deployment_digest}",
@@ -956,6 +961,7 @@ class WorldV2TurnApplication:
             life_actor_ref=companion_actor_ref,
             life_privacy_ceiling="private",
             outlook_reader=life_ecology.dashboard_outlook_head if life_ecology is not None else None,
+            cache_attribution_reader=cache_attribution_reader,
         )
     async def respond(self, inbound: InboundTurn) -> RuntimeOutcome:
         outcome = await self._turns.respond(inbound)

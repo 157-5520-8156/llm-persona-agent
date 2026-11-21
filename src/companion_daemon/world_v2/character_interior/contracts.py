@@ -538,6 +538,8 @@ def _lived_moment(
             logical_time=logical_time,
             companion_texts=companion_texts,
             already_rendered_stories=recent_stories_line,
+            recent_self_experiences=recent_self_experiences,
+            recently_ended_activities=recently_ended_activities,
         )
     )
     spontaneous_flash = _walking_in_spontaneous_memory_flash(
@@ -571,6 +573,7 @@ def _lived_moment(
             remembered_material=remembered_material,
             unresolved=materials.get("unresolved"),
             materials=materials,
+            logical_time=logical_time,
         )
         if shared_callback:
             parts.append(shared_callback)

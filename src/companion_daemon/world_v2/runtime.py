@@ -4394,6 +4394,7 @@ class WorldRuntime:
             baselines=projection.affect_baselines,
             clock=clock,
             clock_event=clock_event,
+            projection=projection,
         )
     def _appraisal_expiry_events(
         self,
@@ -4671,6 +4672,7 @@ class WorldRuntime:
                     baselines=current.affect_baselines,
                     clock=clock,
                     clock_event=clock_event,
+                    projection=current,
                 ),
             ]
             if not events:

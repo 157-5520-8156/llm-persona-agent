@@ -549,6 +549,8 @@ def _walking_in_life_weight(
     logical_time: datetime | None = None,
     companion_texts: Sequence[str] = (),
     already_rendered_stories: str | None = None,
+    recent_self_experiences: object = None,
+    recently_ended_activities: object = None,
 ) -> list[str]:
     clauses: list[str] = []
     story_anchors = (
@@ -705,7 +707,12 @@ def _walking_in_life_weight(
             dim_peak.items(),
             key=lambda kv: (-kv[1], _AFFECT_PRIORITY.get(kv[0], 99), kv[0]),
         )[:4]
-        gloss = _felt_affect_experiential_gloss(dim_peak)
+        gloss = _felt_affect_experiential_gloss(
+            dim_peak,
+            recent_self_experiences=recent_self_experiences,
+            recently_ended_activities=recently_ended_activities,
+            logical_time=logical_time,
+        )
         clauses.append(
             "此刻情绪余波："
             + "、".join(f"{_AFFECT_CN_LABELS[dim]}({val}bp)" for dim, val in top_affect)

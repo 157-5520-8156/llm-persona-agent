@@ -1304,3 +1304,45 @@ def test_n10_living_emotion_regulation_closure_and_grounded_walking_in_cue() -> 
     assert json_cue is not None
     assert "{" not in json_cue and "character_response" not in json_cue
     assert "散步吹风" in json_cue
+
+
+def test_wave_d_coordinator_seams_lived_moment_and_runtime_forwarding() -> None:
+    """Verify coordinator seams forward lived experiences & logical_time into _lived_moment and runtime decay."""
+    import inspect
+    from companion_daemon.world_v2.character_interior.contracts import _lived_moment
+    from companion_daemon.world_v2.character_interior.fuzzy_trace_hygiene import audit_slim4_context_health
+    from companion_daemon.world_v2 import runtime as world_runtime_mod
+
+    now = datetime(2026, 11, 21, 14, 0, tzinfo=timezone.utc)
+    rendered = _lived_moment(
+        week_diary=[],
+        logical_time=now,
+        affect=[{
+            "status": "active",
+            "components": [{"dimension": "sadness", "intensity_bp": 4200}],
+        }],
+        recent_self_experiences=[{
+            "experience_id": "exp:walk:seam:1",
+            "occurred_to": "2026-11-21T13:10:00+00:00",
+            "participant_refs": ["agent:companion", "npc:linwan"],
+            "what_happened": "跟林晚在操场散步吹风聊了一会儿",
+        }],
+        automatic_prefetch=[{
+            "source_ref": "dialogue-episode:old:1",
+            "source_slice": "dialogue_recall",
+            "occurred_from": "2026-09-10T10:00:00+00:00",
+            "occurred_to": "2026-09-10T10:15:00+00:00",
+            "text": "一段聊天：\n他：那天在旧书店门口碰见一只橘猫\n我：对呀还蹲着蹭裤脚",
+        }],
+        materials={"logical_time": now.isoformat()},
+    )
+    assert rendered is not None
+    assert "跟身边人待过一阵后心口那股堵劲缓开了些" in rendered
+    assert "「" not in rendered and "」" not in rendered
+    health = audit_slim4_context_health({"walking_in": rendered})
+    assert health.violations == ()
+
+    # Ensure WorldRuntime forwards `projection=` to build_due_affect_residue_close_events
+    decay_src = inspect.getsource(world_runtime_mod.WorldRuntime._affect_decay_events)
+    assert "projection=projection" in decay_src
+
