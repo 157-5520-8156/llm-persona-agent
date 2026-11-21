@@ -1195,3 +1195,52 @@ def test_readonly_epoch2_replay_hollow_rescue_rear_unlock_and_photo_aftermath() 
             assert "「" not in line and "」" not in line
     finally:
         conn.close()
+
+
+def test_wave_c1_post_merge_seams_performance_language_and_photos_i_shared_reactions() -> None:
+    """Verify M6 performance_language in _MediaSelectionPayload and verbatim reactions in _photos_i_shared_entry."""
+    from companion_daemon.world_v2.character_interior.structured_role import _MediaSelectionPayload
+    from companion_daemon.world_v2.character_interior.snapshot_compiler import _photos_i_shared_entry
+
+    accepted = _MediaSelectionPayload(
+        decision="select",
+        selected_token="tok:cand:1",
+        performance_language={"authenticity": "casual_lived", "display_strategy": "avoiding_lens"},
+    )
+    assert accepted.performance_language == {
+        "authenticity": "casual_lived",
+        "display_strategy": "avoiding_lens",
+    }
+    with pytest.raises(ValueError):
+        _MediaSelectionPayload(
+            decision="no_op",
+            performance_language={"authenticity": "casual_lived"},
+        )
+
+    entry = _photos_i_shared_entry(
+        {
+            "source_ref": "event:media:delivery:1",
+            "value": {
+                "delivery_id": "del:1",
+                "shared_at": "2026-11-21T10:00:00+00:00",
+                "family": "character_media",
+                "kind": "candid_partial",
+                "privacy_layer": "ordinary",
+                "about": "教室后排随手拍",
+                "he_spoke_after": True,
+            }
+        },
+        logical_time=datetime(2026, 11, 21, 10, 15, tzinfo=UTC),
+        delivered_dialogue=[
+            {
+                "speaker": "counterpart",
+                "occurred_at": "2026-11-21T10:03:00+00:00",
+                "text": "这个角度拍得挺有氛围感的",
+            }
+        ],
+    )
+    assert entry is not None
+    assert entry.get("reaction_excerpts") == ["这个角度拍得挺有氛围感的"]
+    assert "这个角度拍得挺有氛围感的" in str(entry.get("line") or "")
+    assert "「" not in str(entry.get("line") or "")
+

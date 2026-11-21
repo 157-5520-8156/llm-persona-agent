@@ -188,7 +188,10 @@ def _shared_photo_clock(shared_at: object) -> str | None:
         return None
     return instant.astimezone(_SHANGHAI).strftime("%H:%M")
 def _photos_i_shared_entry(
-    item: dict[str, object], *, logical_time: datetime | None
+    item: dict[str, object],
+    *,
+    logical_time: datetime | None,
+    delivered_dialogue: Sequence[Mapping[str, object]] = (),
 ) -> dict[str, object] | None:
     entry = _state_entry(
         item,
@@ -209,11 +212,35 @@ def _photos_i_shared_entry(
         return entry
     when = _shared_photo_when(entry.get("shared_at"), logical_time)
     clock = _shared_photo_clock(entry.get("shared_at"))
-    after = (
-        "发出之后他又开口了。"
-        if entry.get("he_spoke_after") is True
-        else "发出之后他还没回这张。"
-    )
+    shared_dt = _instant(entry.get("shared_at"))
+    reaction_excerpts: list[str] = []
+    if entry.get("he_spoke_after") is True and shared_dt is not None and delivered_dialogue:
+        for d_row in delivered_dialogue:
+            if not isinstance(d_row, Mapping):
+                continue
+            speaker = str(d_row.get("speaker") or "")
+            if speaker != "counterpart" and not speaker.startswith("user:"):
+                continue
+            row_dt = _instant(d_row.get("occurred_at"))
+            if row_dt is None or row_dt <= shared_dt:
+                continue
+            if (row_dt - shared_dt) > timedelta(hours=2):
+                continue
+            raw_txt = str(d_row.get("text") or "").strip().replace("「", "“").replace("」", "”")
+            if raw_txt:
+                reaction_excerpts.append(raw_txt[:80])
+                if len(reaction_excerpts) >= 2:
+                    break
+    if reaction_excerpts:
+        entry["reaction_excerpts"] = reaction_excerpts
+        quoted = " / ".join(f"“{txt}”" for txt in reaction_excerpts)
+        after = f"发出之后他回过：{quoted}。"
+    else:
+        after = (
+            "发出之后他又开口了。"
+            if entry.get("he_spoke_after") is True
+            else "发出之后他还没回这张。"
+        )
     age = when or "已经"
     stamp = f"（当地{clock}）" if clock else ""
     if when:
@@ -1685,7 +1712,13 @@ def compile_inner_life_snapshot(
     photos_i_shared = [
         entry
         for item in _slice_items(slices, "media_deliveries")
-        if (entry := _photos_i_shared_entry(item, logical_time=logical_time))
+        if (
+            entry := _photos_i_shared_entry(
+                item,
+                logical_time=logical_time,
+                delivered_dialogue=compiled_dialogue,
+            )
+        )
     ][:PRESENT_SHARED_MEDIA_ITEM_LIMIT]
     if photos_i_shared:
         materials["photos_i_shared"] = photos_i_shared

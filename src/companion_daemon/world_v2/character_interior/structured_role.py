@@ -1019,10 +1019,10 @@ class PurposeDecisionContract:
 def _is_explicit_media_no_op(payload: Mapping[str, object]) -> bool:
     if payload.get("decision") != "no_op":
         return False
-    extra = set(payload) - {"decision", "selected_token"}
+    extra = set(payload) - {"decision", "selected_token", "performance_language"}
     if extra:
         return False
-    return payload.get("selected_token") is None
+    return payload.get("selected_token") is None and payload.get("performance_language") is None
 def _selected_token_not_offered_detail(
     selected: object,
     offered: Iterable[str],
@@ -1354,10 +1354,13 @@ class _MediaSelectionPayload(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
     decision: Literal["no_op", "select"]
     selected_token: str | None = Field(default=None, min_length=1, max_length=512)
+    performance_language: dict[str, object] | None = Field(default=None)
     @model_validator(mode="after")
     def choice_shape_is_closed(self) -> "_MediaSelectionPayload":
-        if self.decision == "no_op" and self.selected_token is not None:
-            raise ValueError("media no_op cannot carry a selected token")
+        if self.decision == "no_op" and (
+            self.selected_token is not None or self.performance_language is not None
+        ):
+            raise ValueError("media no_op cannot carry a selected token or performance language")
         if self.decision == "select" and not self.selected_token:
             raise ValueError("media select requires a selected token")
         return self
