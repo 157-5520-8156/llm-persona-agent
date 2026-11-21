@@ -4,6 +4,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime
 import hashlib
 import json
+from pathlib import Path
 from types import MappingProxyType
 from typing import Literal, TypeAlias
 from zoneinfo import ZoneInfo
@@ -918,12 +919,125 @@ class DashboardExpressionEpisodeRuntime(FrozenModel):
 class DashboardSemanticRecallRuntime(FrozenModel):
     semantic_embedding_enabled: bool
     semantic_embedding_label: str
+class DashboardCacheAttributionRow(FrozenModel):
+    purpose: str
+    model: str
+    calls: int = Field(ge=0)
+    failed_calls: int = Field(default=0, ge=0)
+    prompt_tokens: int = Field(ge=0)
+    cache_hit_tokens: int = Field(ge=0)
+    cache_miss_tokens: int = Field(default=0, ge=0)
+    cache_hit_rate: float = Field(ge=0.0, le=1.0)
+    completion_tokens: int = Field(ge=0)
+    cost_cny: float = Field(ge=0.0)
+    estimated_uncached_cny: float = Field(ge=0.0)
+    estimated_savings_cny: float = Field(ge=0.0)
+    low_cache_warning: bool = False
+class DashboardCacheAttributionWindow(FrozenModel):
+    window_hours: int = Field(gt=0)
+    window_label: str
+    total_calls: int = Field(ge=0)
+    total_failed_calls: int = Field(default=0, ge=0)
+    total_prompt_tokens: int = Field(ge=0)
+    total_cache_hit_tokens: int = Field(ge=0)
+    overall_cache_hit_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    total_completion_tokens: int = Field(ge=0)
+    total_cost_cny: float = Field(ge=0.0)
+    total_estimated_uncached_cny: float = Field(ge=0.0)
+    total_estimated_savings_cny: float = Field(ge=0.0)
+    low_cache_warning_count: int = Field(ge=0)
+    low_cache_warning_targets: tuple[str, ...] = ()
+    by_purpose_model: tuple[DashboardCacheAttributionRow, ...] = ()
+class DashboardCacheHitAttributionBoard(FrozenModel):
+    window_24h: DashboardCacheAttributionWindow
+    window_7d: DashboardCacheAttributionWindow
+    window_14d: DashboardCacheAttributionWindow
+def _compile_cache_attribution_window(
+    raw: Mapping[str, object],
+    *,
+    default_hours: int,
+    default_label: str,
+) -> DashboardCacheAttributionWindow:
+    raw_rows = raw.get("by_purpose_model")
+    rows = tuple(
+        DashboardCacheAttributionRow(
+            purpose=str(item.get("purpose") or "unclassified"),
+            model=str(item.get("model") or "__unpriced__"),
+            calls=max(0, int(item.get("calls") or 0)),
+            failed_calls=max(0, int(item.get("failed_calls") or 0)),
+            prompt_tokens=max(0, int(item.get("prompt_tokens") or 0)),
+            cache_hit_tokens=max(0, int(item.get("cache_hit_tokens") or 0)),
+            cache_miss_tokens=max(0, int(item.get("cache_miss_tokens") or 0)),
+            cache_hit_rate=max(0.0, min(1.0, float(item.get("cache_hit_rate") or 0.0))),
+            completion_tokens=max(0, int(item.get("completion_tokens") or 0)),
+            cost_cny=max(0.0, float(item.get("cost_cny") or 0.0)),
+            estimated_uncached_cny=max(0.0, float(item.get("estimated_uncached_cny") or 0.0)),
+            estimated_savings_cny=max(0.0, float(item.get("estimated_savings_cny") or 0.0)),
+            low_cache_warning=bool(item.get("low_cache_warning")),
+        )
+        for item in (raw_rows if isinstance(raw_rows, Sequence) else ())
+        if isinstance(item, Mapping)
+    )
+    raw_rate = raw.get("overall_cache_hit_rate")
+    overall_rate = (
+        max(0.0, min(1.0, float(raw_rate))) if raw_rate is not None else None
+    )
+    raw_targets = raw.get("low_cache_warning_targets")
+    targets = tuple(
+        str(t) for t in (raw_targets if isinstance(raw_targets, Sequence) else ()) if str(t)
+    )
+    return DashboardCacheAttributionWindow(
+        window_hours=max(1, int(raw.get("window_hours") or default_hours)),
+        window_label=str(raw.get("window_label") or default_label),
+        total_calls=max(0, int(raw.get("total_calls") or 0)),
+        total_failed_calls=max(0, int(raw.get("total_failed_calls") or 0)),
+        total_prompt_tokens=max(0, int(raw.get("total_prompt_tokens") or 0)),
+        total_cache_hit_tokens=max(0, int(raw.get("total_cache_hit_tokens") or 0)),
+        overall_cache_hit_rate=overall_rate,
+        total_completion_tokens=max(0, int(raw.get("total_completion_tokens") or 0)),
+        total_cost_cny=max(0.0, float(raw.get("total_cost_cny") or 0.0)),
+        total_estimated_uncached_cny=max(
+            0.0, float(raw.get("total_estimated_uncached_cny") or 0.0)
+        ),
+        total_estimated_savings_cny=max(
+            0.0, float(raw.get("total_estimated_savings_cny") or 0.0)
+        ),
+        low_cache_warning_count=max(0, int(raw.get("low_cache_warning_count") or len(targets))),
+        low_cache_warning_targets=targets,
+        by_purpose_model=rows[:24],
+    )
+def compile_dashboard_cache_attribution(
+    raw_board: Mapping[str, object] | None,
+) -> DashboardCacheHitAttributionBoard | None:
+    if not isinstance(raw_board, Mapping):
+        return None
+    w24 = raw_board.get("24h")
+    w7d = raw_board.get("7d")
+    w14d = raw_board.get("14d")
+    if not (isinstance(w24, Mapping) and isinstance(w7d, Mapping) and isinstance(w14d, Mapping)):
+        return None
+    return DashboardCacheHitAttributionBoard(
+        window_24h=_compile_cache_attribution_window(w24, default_hours=24, default_label="24h"),
+        window_7d=_compile_cache_attribution_window(w7d, default_hours=168, default_label="7d"),
+        window_14d=_compile_cache_attribution_window(w14d, default_hours=336, default_label="14d"),
+    )
+def read_dashboard_cache_attribution(
+    db_path: str | Path,
+    *,
+    now: datetime | None = None,
+) -> DashboardCacheHitAttributionBoard | None:
+    from .model_usage_budget import read_cache_hit_attribution_board
+    raw = read_cache_hit_attribution_board(db_path, now=now)
+    return compile_dashboard_cache_attribution(raw)
 class DashboardRuntimeOperationsData(FrozenModel):
     signals: tuple[DashboardRuntimeSignal, ...] = ()
     notice_count: int = Field(ge=0)
     notices: tuple[DashboardRuntimeNotice, ...] = ()
     expression_episode: DashboardExpressionEpisodeRuntime | None = None
     semantic_recall: DashboardSemanticRecallRuntime | None = None
+    cache_hit_attribution: DashboardCacheHitAttributionBoard | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 class DashboardRuntimeOperationsSection(FrozenModel):
     label: Literal["运行时状态"] = "运行时状态"
     state: DashboardSectionState
@@ -973,11 +1087,13 @@ class DashboardHomeSnapshotModule:
         life_actor_ref: str | None = None,
         life_privacy_ceiling: Literal["public", "shareable", "personal", "private"] = "shareable",
         outlook_reader: Callable | None = None,
+        cache_attribution_reader: Callable[[], Mapping[str, object] | None] | None = None,
     ) -> None:
         if not deployment_id or not boot_id:
             raise ValueError("dashboard owner identity must be complete")
         self._ledger = ledger
         self._outlook_reader = outlook_reader
+        self._cache_attribution_reader = cache_attribution_reader
         self._life_content_store = life_content_store
         self._life_actor_ref = life_actor_ref
         self._life_privacy_ceiling = life_privacy_ceiling
@@ -1027,6 +1143,22 @@ class DashboardHomeSnapshotModule:
                 outlook_state = "ready" if outlook_head is not None else "empty"
             except (ValueError, TypeError, KeyError, RuntimeError):
                 outlook_state = "unavailable"
+        cache_attribution: DashboardCacheHitAttributionBoard | None = None
+        if self._cache_attribution_reader is not None:
+            try:
+                raw_attr = self._cache_attribution_reader()
+                cache_attribution = (
+                    raw_attr
+                    if isinstance(raw_attr, DashboardCacheHitAttributionBoard)
+                    else compile_dashboard_cache_attribution(raw_attr)
+                )
+            except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+                cache_attribution = None
+        cache_attr_key = (
+            _snapshot_hash(cache_attribution.model_dump(mode="json"))
+            if cache_attribution is not None
+            else None
+        )
         runtime_key = (
             _snapshot_hash(runtime_observation.model_dump(mode="json"))
             if runtime_observation is not None
@@ -1039,6 +1171,7 @@ class DashboardHomeSnapshotModule:
             projection.reducer_bundle_version,
             projection.semantic_hash,
             runtime_key,
+            cache_attr_key,
             outlook_state,
             outlook_head[0] if outlook_head else None,
         )
@@ -1048,7 +1181,7 @@ class DashboardHomeSnapshotModule:
             projection.schema_version,
             projection.reducer_bundle_version,
             projection.semantic_hash,
-            runtime_key, week, page, outlook_state, outlook_head[0] if outlook_head else None,
+            runtime_key, cache_attr_key, week, page, outlook_state, outlook_head[0] if outlook_head else None,
         )
         if self._cached_key == cache_key and self._cached_snapshot is not None:
             return self._cached_snapshot
@@ -1094,6 +1227,7 @@ class DashboardHomeSnapshotModule:
                 "runtime_operations": self._runtime_operations(
                     cursor=cursor,
                     observation=runtime_observation,
+                    cache_hit_attribution=cache_attribution,
                 ),
             }
         base_sections = self._cached_base_sections
@@ -1490,6 +1624,7 @@ class DashboardHomeSnapshotModule:
         *,
         cursor: ProjectionCursor,
         observation: DashboardRuntimeObservation | None,
+        cache_hit_attribution: DashboardCacheHitAttributionBoard | None = None,
     ) -> DashboardRuntimeOperationsSection:
         if observation is None:
             return DashboardRuntimeOperationsSection(
@@ -1497,7 +1632,10 @@ class DashboardHomeSnapshotModule:
                 cursor=cursor,
                 coverage=_coverage(0, 0),
                 reason_code="runtime_observation_not_supplied",
-                data=DashboardRuntimeOperationsData(notice_count=0),
+                data=DashboardRuntimeOperationsData(
+                    notice_count=0,
+                    cache_hit_attribution=cache_hit_attribution,
+                ),
             )
         states = _runtime_state_values(observation)
         signals = tuple(
@@ -1543,6 +1681,7 @@ class DashboardHomeSnapshotModule:
                         else "语义嵌入未启用"
                     ),
                 ),
+                cache_hit_attribution=cache_hit_attribution,
             ),
         )
 def _metric(key: str, label: str, value: Sequence[object] | int | None) -> DashboardMetric:
@@ -3107,6 +3246,9 @@ __all__ = [
     "DASHBOARD_LEDGER_FIELD_POLICY",
     "DashboardAuthorityPrivacyData",
     "DashboardAuthorityPrivacySection",
+    "DashboardCacheAttributionRow",
+    "DashboardCacheAttributionWindow",
+    "DashboardCacheHitAttributionBoard",
     "DashboardCoverage",
     "DashboardEntitySummary",
     "DashboardFactsMemoryInnerData",
@@ -3131,4 +3273,6 @@ __all__ = [
     "DashboardRuntimeOperationsSection",
     "DashboardRuntimeReason",
     "DashboardTypedChangeTerminal",
+    "compile_dashboard_cache_attribution",
+    "read_dashboard_cache_attribution",
 ]

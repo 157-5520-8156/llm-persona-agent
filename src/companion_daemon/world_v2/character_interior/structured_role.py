@@ -97,24 +97,25 @@ _INTERIOR_USER_PAYLOAD_ORDER = (
     "configured_character_disposition",
     "lived_evidence_scope",
     "eight_facets",
-    "selective_recall",
     "presentation",
     "living_choice_scope",
     "reflection_scope",
-    "wire_contract",
     "purpose_contract",
     "background_context_profile",
     "purpose_instruction",
     "context_reading",
-    "current_authorship_authority",
     "inner_life_snapshot",
     "core_life_atlas",
     "inner_continuity_narrative",
+    "selective_recall",
+    "wire_contract",
+    "current_authorship_authority",
     "citeable_sources",
     "capability_manifest",
     "inner_turn",
     "attention_spotlight",
     "living_moment_coordinates",
+    "recallable_own_messages",
     "correction",
     "reference_dictionary",
 )
@@ -426,22 +427,51 @@ def _bind_host_owned_source_lists(
             "source_refs": merged_refs,
             "payload": payload,
         }
+_STABLE_CITEABLE_SOURCE_PREFIXES = (
+    "agent:",
+    "core:",
+    "biography:",
+    "character:",
+    "relationship:",
+    "interior:relationship:",
+    "fact:",
+    "impression:",
+    "memory-understanding:",
+    "memory:",
+    "thread:",
+)
 _VOLATILE_CITEABLE_SOURCE_PREFIXES = (
-    "event:trigger:",
-    "event:expression-plan:",
     "action:",
     "advisory:",
     "affect:",
     "appraisal:",
+    "capability:",
     "dialogue:",
-    "event:dialogue:",
+    "event:",
+    "experience:",
+    "life-influence:",
+    "occurrence:",
+    "prehistory-record:",
+    "trigger:",
 )
 def _citeable_catalog_for_request(request: _InteriorRoleRequest) -> PinnedSourceCatalog:
-    refs = request.attention_source_refs
-    if request.snapshot.life_source_origin is None:
-        stable = [r for r in refs if not r.startswith(_VOLATILE_CITEABLE_SOURCE_PREFIXES)]
-        volatile = [r for r in refs if r.startswith(_VOLATILE_CITEABLE_SOURCE_PREFIXES)]
-        refs = (*stable, *volatile)
+    all_refs = request.attention_source_refs
+    snapshot_ref_set = set(request.snapshot.source_refs)
+    # Order snapshot.source_refs before per-call capability/trigger refs and
+    # bucket by stability tier so volatile per-turn events/appraisals never
+    # shift stable s0..sK aliases embedded inside inner_life_snapshot.
+    canonical_order = tuple(dict.fromkeys((*request.snapshot.source_refs, *all_refs)))
+    tier0_stable: list[str] = []
+    tier1_contextual: list[str] = []
+    tier2_volatile: list[str] = []
+    for ref in canonical_order:
+        if ref in snapshot_ref_set and ref.startswith(_STABLE_CITEABLE_SOURCE_PREFIXES):
+            tier0_stable.append(ref)
+        elif ref not in snapshot_ref_set or ref.startswith(_VOLATILE_CITEABLE_SOURCE_PREFIXES):
+            tier2_volatile.append(ref)
+        else:
+            tier1_contextual.append(ref)
+    refs = (*tier0_stable, *tier1_contextual, *tier2_volatile)
     return PinnedSourceCatalog.from_refs(
         refs,
         labels=citeable_source_labels(request.snapshot),
