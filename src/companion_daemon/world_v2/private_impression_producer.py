@@ -18,6 +18,7 @@ vertical, following the interaction-fact worker's discipline:
 """
 from __future__ import annotations
 import asyncio
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import hashlib
@@ -29,8 +30,17 @@ from threading import Lock
 from typing import Any, Callable, Literal
 from weakref import WeakKeyDictionary
 from zoneinfo import ZoneInfo
-from pydantic import Field
+from pydantic import Field, TypeAdapter
 from pydantic_core import to_jsonable_python
+from .affect_acceptance_runtime import AffectAcceptanceRuntime, affect_mutation_event_id
+from .affect_proposal_compiler import AffectProposalCompiler, AffectProposalCompilerError
+from .affect_target_bounds import (
+    STANDARD_DECAY_SCHEMA_VERSION,
+    STANDARD_RESIDUE_OBJECT_REF,
+    STANDARD_RESIDUE_SCHEMA_VERSION,
+    lower_bounds_from_projection,
+    select_decay_object_ref,
+)
 from .batch_invariants import private_impression_trigger_identity
 from .occasion import newly_accepted_head_refs
 from .companion_identity import CompanionIdentityFrame
@@ -41,6 +51,11 @@ from .character_interior.audit import (
     technical_character_interior_model_result,
 )
 from .character_interior.contracts import (
+    InteriorAffectOpenTransition,
+    InteriorAffectResolveTransition,
+    InteriorAffectSupersedeTransition,
+    InteriorAffectTransition,
+    InteriorAffectUpdateTransition,
     _InteriorAuthorLineage,
     _InteriorCapabilityManifest,
 )
@@ -1173,11 +1188,55 @@ def _private_impression_opportunity_identity(
         epoch=epoch or canonical_refs[0],
         policy=selected_policy,
     )
+_AFFECT_TRANSITION_ADAPTER: TypeAdapter[InteriorAffectTransition] = TypeAdapter(
+    InteriorAffectTransition
+)
+def _active_affect_capability(projection: object) -> list[dict[str, object]]:
+    baseline_by_dimension = {
+        item.dimension: item.baseline_bp
+        for item in (getattr(projection, "affect_baselines", ()) or ())
+    }
+    active = sorted(
+        (
+            item
+            for item in (getattr(projection, "affect_episodes", ()) or ())
+            if getattr(item, "status", None) == "active"
+        ),
+        key=lambda item: (item.updated_at, item.episode_id),
+        reverse=True,
+    )[:16]
+    return [
+        {
+            "episode_id": episode.episode_id,
+            "entity_revision": episode.entity_revision,
+            "origin_event_ref": episode.origin.accepted_event_ref,
+            "opened_at": episode.opened_at.isoformat(),
+            "updated_at": episode.updated_at.isoformat(),
+            "components": [
+                {
+                    "component_id": component.component_id,
+                    "dimension": component.dimension,
+                    "intensity_bp": component.intensity_bp,
+                    "current_intensity_bp": component.intensity_bp,
+                    "minimum_target_intensity_bp": max(
+                        component.decay_profile.floor_bp,
+                        component.residue_bp,
+                        baseline_by_dimension.get(component.dimension, 0),
+                    ),
+                    "source_cluster_ref": component.source_cluster_ref,
+                }
+                for component in episode.components
+            ],
+        }
+        for episode in active
+    ]
 def _private_impression_capability(
     capsule: PrivateImpressionReflectionCapsule,
     *,
     opportunity_identity: CausalOpportunityIdentity | None = None,
     relationship_subject_refs: tuple[str, ...] = (),
+    active_affect_heads: Sequence[dict[str, object]] | None = None,
+    affect_target_lower_bounds: dict[str, object] | None = None,
 ) -> _InteriorCapabilityManifest:
     if opportunity_identity is None:
         anchor_source_ref = next(
@@ -1270,6 +1329,16 @@ def _private_impression_capability(
             if relationship_subject_refs
             else {}
         ),
+        **(
+            {"active_affect_heads": list(active_affect_heads)}
+            if active_affect_heads is not None
+            else {}
+        ),
+        **(
+            {"affect_target_lower_bounds": dict(affect_target_lower_bounds)}
+            if affect_target_lower_bounds is not None
+            else {}
+        ),
     }
     payload_json = json.dumps(
         payload,
@@ -1302,6 +1371,7 @@ class PrivateImpressionTriggerRuntime:
         expiry_seconds: int = DEFAULT_CAUSAL_OPPORTUNITY_POLICY.expiry_seconds,
         source: str = "world-v2:private-impression-trigger-runtime",
         relationship_settlement: object | None = None,
+        affect_settlement: AffectAcceptanceRuntime | None = None,
     ) -> None:
         if not owner_id or lease_seconds <= 0 or merge_window_seconds < 0 or expiry_seconds <= 0:
             raise ValueError("private impression runtime needs an owner and positive lease")
@@ -1335,6 +1405,7 @@ class PrivateImpressionTriggerRuntime:
         )
         self._source = source
         self._relationship_settlement = relationship_settlement
+        self._affect_settlement = affect_settlement
         self._paid_proposal_count = 0
         self._paid_unscanned_ranges: list[tuple[int, int]] = []
         self._paid_finished: set[str] = set()
@@ -1343,6 +1414,10 @@ class PrivateImpressionTriggerRuntime:
         self._paid_model_audit_count = 0
         self._paid_failure_index: dict[str, list[tuple[str, str]]] = {}
         self._paid_accepted_source_cache: dict[str, str] = {}
+    def bind_affect_settlement(
+        self, affect_settlement: AffectAcceptanceRuntime | None
+    ) -> None:
+        self._affect_settlement = affect_settlement
     async def recover_paid_once(self) -> PrivateImpressionRunResult:
         projection = await _project(self._ledger)
         count = len(projection.proposal_audits)
@@ -1885,6 +1960,10 @@ class PrivateImpressionTriggerRuntime:
             capsule,
             opportunity_identity=opportunity_identity,
             relationship_subject_refs=relationship_subject_refs,
+            active_affect_heads=_active_affect_capability(before),
+            affect_target_lower_bounds=lower_bounds_from_projection(before).model_dump(
+                mode="json"
+            ),
         )
         transition = await self._character_interior.experience(
             InteriorStimulus(
@@ -2240,6 +2319,7 @@ class PrivateImpressionTriggerRuntime:
         reflection_contract: str = "character-interior-private-impression-transition.1",
         preserve_reflection_audit_cursor: bool = False,
         relationship_signal: dict[str, object] | None = None,
+        affect_transition: InteriorAffectTransition | None = None,
     ) -> str:
         if author_lineage is None or character_interior_lineage is None:
             raise ValueError("private impression acceptance requires author lineage")
@@ -2253,6 +2333,8 @@ class PrivateImpressionTriggerRuntime:
             character_interior_lineage=character_interior_lineage,
             defer_commit=preserve_reflection_audit_cursor,
             relationship_signal=relationship_signal,
+            appraisal=appraisal,
+            affect_transition=affect_transition,
         )
         paid_audit_events: tuple[WorldEvent, ...] = ()
         if preserve_reflection_audit_cursor:
@@ -2499,7 +2581,165 @@ class PrivateImpressionTriggerRuntime:
                     proposal_id=decision_proposal_id,
                     source_event=source_event,
                 )
+        if affect_transition is not None and self._affect_settlement is not None:
+            await self._settle_reflection_affect_transition(
+                capsule_id=capsule.capsule_id,
+                reflection_digest=_reflection_draft_digest(draft),
+                source_event=source_event,
+            )
         return accepted_event_id
+    async def _settle_reflection_affect_transition(
+        self,
+        *,
+        capsule_id: str,
+        reflection_digest: str,
+        source_event: WorldEvent,
+    ) -> None:
+        if self._affect_settlement is None:
+            return
+        decision_proposal_id = "proposal:private-reflection-decision:" + _digest(
+            {
+                "capsule_id": capsule_id,
+                "reflection_digest": reflection_digest,
+            }
+        )
+        proposal_located = await _lookup(
+            self._ledger, f"event:private-impression:model-proposal:{decision_proposal_id}"
+        )
+        if proposal_located is None:
+            return
+        prop_ev, prop_commit = proposal_located
+        audit_cursor = ProjectionCursor(
+            world_revision=prop_commit.world_revision,
+            deliberation_revision=prop_commit.deliberation_revision,
+            ledger_sequence=prop_commit.ledger_sequence,
+        )
+        affect_settlement = self._affect_settlement
+
+        def _settle_sync() -> None:
+            compiler = AffectProposalCompiler(ledger=self._ledger)
+            authority = compiler._reader.read(  # noqa: SLF001 - same domain authority seam
+                compiler._reader.pin(  # noqa: SLF001
+                    world_id=self._ledger.world_id,
+                    cursor=audit_cursor,
+                    proposal_id=decision_proposal_id,
+                )
+            )
+            proposal = authority.proposal
+            if proposal.affect_decision == "no_change":
+                return
+            changes = tuple(
+                item for item in proposal.proposed_changes if item.kind == "affect_transition"
+            )
+            if len(changes) != 1:
+                return
+            change = changes[0]
+            current_projection = self._ledger.project()
+            current_cursor = _cursor(current_projection)
+            if (
+                compiler._accepted_rebased_candidate(  # noqa: SLF001
+                    projection=current_projection,
+                    authority=authority,
+                    change=change,
+                )
+                is not None
+            ):
+                return
+            existing = tuple(
+                item
+                for item in current_projection.affect_proposals
+                if item.source_audit is not None
+                and item.source_audit.proposal_event_ref == authority.audit.event_ref
+                and item.source_audit.proposal_event_payload_hash
+                == authority.audit.event_payload_hash
+                and item.source_audit.model_result_ref == authority.audit.model_result_ref
+                and item.source_audit.capsule_id == authority.audit.capsule_id
+                and item.source_audit.change_id == change.change_id
+            )
+            for candidate in existing:
+                mutation_id = affect_mutation_event_id(
+                    world_id=self._ledger.world_id,
+                    proposal_id=candidate.proposal_id,
+                    transition_id=candidate.transition_id,
+                    event_type=candidate.proposed_mutation.event_type,
+                )
+                if self._ledger.lookup_event_commit(mutation_id) is not None:
+                    return
+            current_existing = tuple(
+                item
+                for item in existing
+                if item.evaluated_world_revision == current_projection.world_revision
+            )
+            if current_existing:
+                typed_proposal_id = current_existing[0].proposal_id
+                acceptance_cursor = current_cursor
+            else:
+                pinned_projection = self._ledger.project_at(audit_cursor)
+                if compiler._target_lower_bound_changed_after_pin(  # noqa: SLF001
+                    raw=change.payload.value(),
+                    pinned_projection=pinned_projection,
+                    current_projection=current_projection,
+                ):
+                    return
+                try:
+                    typed = compiler._compile_transition(  # noqa: SLF001
+                        authority=authority,
+                        change=change,
+                        projection=current_projection,
+                        identity_world_revision=current_projection.world_revision,
+                    )
+                except AffectProposalCompilerError as exc:
+                    if exc.code in {
+                        "affect_proposal_compiler.merge_target_ambiguous",
+                        "affect_proposal_compiler.target_revision_stale",
+                        "affect_proposal_compiler.target_episode_not_active",
+                        "affect_proposal_compiler.target_episode_unavailable",
+                        "affect_proposal_compiler.appraisal_not_active",
+                    }:
+                        return
+                    raise
+                proposal_event = compiler._proposal_event(  # noqa: SLF001
+                    typed=typed,
+                    source_event=prop_ev,
+                    logical_time=current_projection.logical_time,
+                )
+                commit = self._ledger.commit_at_cursor(
+                    [proposal_event],
+                    expected_cursor=current_cursor,
+                    commit_id="commit:private-impression:affect-proposal:"
+                    + _digest(
+                        {
+                            "audit_cursor": audit_cursor.model_dump(mode="json"),
+                            "source": authority.audit.event_ref,
+                            "typed_proposal_id": typed.proposal_id,
+                        }
+                    ),
+                )
+                typed_proposal_id = typed.proposal_id
+                acceptance_cursor = ProjectionCursor(
+                    world_revision=commit.world_revision,
+                    deliberation_revision=commit.deliberation_revision,
+                    ledger_sequence=commit.ledger_sequence,
+                )
+            handle = affect_settlement.pin_proposal(
+                cursor=acceptance_cursor,
+                proposal_id=typed_proposal_id,
+            )
+            at = current_projection.logical_time or source_event.logical_time
+            affect_settlement.accept(
+                handle=handle,
+                actor=self._owner_id,
+                source="world-v2:private-impression-affect-settlement",
+                logical_time=at,
+                created_at=max(source_event.created_at, at),
+                trace_id=source_event.trace_id,
+                correlation_id=source_event.correlation_id,
+            )
+
+        if getattr(self._ledger, "blocks_event_loop", False):
+            await asyncio.to_thread(_settle_sync)
+        else:
+            _settle_sync()
     async def _accept_recorded_impression(self, *, payload, source_event) -> str:
         accepted_event_id = payload["impression"]["origin"]["accepted_event_ref"]
         if await _lookup(self._ledger, accepted_event_id) is None:
@@ -2555,6 +2795,8 @@ class PrivateImpressionTriggerRuntime:
         character_interior_lineage: RecordedCharacterInteriorTurnLineage,
         defer_commit: bool = False,
         relationship_signal: dict[str, object] | None = None,
+        appraisal: AppraisalProjection | None = None,
+        affect_transition: InteriorAffectTransition | None = None,
     ):
         reflection_digest = _reflection_draft_digest(draft)
         decision_proposal_id = "proposal:private-reflection-decision:" + _digest(
@@ -2564,8 +2806,8 @@ class PrivateImpressionTriggerRuntime:
             }
         )
         proposal_evidence_refs: tuple[ProposalEvidenceRef, ...] = ()
-        proposed_changes: tuple[TypedChange, ...] = ()
-        if relationship_signal is not None:
+        proposed_changes_list: list[TypedChange] = []
+        if relationship_signal is not None or affect_transition is not None:
             committed_by_ref = {
                 item.event_id: item for item in before.committed_world_event_refs
             }
@@ -2574,7 +2816,7 @@ class PrivateImpressionTriggerRuntime:
                 auth_ref = committed_by_ref.get(ref_id)
                 if auth_ref is None:
                     raise ValueError(
-                        "private impression relationship evidence is not committed"
+                        "private impression reflection evidence is not committed"
                     )
                 ev_list.append(
                     ProposalEvidenceRef(
@@ -2584,9 +2826,10 @@ class PrivateImpressionTriggerRuntime:
                         immutable_hash="sha256:" + auth_ref.payload_hash,
                     )
                 )
-            rel_identity = _digest([decision_proposal_id, relationship_signal])
             proposal_evidence_refs = tuple(ev_list)
-            proposed_changes = (
+        if relationship_signal is not None:
+            rel_identity = _digest([decision_proposal_id, relationship_signal])
+            proposed_changes_list.append(
                 TypedChange(
                     change_id="change:private-reflection:relationship:" + rel_identity,
                     kind="relationship_signal",
@@ -2598,14 +2841,98 @@ class PrivateImpressionTriggerRuntime:
                         payload_schema="relationship_signal.v1",
                         value=relationship_signal,
                     ),
-                ),
+                )
             )
+        if affect_transition is not None:
+            if appraisal is None or appraisal.origin is None:
+                raise ValueError(
+                    "private impression affect_transition requires an anchor appraisal"
+                )
+            affect_identity = _digest(
+                [decision_proposal_id, affect_transition.model_dump(mode="json")]
+            )
+            affect_change_id = "change:private-reflection:affect:" + affect_identity
+            if isinstance(affect_transition, InteriorAffectOpenTransition):
+                affect_episode_id = "affect:private-reflection:" + affect_identity
+                expected_affect_revision = 0
+            else:
+                affect_episode_id = affect_transition.episode_id
+                selected_episode = next(
+                    (
+                        item
+                        for item in before.affect_episodes
+                        if item.status == "active"
+                        and item.episode_id == affect_episode_id
+                    ),
+                    None,
+                )
+                if selected_episode is None:
+                    raise ValueError(
+                        "private impression affect_transition target episode is not active"
+                    )
+                expected_affect_revision = int(selected_episode.entity_revision)
+            affect_payload: dict[str, object] = {
+                "episode_id": affect_episode_id,
+                "appraisal_change_refs": [appraisal.origin.change_id],
+            }
+            if isinstance(affect_transition, InteriorAffectResolveTransition):
+                affect_payload["resolution_summary"] = (
+                    affect_transition.resolution_summary
+                )
+            else:
+                affect_payload["component_targets"] = [
+                    item.model_dump(mode="json")
+                    for item in affect_transition.component_targets
+                ]
+            if isinstance(
+                affect_transition,
+                (InteriorAffectOpenTransition, InteriorAffectSupersedeTransition),
+            ):
+                peak_intensity_bp = max(
+                    (
+                        item.target_intensity_bp
+                        for item in affect_transition.component_targets
+                    ),
+                    default=0,
+                )
+                decay_object_ref = select_decay_object_ref(peak_intensity_bp)
+                affect_payload.update(
+                    {
+                        "decay_config": {
+                            "object_ref": decay_object_ref,
+                            "schema_version": STANDARD_DECAY_SCHEMA_VERSION,
+                            "payload_hash": "sha256:" + _digest(decay_object_ref),
+                        },
+                        "residue_config": {
+                            "object_ref": STANDARD_RESIDUE_OBJECT_REF,
+                            "schema_version": STANDARD_RESIDUE_SCHEMA_VERSION,
+                            "payload_hash": "sha256:"
+                            + _digest(STANDARD_RESIDUE_OBJECT_REF),
+                        },
+                    }
+                )
+            proposed_changes_list.append(
+                TypedChange(
+                    change_id=affect_change_id,
+                    kind="affect_transition",
+                    target_id=affect_episode_id,
+                    transition=affect_transition.operation,
+                    expected_entity_revision=expected_affect_revision,
+                    evidence_refs=character_interior_lineage.causal_source_refs,
+                    payload=CanonicalTypedPayload.from_value(
+                        payload_schema="affect_transition.v1",
+                        value=affect_payload,
+                    ),
+                )
+            )
+        proposed_changes: tuple[TypedChange, ...] = tuple(proposed_changes_list)
         decision = DecisionProposal(
             proposal_id=decision_proposal_id,
             trigger_ref=source_event.event_id,
             evaluated_world_revision=capsule.world_revision,
             evidence_refs=proposal_evidence_refs,
             proposed_changes=proposed_changes,
+            affect_decision=("propose" if affect_transition is not None else "no_change"),
             confidence=draft.confidence_bp,
             brief_rationale="private-reflection-draft:" + reflection_digest,
             behavior_tendency="reflect_privately",
@@ -3068,7 +3395,7 @@ class _PrivateImpressionInteriorAuthorityHandler:
             "confidence_bp",
             "expiry_condition",
         }
-        optional_fields = {"relationship_signal"}
+        optional_fields = {"relationship_signal", "affect_transition"}
         if not (expected <= set(payload) <= (expected | optional_fields)):
             raise ValueError("private impression transition has unsupported fields")
         raw_relationship_signal = payload.get("relationship_signal")
@@ -3077,6 +3404,14 @@ class _PrivateImpressionInteriorAuthorityHandler:
             if not isinstance(raw_relationship_signal, dict):
                 raise ValueError("private impression relationship_signal must be an object")
             relationship_signal = dict(raw_relationship_signal)
+        raw_affect_transition = payload.get("affect_transition")
+        affect_transition: InteriorAffectTransition | None = None
+        if raw_affect_transition is not None:
+            if not isinstance(raw_affect_transition, dict):
+                raise ValueError("private impression affect_transition must be an object")
+            affect_transition = _AFFECT_TRANSITION_ADAPTER.validate_python(
+                raw_affect_transition
+            )
         raw_draft = {
             "decision": payload["decision"],
             "predecessor_refs": payload["predecessor_refs"],
@@ -3126,6 +3461,69 @@ class _PrivateImpressionInteriorAuthorityHandler:
                 raise ValueError(
                     "private impression relationship_signal subject_ref is not authorized"
                 )
+        if affect_transition is not None:
+            pinned_affect_bounds = lower_bounds_from_projection(before)
+            pinned_affect_heads = _active_affect_capability(before)
+            if (
+                "affect_target_lower_bounds" in manifest.payload
+                and manifest.payload.get("affect_target_lower_bounds")
+                != pinned_affect_bounds.model_dump(mode="json")
+            ):
+                raise ValueError(
+                    "private impression affect_target_lower_bounds is not cursor exact"
+                )
+            if (
+                "active_affect_heads" in manifest.payload
+                and manifest.payload.get("active_affect_heads") != pinned_affect_heads
+            ):
+                raise ValueError(
+                    "private impression active_affect_heads is not cursor exact"
+                )
+            heads_by_id = {
+                item["episode_id"]: item
+                for item in pinned_affect_heads
+                if isinstance(item, dict) and isinstance(item.get("episode_id"), str)
+            }
+            if isinstance(affect_transition, InteriorAffectOpenTransition):
+                for target in affect_transition.component_targets:
+                    if target.target_intensity_bp < pinned_affect_bounds.minimum_for(
+                        target.dimension
+                    ):
+                        raise ValueError(
+                            "private impression affect target is below pinned lower bound"
+                        )
+            else:
+                head = heads_by_id.get(affect_transition.episode_id)
+                if head is None:
+                    raise ValueError(
+                        "private impression affect target head is not active"
+                    )
+                if isinstance(affect_transition, InteriorAffectUpdateTransition):
+                    components = {
+                        item["component_id"]: item
+                        for item in head["components"]
+                        if isinstance(item, dict)
+                        and isinstance(item.get("component_id"), str)
+                    }
+                    for target in affect_transition.component_targets:
+                        offered = components.get(target.component_id)
+                        if (
+                            offered is None
+                            or offered.get("dimension") != target.dimension
+                            or target.target_intensity_bp
+                            < offered.get("minimum_target_intensity_bp", 10_001)
+                        ):
+                            raise ValueError(
+                                "private impression affect component target is outside authority"
+                            )
+                elif isinstance(affect_transition, InteriorAffectSupersedeTransition):
+                    for target in affect_transition.component_targets:
+                        if target.target_intensity_bp < pinned_affect_bounds.minimum_for(
+                            target.dimension
+                        ):
+                            raise ValueError(
+                                "private impression affect successor target is below pinned lower bound"
+                            )
         lineage = request.author_lineage
         if lineage is None:
             raise ValueError("private impression transition lacks character author lineage")
@@ -3167,6 +3565,7 @@ class _PrivateImpressionInteriorAuthorityHandler:
             ),
             reflection_contract="character-interior-private-impression-transition.1",
             relationship_signal=relationship_signal,
+            affect_transition=affect_transition,
         )
     async def submit(
         self,
@@ -3191,6 +3590,7 @@ class _PrivateImpressionInteriorAuthorityHandler:
             character_interior_lineage=item.character_interior_lineage,
             reflection_contract=item.reflection_contract,
             relationship_signal=item.relationship_signal,
+            affect_transition=item.affect_transition,
         )
         return (accepted,)
 @dataclass(frozen=True, slots=True)
@@ -3206,6 +3606,7 @@ class _PreparedPrivateImpressionAuthority:
     character_interior_lineage: RecordedCharacterInteriorTurnLineage
     reflection_contract: str
     relationship_signal: dict[str, object] | None = None
+    affect_transition: InteriorAffectTransition | None = None
 async def _project(ledger):
     if getattr(ledger, "blocks_event_loop", False):
         return await asyncio.to_thread(ledger.project)

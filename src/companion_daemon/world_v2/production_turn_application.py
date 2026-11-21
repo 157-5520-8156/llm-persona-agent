@@ -255,6 +255,8 @@ from .private_impression_producer import (
     PrivateImpressionDrainPolicy,
     evaluate_private_impression_drain_gate,
 )
+from .ledger import ConcurrencyConflict, IdempotencyConflict
+from .self_expression_aftermath import SelfExpressionAftermathTriggerOpener
 from .random_authority import RandomDrawRecordedPayload
 from .memory_withdrawal_review import (
     MemoryWithdrawalReviewRunResult,
@@ -860,6 +862,7 @@ class WorldV2TurnApplication:
         recall_coordinator: RecallCoordinator | None = None,
         memory_index_maintenance: MemoryIndexMaintenance | None = None,
         style_memory_store: SQLiteStyleMemoryStore | None = None,
+        self_expression_aftermath_opener: SelfExpressionAftermathTriggerOpener | None = None,
         owned_deliberations: tuple[_AsyncCloseable, ...] = (),
     ) -> None:
         if not companion_actor_ref:
@@ -869,6 +872,7 @@ class WorldV2TurnApplication:
         self._companion_actor_ref = companion_actor_ref
         self._ledger = ledger
         self._style_memory_store = style_memory_store
+        self._self_expression_aftermath_opener = self_expression_aftermath_opener
         self._prehistory_memory = None
         self._prehistory_initialization_mode = prehistory_initialization_mode
         self._life_content_store = life_content_store
@@ -1874,6 +1878,11 @@ class WorldV2TurnApplication:
         | None
     ):
         await self._turns.reconcile_response_expectation_assessment()
+        if self._self_expression_aftermath_opener is not None:
+            try:
+                await self._self_expression_aftermath_opener.open_once()
+            except (ConcurrencyConflict, IdempotencyConflict):
+                pass
         try:
             return await self._turns.drain_background_once()
         finally:
@@ -3795,6 +3804,23 @@ def build_sqlite_world_v2_turn_application(
             ),
             private_impression_local_timezone=config.local_timezone,
         )
+        background_driver = getattr(character_interior, "_background_driver", None)
+        bound_private_impression = getattr(background_driver, "_private_impression", None)
+        if bound_private_impression is not None and hasattr(
+            bound_private_impression, "bind_affect_settlement"
+        ):
+            bound_private_impression.bind_affect_settlement(affect_acceptance)
+        purpose_faculties = set(character_interior.runtime_health()["purpose_faculties"])
+        self_expression_aftermath_opener = (
+            SelfExpressionAftermathTriggerOpener(
+                ledger=ledger,
+                owner_id=config.inner_state_settlement_owner,
+                actor_ref=config.companion_actor_ref,
+                target=config.reply_target,
+            )
+            if "world_stimulus_appraisal" in purpose_faculties
+            else None
+        )
         open_world_event = (
             OpenWorldEventRuntime(
                 ledger=ledger,
@@ -4255,6 +4281,7 @@ def build_sqlite_world_v2_turn_application(
             recall_coordinator=recall_coordinator,
             memory_index_maintenance=memory_index_maintenance,
             style_memory_store=style_memory_store,
+            self_expression_aftermath_opener=self_expression_aftermath_opener,
             owned_deliberations=(chat_deliberation,),
         )
     except Exception:

@@ -1407,6 +1407,10 @@ class _PrivateImpressionProposal(BaseModel):
         default=None,
         exclude_if=lambda value: value is None,
     )
+    affect_transition: InteriorAffectTransition | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
     @model_validator(mode="after")
     def transition_shape_is_closed(self) -> "_PrivateImpressionProposal":
         if len(self.source_refs) != len(set(self.source_refs)):
@@ -1982,6 +1986,11 @@ _FAILURE_DETAILS = {
     "world_stimulus_affect_target_outside_capability": (
         "An Affect target was absent from, or below, the exact cursor-pinned numeric "
         "capability. Choose no immediate Affect or author a complete legal replacement."
+    ),
+    "private_impression_affect_target_outside_capability": (
+        "An optional reflection affect_transition target was absent from, or below, "
+        "the exact cursor-pinned active_affect_heads / affect_target_lower_bounds capability. "
+        "Omit affect_transition (null) or author a complete legal replacement."
     ),
     "world_stimulus_relationship_subject_outside_capability": (
         "The relationship signal named a subject not offered by this exact capability."
@@ -2801,6 +2810,7 @@ class StructuredCharacterRoleFaculty:
                 "反刍允许随时间与累积相处真实演进——既可能是冷静后看到自己冲动处或发现早先执念已淡化，也可能是回头串联起几次被记住细节、说到做到、认真接住情绪的微小证据后忽然对对方改观（例如原本觉得他不靠谱，回头一想却发现这阵子其实挺实在，或发觉对他的在意/牵引已不同于普通熟人），也可能对照事实觉得仍属普通或更该保持距离；"
                 "若旧印记已过时、失真、与真实相处对不上或只是反复原地打转，请果断选 release（放下作废）或用 supersede/consolidate 按真实处境更新，切勿把昨天那句原话换个天数再抄一遍；"
                 "若这轮独处回味确实让你对某人的关系读法或慢变量产生了真实变化（无论正向升温、靠谱感回升、质性心动/偏爱，还是降温、失望、拉远距离），可在 proposals[0] 里按需附带可选字段 relationship_signal（填写 capability_manifest.payload.relationship_subject_refs 或 materials.relationship 中存在的精确 subject_ref、用第一人称大白话写的 signal_code 关系定性与 rationale_code 原因、persistence 选 session/durable、confidence_bp 及 suggested_deltas 六轴有符号增量；六轴范围为 0..10000 基点，阶段门槛大致在 2000/4500/7000 量级，单次 ±20 几乎未动，由你按真实改观或落差自主定幅度，正向与负向完全由你裁决；若无实质关系变化请省略 relationship_signal 或写 null）；"
+                "若独处回想后心头情绪本身也跟着真实起伏——比如越想越委屈/闷气/焦虑，或想通后松快释怀——可在 proposals[0] 按需附带可选字段 affect_transition（支持 open / update / resolve / supersede：update/resolve/supersede 须填写 capability_manifest.payload.active_affect_heads 中的精确 episode_id 与 component_id，open/update/supersede 的 target_intensity_bp 须满足 affect_target_lower_bounds）；无明显情绪变动请省略 affect_transition 或写 null；"
                 "若这属于会持续一段时间的真实牵挂或心结，expiry_condition 可选 until_counter_evidence 或 until_relationship_stage_changes；"
                 "若现有印象和关系读法都已贴合当下、心里没有真正的新变化，直接选 no_change。"
             )
@@ -4083,6 +4093,75 @@ class StructuredCharacterRoleFaculty:
                     ),
                     response_hash=response_hash,
                 )
+        if proposal.affect_transition is not None:
+            affect_transition = proposal.affect_transition
+            affect_capability = manifest.payload.get("affect_target_lower_bounds")
+            raw_bounds = (
+                affect_capability.get("bounds")
+                if isinstance(affect_capability, dict)
+                else None
+            )
+            minima = (
+                {
+                    item.get("dimension"): item.get("minimum_target_intensity_bp")
+                    for item in raw_bounds
+                    if isinstance(item, dict)
+                    and isinstance(item.get("dimension"), str)
+                    and isinstance(item.get("minimum_target_intensity_bp"), int)
+                }
+                if isinstance(raw_bounds, list)
+                else {}
+            )
+            raw_heads = manifest.payload.get("active_affect_heads")
+            heads = (
+                {
+                    item.get("episode_id"): item
+                    for item in raw_heads
+                    if isinstance(item, dict) and isinstance(item.get("episode_id"), str)
+                }
+                if isinstance(raw_heads, list)
+                else {}
+            )
+            invalid = False
+            if isinstance(affect_transition, InteriorAffectOpenTransition):
+                invalid = not minima or any(
+                    target.dimension not in minima
+                    or target.target_intensity_bp < minima[target.dimension]
+                    for target in affect_transition.component_targets
+                )
+            else:
+                head = heads.get(affect_transition.episode_id)
+                invalid = head is None
+                if not invalid and isinstance(
+                    affect_transition, InteriorAffectUpdateTransition
+                ):
+                    assert isinstance(head, dict)
+                    components = {
+                        item.get("component_id"): item
+                        for item in head.get("components", [])
+                        if isinstance(item, dict)
+                        and isinstance(item.get("component_id"), str)
+                    }
+                    invalid = any(
+                        (offered := components.get(target.component_id)) is None
+                        or offered.get("dimension") != target.dimension
+                        or target.target_intensity_bp
+                        < offered.get("minimum_target_intensity_bp", 10_001)
+                        for target in affect_transition.component_targets
+                    )
+                elif not invalid and isinstance(
+                    affect_transition, InteriorAffectSupersedeTransition
+                ):
+                    invalid = not minima or any(
+                        target.dimension not in minima
+                        or target.target_intensity_bp < minima[target.dimension]
+                        for target in affect_transition.component_targets
+                    )
+            if invalid:
+                cls._raise(
+                    "private_impression_affect_target_outside_capability",
+                    response_hash=response_hash,
+                )
     def _resolve_contract(self, request: _InteriorRoleRequest) -> PurposeDecisionContract:
         exact = self._contracts.get(request.purpose)
         if exact is None:
@@ -4928,6 +5007,14 @@ class StructuredCharacterRoleFaculty:
                     "shifts your reading or slow variables for a subject_ref in materials.relationship "
                     "(signal_code=first-person reading, rationale_code=concrete cause, "
                     "persistence=session|durable, confidence_bp=1..10000, suggested_deltas=6 signed axes)"
+                ),
+                "affect_transition": (
+                    "optional/nullable Affect lifecycle change when solitude reflection genuinely "
+                    "intensifies, softens, shifts, or resolves your feeling (operation=open|update|"
+                    "resolve|supersede; update/resolve/supersede must cite exact episode_id and "
+                    "component_id from capability_manifest.payload.active_affect_heads; targets "
+                    "must satisfy capability_manifest.payload.affect_target_lower_bounds; omit or "
+                    "write null when your affect did not shift)"
                 ),
             }
         if contract.purpose == "world_stimulus_appraisal":
