@@ -114,9 +114,12 @@ def select_recall_authority_bindings(
     return _canonical_bindings(tuple(binding for binding in candidates if binding.ref in required))
 _EPISODE_REF_PREFIX = "dialogue-episode:"
 _EPISODE_SESSION_GAP = timedelta(minutes=45)
-_EPISODE_MAX_LINES = 8
-_EPISODE_MAX_BINDINGS = 16
+_EPISODE_SOFT_PAUSE_GAP = timedelta(minutes=8)
+_EPISODE_MAX_LINES = 24
+_EPISODE_MAX_BINDINGS = 32
 _EPISODE_LINE_CHARACTERS = 260
+_EPISODE_MAX_CHARACTERS = 1_800
+_EPISODE_MAX_UTF8_BYTES = 4_500
 _RECALL_EXCERPT_CHARACTERS = 1024
 _EPISODE_PRIVACY_RANK = {"public": 0, "shareable": 1, "personal": 2, "private": 3, "withhold": 4}
 def _episode_line(item: RecentDialogueItem) -> str:
@@ -1074,42 +1077,134 @@ class RecallCorpusCompiler:
         actor_ref: str,
     ) -> list[RecallDocument]:
         ordered = sorted(lines, key=lambda row: (row[0].occurred_at, row[0].sequence, row[0].dialogue_id))
-        episode_max_lines = 24 if self._situational_resonance else _EPISODE_MAX_LINES
-        episode_max_bindings = 32 if self._situational_resonance else _EPISODE_MAX_BINDINGS
-        episode_max_chars = 2400 if self._situational_resonance else _RECALL_EXCERPT_CHARACTERS
+        episode_max_lines = _EPISODE_MAX_LINES
+        episode_max_bindings = _EPISODE_MAX_BINDINGS
+        episode_max_chars = _EPISODE_MAX_CHARACTERS
+        episode_max_utf8_bytes = _EPISODE_MAX_UTF8_BYTES
+        header = "一段聊天："
+        header_chars = len(header)
+        header_bytes = len(header.encode("utf-8"))
+
+        def _window_metrics(
+            rows: list[tuple[RecentDialogueItem, str, tuple[RecallSourceBinding, ...]]],
+        ) -> tuple[set[tuple[str, str]], int, int]:
+            w_bound: set[tuple[str, str]] = set()
+            w_chars = header_chars
+            w_bytes = header_bytes
+            for w_item, _w_ref, w_bindings in rows:
+                w_line = _episode_line(w_item)
+                w_bound.update((b.source_kind, b.ref) for b in w_bindings)
+                w_chars += 1 + len(w_line)
+                w_bytes += 1 + len(w_line.encode("utf-8"))
+            return w_bound, w_chars, w_bytes
+
+        def _best_internal_pause_split(
+            rows: list[tuple[RecentDialogueItem, str, tuple[RecallSourceBinding, ...]]],
+            incoming: tuple[RecentDialogueItem, str, tuple[RecallSourceBinding, ...]],
+        ) -> int | None:
+            min_prefix = max(6, len(rows) // 2)
+            best_idx: int | None = None
+            best_gap = _EPISODE_SOFT_PAUSE_GAP
+            for idx in range(min_prefix, len(rows)):
+                pause = rows[idx][0].occurred_at - rows[idx - 1][0].occurred_at
+                if pause < _EPISODE_SOFT_PAUSE_GAP:
+                    continue
+                prefix = rows[:idx]
+                suffix = [*rows[idx:], incoming]
+                if not any(r[0].speaker == "counterpart" for r in prefix):
+                    continue
+                if not any(r[0].speaker == "counterpart" for r in suffix):
+                    continue
+                s_bound, s_chars, s_bytes = _window_metrics(suffix)
+                if (
+                    len(suffix) > episode_max_lines
+                    or len(s_bound) > episode_max_bindings
+                    or s_chars > episode_max_chars
+                    or s_bytes > episode_max_utf8_bytes
+                ):
+                    continue
+                # Prefer the largest internal pause; tie-break by counterpart-starting suffix then later index.
+                is_better = (
+                    best_idx is None
+                    or pause > best_gap
+                    or (
+                        pause == best_gap
+                        and rows[idx][0].speaker == "counterpart"
+                        and rows[best_idx][0].speaker != "counterpart"
+                    )
+                )
+                if is_better:
+                    best_idx = idx
+                    best_gap = pause
+            return best_idx
+
         windows: list[tuple[str, list[tuple[RecentDialogueItem, str, tuple[RecallSourceBinding, ...]]]]] = []
         first_new_id = ""
         last_counterpart = None
         current: list[tuple[RecentDialogueItem, str, tuple[RecallSourceBinding, ...]]] = []
         bound: set[tuple[str, str]] = set()
-        characters = len("一段聊天：")
+        characters = header_chars
+        utf8_bytes = header_bytes
         for row in ordered:
             item, _speaker_ref, row_bindings = row
             identities = {(binding.source_kind, binding.ref) for binding in row_bindings}
+            line_text = _episode_line(item)
+            line_chars = 1 + len(line_text)
+            line_bytes = 1 + len(line_text.encode("utf-8"))
             gap = (
                 item.occurred_at - current[-1][0].occurred_at
                 if current else _EPISODE_SESSION_GAP
             )
-            if current and (
-                gap >= _EPISODE_SESSION_GAP
-                or len(current) >= episode_max_lines
-                or len(bound | identities) > episode_max_bindings
-                or characters + 1 + len(_episode_line(item)) > episode_max_chars
-            ):
-                windows.append((first_new_id, current))
+            hits_hard_ceiling = bool(
+                current
+                and (
+                    len(current) >= episode_max_lines
+                    or len(bound | identities) > episode_max_bindings
+                    or characters + line_chars > episode_max_chars
+                    or utf8_bytes + line_bytes > episode_max_utf8_bytes
+                )
+            )
+            if current and (gap >= _EPISODE_SESSION_GAP or hits_hard_ceiling):
                 if gap >= _EPISODE_SESSION_GAP:
+                    windows.append((first_new_id, current))
                     last_counterpart = None
-                carry = last_counterpart if item.speaker != "counterpart" else None
-                current = [carry] if carry is not None else []
-                bound = {(b.source_kind, b.ref) for _i, _r, bindings in current for b in bindings}
-                characters = len("一段聊天：") + sum(1 + len(_episode_line(i)) for i, _r, _b in current)
-                first_new_id = item.dialogue_id
+                    current = []
+                    bound = set()
+                    characters = header_chars
+                    utf8_bytes = header_bytes
+                    first_new_id = item.dialogue_id
+                else:
+                    split_idx = _best_internal_pause_split(current, row)
+                    if split_idx is not None:
+                        windows.append((first_new_id, current[:split_idx]))
+                        current = list(current[split_idx:])
+                        first_new_id = current[0][0].dialogue_id
+                        bound, characters, utf8_bytes = _window_metrics(current)
+                    else:
+                        windows.append((first_new_id, current))
+                        carry = last_counterpart if item.speaker != "counterpart" else None
+                        if carry is not None:
+                            candidate_seed = [carry, row]
+                            seed_bound, seed_chars, seed_bytes = _window_metrics(candidate_seed)
+                            if (
+                                len(seed_bound) <= episode_max_bindings
+                                and seed_chars <= episode_max_chars
+                                and seed_bytes <= episode_max_utf8_bytes
+                            ):
+                                current = [carry]
+                            else:
+                                current = []
+                        else:
+                            current = []
+                        bound, characters, utf8_bytes = _window_metrics(current)
+                        first_new_id = item.dialogue_id
             if not current:
                 first_new_id = item.dialogue_id
             current.append(row)
             if item.speaker == "counterpart":
                 last_counterpart = row
-            characters += 1 + len(_episode_line(item))
+            characters += line_chars
+            utf8_bytes += line_bytes
             bound |= identities
         if current:
             windows.append((first_new_id, current))

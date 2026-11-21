@@ -29,6 +29,9 @@ RECALL_RESULT_MAX_BYTES = 22_000
 RECALL_STORY_MODEL_READING_MAX_BYTES = 11_000
 RECALL_STORY_RESULT_MAX_BYTES = 22_000
 MAX_RECALL_QUERY_CHARACTERS = 1_024
+RecallTimeBucket = Literal["recent", "medium", "distant"]
+RECENT_TIME_BUCKET_MAX_DAYS = 7.0
+MEDIUM_TIME_BUCKET_MAX_DAYS = 30.0
 _PRIVACY_RANK: dict[PrivacyClass, int] = {
     "public": 0,
     "shareable": 1,
@@ -618,7 +621,7 @@ class _RecallIndexCore:
             )
         search_rows = tuple(row for row in eligible_rows if not row[0].context_only)
         features_by_id = {
-            document.document_id: _lexical_features(document.retrieval_text or document.text)
+            document.document_id: _recall_document_features(document.retrieval_text or document.text)
             for document, _ in search_rows
         }
         lexical_scores = _corpus_lexical_scores(
@@ -694,6 +697,14 @@ class _RecallIndexCore:
                 seed=query.accessibility_seed,
                 document_id=document.document_id,
             )
+            rerank_boost = 0
+            if lexical > 0 or dense >= self._dense_match_threshold_bp:
+                rerank = evaluate_chinese_rerank_eligibility(
+                    lexical_text,
+                    document.retrieval_text or document.text,
+                )
+                if rerank.eligible:
+                    rerank_boost = rerank.boost_bp
             score = max(
                 0,
                 min(
@@ -703,7 +714,7 @@ class _RecallIndexCore:
                         + (dense * 0.35 if dense >= self._dense_match_threshold_bp else 0)
                         + structured * 0.20
                         + temporal * 0.10
-                    ) + accessibility,
+                    ) + rerank_boost + accessibility,
                 ),
             )
             hit = RecallHit(
@@ -760,6 +771,50 @@ class _RecallIndexCore:
         seen_kinds: set[str] = set()
         seen_slices: set[str] = set()
         seen_subjects: set[str] = set()
+        seen_buckets: set[RecallTimeBucket] = set()
+        bucket_by_id: dict[str, RecallTimeBucket] = {
+            hit.document.document_id: document_time_bucket(hit.document, at=query.at)
+            for _, _, hit in ranked
+        }
+        top_score_bp = ranked[0][0] if ranked else 0
+        top_content_core_bp = (
+            max(
+                ranked[0][2].lexical_score_bp,
+                ranked[0][2].dense_score_bp
+                if ranked[0][2].dense_score_bp >= self._dense_match_threshold_bp
+                else 0,
+                ranked[0][2].structured_score_bp,
+            )
+            if ranked
+            else 0
+        )
+        time_bucketing_active = (
+            query.limit >= 3
+            and query.story_window is None
+            and query.episode_window is None
+            and query.occurred_from is None
+            and query.occurred_to is None
+        )
+        def _qualifies_for_bucket_reserve(entry: tuple[int, str, RecallHit]) -> bool:
+            score_val, _doc_id, cand_hit = entry
+            has_content_match = (
+                cand_hit.lexical_score_bp >= 1_000
+                or cand_hit.dense_score_bp >= self._dense_match_threshold_bp
+                or cand_hit.structured_score_bp >= 5_000
+            )
+            if not has_content_match:
+                return False
+            content_core = max(
+                cand_hit.lexical_score_bp,
+                cand_hit.dense_score_bp
+                if cand_hit.dense_score_bp >= self._dense_match_threshold_bp
+                else 0,
+                cand_hit.structured_score_bp,
+            )
+            return (
+                score_val >= max(2_000, top_score_bp - 1_500)
+                or content_core >= max(2_500, round(top_content_core_bp * 0.65))
+            )
         remaining = list(ranked)
         story_linked_anchor = next((
             entry
@@ -800,7 +855,8 @@ class _RecallIndexCore:
             cue_count = len(set(novel_groups))
             axes = (int(document.memory_kind not in seen_kinds)
                     + int(document.source_slice not in seen_slices)
-                    + int(bool(set(document.subject_refs) - seen_subjects)))
+                    + int(bool(set(document.subject_refs) - seen_subjects))
+                    + int(bucket_by_id[document.document_id] not in seen_buckets))
             return cue_count, axes
         ordered_for_selection_count = -1
         while remaining and len(selected) < query.limit:
@@ -834,6 +890,31 @@ class _RecallIndexCore:
                     remaining.remove(latest)
                     remaining.insert(0, latest)
                     break
+                if time_bucketing_active:
+                    missing_bucket_candidates: list[tuple[int, str, RecallHit]] = []
+                    for target_bucket in ("medium", "distant"):
+                        if target_bucket in seen_buckets:
+                            continue
+                        best_in_bucket = min(
+                            (
+                                entry
+                                for entry in remaining
+                                if bucket_by_id[entry[1]] == target_bucket
+                                and _qualifies_for_bucket_reserve(entry)
+                            ),
+                            key=lambda entry: (-entry[0], entry[1]),
+                            default=None,
+                        )
+                        if best_in_bucket is not None:
+                            missing_bucket_candidates.append(best_in_bucket)
+                    slots_left = query.limit - len(selected)
+                    if missing_bucket_candidates and slots_left <= len(missing_bucket_candidates):
+                        promoted = min(
+                            missing_bucket_candidates,
+                            key=lambda entry: (-entry[0], entry[1]),
+                        )
+                        remaining.remove(promoted)
+                        remaining.insert(0, promoted)
             _, _, hit = remaining.pop(0)
             if not add_if_within_budget(hit):
                 continue
@@ -841,6 +922,7 @@ class _RecallIndexCore:
             seen_kinds.add(document.memory_kind)
             seen_slices.add(document.source_slice)
             seen_subjects.update(document.subject_refs)
+            seen_buckets.add(bucket_by_id[document.document_id])
             for start, end, terms in groups_by_id[document.document_id]:
                 covered_spans.append((start, end))
                 covered_terms.update(terms)
@@ -1788,6 +1870,113 @@ _TOPICAL_LEXICAL_STOP_TERMS = _GENERIC_CONVERSATIONAL_NGRAMS | frozenset({
 })
 _GRAMMATICAL_PARTICLE_CHARS = tuple("的了吗呢吧啊呀")
 _PRONOUN_BOUNDARY_CHARS = ("我", "你", "他", "她", "咱")
+_CJK_MORPH_BRIDGE_CHARS = frozenset(
+    "的得地了过着把被给个只条张本杯顿场次份遍回块颗件支首部篇座家位点些吗呢吧啊呀这那我你他她它咱"
+)
+def _is_cjk_char(ch: str) -> bool:
+    codepoint = ord(ch)
+    return (
+        0x3400 <= codepoint <= 0x4DBF
+        or 0x4E00 <= codepoint <= 0x9FFF
+        or 0x3040 <= codepoint <= 0x30FF
+    )
+@lru_cache(maxsize=8192)
+def extract_cjk_morphological_features(text: str) -> frozenset[str]:
+    """General CJK particle-elided character-bigram expansion (zero topic lists).
+
+    Bridges colloquial Mandarin aspect/classifier/particle insertions such as
+    '买的书' <-> '买书' or '借给你的那把伞' <-> '借伞' using purely grammatical
+    function characters so Chinese queries match cleanly without dense embeddings.
+    """
+    normalized = unicodedata.normalize("NFKC", text).casefold()
+    morph_terms: set[str] = set()
+    clause_chars: list[str] = []
+
+    def _flush_clause() -> None:
+        if len(clause_chars) < 2:
+            return
+        # 1. Direct content-character projection (eliding grammatical/classifier/pronoun bridges)
+        content = "".join(ch for ch in clause_chars if ch not in _CJK_MORPH_BRIDGE_CHARS)
+        for idx in range(max(0, len(content) - 1)):
+            bg = content[idx : idx + 2]
+            if bg not in _TOPICAL_LEXICAL_STOP_TERMS:
+                morph_terms.add(f"morph:{bg}")
+        # 2. Single-particle skip bigrams inside the raw clause (e.g. X + 的/了/过/个 + Y -> XY)
+        raw_clause = "".join(clause_chars)
+        for idx in range(len(raw_clause) - 2):
+            left, mid, right = raw_clause[idx], raw_clause[idx + 1], raw_clause[idx + 2]
+            if (
+                mid in _CJK_MORPH_BRIDGE_CHARS
+                and left not in _CJK_MORPH_BRIDGE_CHARS
+                and right not in _CJK_MORPH_BRIDGE_CHARS
+            ):
+                bg = left + right
+                if bg not in _TOPICAL_LEXICAL_STOP_TERMS:
+                    morph_terms.add(f"morph:{bg}")
+
+    for ch in normalized:
+        if _is_cjk_char(ch):
+            clause_chars.append(ch)
+        else:
+            _flush_clause()
+            clause_chars.clear()
+    _flush_clause()
+    return frozenset(morph_terms)
+def _recall_document_features(text: str) -> frozenset[str]:
+    base = _lexical_features(text)
+    morph = extract_cjk_morphological_features(text)
+    return base | morph if morph else base
+@dataclass(frozen=True, slots=True)
+class ChineseRerankAssessment:
+    eligible: bool
+    has_cjk_query: bool
+    exact_topical_hits: int
+    morphological_hits: int
+    independent_span_hits: int
+    boost_bp: int
+def evaluate_chinese_rerank_eligibility(
+    query_text: str,
+    document_text: str,
+) -> ChineseRerankAssessment:
+    """Deterministic Chinese lexical/morphological rerank eligibility & bounded boost."""
+    if not query_text or not document_text:
+        return ChineseRerankAssessment(False, False, 0, 0, 0, 0)
+    has_cjk = any(_is_cjk_char(ch) for ch in query_text)
+    if not has_cjk:
+        return ChineseRerankAssessment(False, False, 0, 0, 0, 0)
+    topical_spans = tuple(
+        span for span in _topical_lexical_feature_spans(query_text)
+        if any(_is_cjk_char(ch) for ch in span[2])
+    )
+    doc_raw = _lexical_features(document_text)
+    doc_morph = extract_cjk_morphological_features(document_text)
+    query_morph = extract_cjk_morphological_features(query_text)
+    matched_groups = _matched_query_groups(topical_spans, doc_raw)
+    exact_terms = {
+        term
+        for _start, _end, terms in matched_groups
+        for term in terms
+    }
+    morph_overlap = query_morph & doc_morph
+    independent_hits = len(matched_groups)
+    eligible = bool(exact_terms or morph_overlap)
+    if not eligible:
+        return ChineseRerankAssessment(False, True, 0, 0, 0, 0)
+    trigram_hits = sum(1 for term in exact_terms if len(term) >= 3)
+    raw_boost = (
+        min(3, independent_hits) * 140
+        + min(3, trigram_hits) * 70
+        + min(3, len(morph_overlap)) * 55
+    )
+    boost_bp = max(0, min(600, raw_boost))
+    return ChineseRerankAssessment(
+        eligible=True,
+        has_cjk_query=True,
+        exact_topical_hits=len(exact_terms),
+        morphological_hits=len(morph_overlap),
+        independent_span_hits=independent_hits,
+        boost_bp=boost_bp,
+    )
 def _topical_lexical_feature_spans(text: str) -> tuple[tuple[int, int, str], ...]:
     raw_spans = _lexical_feature_spans(text)
     filtered = tuple(
@@ -1836,6 +2025,7 @@ def _corpus_lexical_scores(
 ) -> tuple[int, ...]:
     spans = _lexical_feature_spans(query_text)
     query = frozenset(term for _, _, term in spans)
+    morph_query = extract_cjk_morphological_features(query_text)
     topical_query = frozenset(term for _, _, term in _topical_lexical_feature_spans(query_text))
     has_topical_match = any(topical_query & document for document in documents)
     frequencies = {term: sum(term in document for document in documents) for term in query}
@@ -1847,6 +2037,14 @@ def _corpus_lexical_scores(
         for term, count in frequencies.items()
         if count
     }
+    morph_frequencies = {
+        term: sum(term in document for document in documents) for term in morph_query
+    }
+    morph_weights = {
+        term: math.log1p((len(documents) - count + 0.5) / (count + 0.5)) * 0.55
+        for term, count in morph_frequencies.items()
+        if count
+    }
     query_weight = max(1, sum(len(term) ** 2 for term in query))
     scores = []
     for document in documents:
@@ -1854,7 +2052,15 @@ def _corpus_lexical_scores(
         independent = _independent_match_terms(spans, document, weights)
         evidence = sum(weights[term] for term in sorted(independent))
         coverage = sum(len(term) ** 2 for term in overlap) / query_weight
-        scores.append(round(10_000 * max(coverage, evidence / (evidence + 1.0))))
+        morph_overlap = morph_query & document
+        if morph_overlap:
+            morph_evidence = sum(morph_weights[term] for term in sorted(morph_overlap))
+            evidence += morph_evidence
+            if not overlap:
+                # Pure morphological bridge match (e.g. '买的书' <-> '买书')
+                morph_cov = len(morph_overlap) / max(1, len(morph_query))
+                coverage = max(coverage, morph_cov * 0.65)
+        scores.append(min(10_000, round(10_000 * max(coverage, evidence / (evidence + 1.0)))))
     return tuple(scores)
 def _cosine(left: tuple[float, ...], right: tuple[float, ...]) -> float:
     if len(left) != len(right):
@@ -1865,6 +2071,34 @@ def _structured_score(query_refs: tuple[str, ...], document_refs: tuple[str, ...
         return 0
     overlap = len(set(query_refs) & set(document_refs))
     return min(10_000, round(overlap / len(set(query_refs)) * 10_000))
+def classify_recall_time_bucket(
+    *,
+    occurred_from: datetime,
+    occurred_to: datetime | None = None,
+    at: datetime,
+) -> RecallTimeBucket:
+    """Classify recall candidate age into deterministic recent/medium/distant buckets."""
+    end = occurred_to or occurred_from
+    age_days = max(0.0, (at - end).total_seconds() / 86_400.0)
+    if age_days <= RECENT_TIME_BUCKET_MAX_DAYS:
+        return "recent"
+    if age_days <= MEDIUM_TIME_BUCKET_MAX_DAYS:
+        return "medium"
+    return "distant"
+def document_time_bucket(
+    document: RecallDocument,
+    *,
+    at: datetime,
+) -> RecallTimeBucket:
+    intervals = _occurrence_intervals(document)
+    if intervals:
+        start, end = max(intervals, key=lambda interval: interval[1])
+        return classify_recall_time_bucket(occurred_from=start, occurred_to=end, at=at)
+    return classify_recall_time_bucket(
+        occurred_from=document.occurred_from,
+        occurred_to=document.occurred_to,
+        at=at,
+    )
 def _occurrence_intervals(document: RecallDocument) -> tuple[tuple[datetime, datetime], ...]:
     story = document.prehistory.story if document.prehistory is not None else None
     if story is not None:
@@ -1930,10 +2164,13 @@ def recall_result_hash(
         }
     )
 __all__ = [
+    "ChineseRerankAssessment",
     "InMemoryRecallIndex",
+    "MEDIUM_TIME_BUCKET_MAX_DAYS",
     "RECALL_INDEX_POLICY_VERSION",
     "RECALL_RESULT_MAX_BYTES",
     "RECALL_MODEL_READING_MAX_BYTES",
+    "RECENT_TIME_BUCKET_MAX_DAYS",
     "RecallCursor",
     "RecallDocument",
     "RecallEmbedding",
@@ -1943,7 +2180,12 @@ __all__ = [
     "RecallQuery",
     "RecallResult",
     "RecallSearchDiagnostic",
+    "RecallTimeBucket",
     "SQLiteRecallIndex",
+    "classify_recall_time_bucket",
+    "document_time_bucket",
+    "evaluate_chinese_rerank_eligibility",
+    "extract_cjk_morphological_features",
     "recall_query_hash",
     "recall_result_hash",
 ]

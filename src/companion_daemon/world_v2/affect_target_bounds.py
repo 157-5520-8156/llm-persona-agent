@@ -32,6 +32,22 @@ SUSTAINED_DECAY_OBJECT_REF = "policy:decay:sustained"
 SUSTAINED_DECAY_HALF_LIFE_SECONDS = 14_400
 DEEP_DECAY_OBJECT_REF = "policy:decay:deep"
 DEEP_DECAY_HALF_LIFE_SECONDS = 43_200
+HEART_WORRY_AFFECT_DIMENSIONS: frozenset[AffectDimension] = frozenset(
+    {"hurt", "resentment", "sadness", "loneliness"}
+)
+ACUTE_RESET_AFFECT_DIMENSIONS: frozenset[AffectDimension] = frozenset(
+    {"anger", "anxiety"}
+)
+POSITIVE_BUILDUP_AFFECT_DIMENSIONS: frozenset[AffectDimension] = frozenset(
+    {"warmth", "joy"}
+)
+HEART_WORRY_SUSTAINED_THRESHOLD_BP = 5_500
+HEART_WORRY_RUMINATION_FLOOR_BP = 4_200
+DAY_SCALE_DECAY_MIN_HALF_LIFE_SECONDS = 86_400
+DAY_SCALE_DECAY_DEFAULT_HALF_LIFE_SECONDS = 129_600
+DAY_SCALE_DECAY_MAX_HALF_LIFE_SECONDS = 172_800
+HYSTERESIS_GUARD_ENTER_BP = 4_500
+HYSTERESIS_GUARD_EXIT_BP = 2_800
 STANDARD_RESIDUE_OBJECT_REF = "policy:residue:standard"
 STANDARD_RESIDUE_SCHEMA_VERSION = "affect-residue.1"
 STANDARD_RESIDUE_BP = 500
@@ -41,7 +57,63 @@ def select_decay_object_ref(max_intensity_bp: int) -> str:
     if max_intensity_bp >= 2_500:
         return SUSTAINED_DECAY_OBJECT_REF
     return STANDARD_DECAY_OBJECT_REF
-def select_decay_half_life(max_intensity_bp: int) -> int:
+def select_heart_worry_half_life_seconds(
+    *,
+    dimension: str,
+    intensity_bp: int,
+    unresolved_cause: bool = False,
+    rumination_intensity: float = 0.0,
+    base_half_life_seconds: int | None = None,
+) -> int:
+    """Select day-scale (24-48h) half-life for heavy sustained heart-worry affects (N10).
+
+    Extends the existing 8-dim affect space (hurt/resentment/sadness/loneliness)
+    without introducing any dual-track PAD state. Falls back to the standard
+    1h/4h/12h ladder for ordinary or non-heart-worry states.
+    """
+    dim = str(dimension or "").strip().lower()
+    if intensity_bp >= 4_200:
+        ladder = DEEP_DECAY_HALF_LIFE_SECONDS
+    elif intensity_bp >= 2_500:
+        ladder = SUSTAINED_DECAY_HALF_LIFE_SECONDS
+    else:
+        ladder = STANDARD_DECAY_HALF_LIFE_SECONDS
+    selected = ladder
+    if dim in HEART_WORRY_AFFECT_DIMENSIONS:
+        rum = max(0.0, float(rumination_intensity))
+        if intensity_bp >= 7_200 or (
+            intensity_bp >= HEART_WORRY_SUSTAINED_THRESHOLD_BP
+            and unresolved_cause
+            and rum >= 0.55
+        ):
+            selected = DAY_SCALE_DECAY_MAX_HALF_LIFE_SECONDS
+        elif intensity_bp >= 6_200 or (
+            intensity_bp >= HEART_WORRY_SUSTAINED_THRESHOLD_BP
+            and (unresolved_cause or rum >= 0.45)
+        ):
+            selected = DAY_SCALE_DECAY_DEFAULT_HALF_LIFE_SECONDS
+        elif intensity_bp >= HEART_WORRY_SUSTAINED_THRESHOLD_BP or (
+            intensity_bp >= HEART_WORRY_RUMINATION_FLOOR_BP
+            and (unresolved_cause or rum >= 0.45)
+        ):
+            selected = DAY_SCALE_DECAY_MIN_HALF_LIFE_SECONDS
+    if base_half_life_seconds is not None and base_half_life_seconds > selected:
+        return int(base_half_life_seconds)
+    return selected
+def select_decay_half_life(
+    max_intensity_bp: int,
+    *,
+    dimension: str | None = None,
+    unresolved_cause: bool = False,
+    rumination_intensity: float = 0.0,
+) -> int:
+    if dimension is not None:
+        return select_heart_worry_half_life_seconds(
+            dimension=dimension,
+            intensity_bp=max_intensity_bp,
+            unresolved_cause=unresolved_cause,
+            rumination_intensity=rumination_intensity,
+        )
     if max_intensity_bp >= 4_200:
         return DEEP_DECAY_HALF_LIFE_SECONDS
     if max_intensity_bp >= 2_500:
@@ -163,13 +235,23 @@ def validate_model_authored_targets(
                 minimum=minimum,
             )
 __all__ = [
+    "ACUTE_RESET_AFFECT_DIMENSIONS",
     "AFFECT_DIMENSIONS",
     "AffectDimension",
     "AffectTargetBelowMinimumError",
     "AffectTargetDimensionLowerBound",
     "AffectTargetLowerBounds",
+    "DAY_SCALE_DECAY_DEFAULT_HALF_LIFE_SECONDS",
+    "DAY_SCALE_DECAY_MAX_HALF_LIFE_SECONDS",
+    "DAY_SCALE_DECAY_MIN_HALF_LIFE_SECONDS",
     "DEEP_DECAY_HALF_LIFE_SECONDS",
     "DEEP_DECAY_OBJECT_REF",
+    "HEART_WORRY_AFFECT_DIMENSIONS",
+    "HEART_WORRY_RUMINATION_FLOOR_BP",
+    "HEART_WORRY_SUSTAINED_THRESHOLD_BP",
+    "HYSTERESIS_GUARD_ENTER_BP",
+    "HYSTERESIS_GUARD_EXIT_BP",
+    "POSITIVE_BUILDUP_AFFECT_DIMENSIONS",
     "STANDARD_DECAY_DELAY_SECONDS",
     "STANDARD_DECAY_FLOOR_BP",
     "STANDARD_DECAY_HALF_LIFE_SECONDS",
@@ -181,6 +263,8 @@ __all__ = [
     "SUSTAINED_DECAY_HALF_LIFE_SECONDS",
     "SUSTAINED_DECAY_OBJECT_REF",
     "lower_bounds_from_projection",
+    "select_decay_half_life",
     "select_decay_object_ref",
+    "select_heart_worry_half_life_seconds",
     "validate_model_authored_targets",
 ]
