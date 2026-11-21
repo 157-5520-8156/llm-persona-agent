@@ -2,7 +2,7 @@ from __future__ import annotations
 from datetime import datetime
 import hashlib
 import json
-from typing import Callable, Mapping
+from typing import Callable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 from pydantic import ValidationError
 from ..deliberation import ModelInput, ModelOutput
@@ -502,4 +502,141 @@ class CharacterInteriorQQAttachmentPerceptionPort:
                 capability_ref=manifest.capability_ref,
             ),
         )
-__all__: list[str] = []
+def _parse_iso_dt(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None or dt.utcoffset() is None:
+        return None
+    return dt
+def _clean_perception_summary(value: object, *, max_len: int = 160) -> str:
+    text = " ".join(str(value or "").replace("「", "“").replace("」", "”").split()).strip()
+    if len(text) <= max_len:
+        return text
+    return text[:max_len].rstrip()
+def match_vision_perception_summary(
+    *,
+    attachment_ref: str,
+    perception_items: Sequence[object] | None,
+    recorded_at: str | None = None,
+    allow_single_unscoped_fallback: bool = False,
+    max_len: int = 160,
+) -> str:
+    if not isinstance(attachment_ref, str) or not attachment_ref.strip():
+        return ""
+    if not isinstance(perception_items, Sequence) or isinstance(perception_items, (str, bytes)):
+        return ""
+    ref = attachment_ref.strip()
+    vision_rows: list[Mapping[str, object]] = []
+    for item in perception_items:
+        if not isinstance(item, Mapping):
+            continue
+        for key in ("attachment_ref", "source_attachment_ref", "input_ref", "payload_ref"):
+            if str(item.get(key) or "").strip() == ref:
+                raw_text = (
+                    item.get("text")
+                    or item.get("subjective_summary")
+                    or item.get("licensed_summary")
+                    or item.get("summary")
+                    or item.get("description")
+                    or item.get("headline")
+                )
+                return _clean_perception_summary(raw_text, max_len=max_len)
+        analysis_kind = str(item.get("analysis_kind") or item.get("kind") or "").strip().lower()
+        if analysis_kind == "vision" or str(item.get("analysis_kind") or "").strip().lower() == "vision":
+            vision_rows.append(item)
+    if not vision_rows:
+        return ""
+    turn_dt = _parse_iso_dt(recorded_at)
+    if turn_dt is not None:
+        best_item: Mapping[str, object] | None = None
+        best_delta = 301.0
+        for item in vision_rows:
+            acc_dt = _parse_iso_dt(item.get("accepted_at") or item.get("recorded_at"))
+            if acc_dt is None:
+                continue
+            delta = (acc_dt - turn_dt).total_seconds()
+            if -30.0 <= delta <= 300.0 and abs(delta) < best_delta:
+                best_delta = abs(delta)
+                best_item = item
+        if best_item is not None:
+            raw_text = (
+                best_item.get("text")
+                or best_item.get("subjective_summary")
+                or best_item.get("licensed_summary")
+                or best_item.get("summary")
+                or best_item.get("description")
+                or best_item.get("headline")
+            )
+            return _clean_perception_summary(raw_text, max_len=max_len)
+    if allow_single_unscoped_fallback and len(vision_rows) == 1:
+        only = vision_rows[0]
+        raw_text = (
+            only.get("text")
+            or only.get("subjective_summary")
+            or only.get("licensed_summary")
+            or only.get("summary")
+            or only.get("description")
+            or only.get("headline")
+        )
+        return _clean_perception_summary(raw_text, max_len=max_len)
+    return ""
+def collectable_inbound_image_refs(
+    *,
+    recent_dialogue: Sequence[object] | None = None,
+    current_trigger_message: Mapping[str, object] | None = None,
+    perception_items: Sequence[object] | None = None,
+    max_items: int = 4,
+) -> tuple[dict[str, str], ...]:
+    if max_items <= 0:
+        return ()
+    candidates: list[tuple[str, str | None]] = []
+    if isinstance(current_trigger_message, Mapping):
+        trig_refs = current_trigger_message.get("attachment_refs")
+        trig_ts = (
+            str(current_trigger_message.get("recorded_at") or "").strip() or None
+        )
+        if isinstance(trig_refs, (list, tuple)):
+            for raw_ref in reversed(trig_refs):
+                if isinstance(raw_ref, str) and raw_ref.startswith("qq-attachment:image:"):
+                    candidates.append((raw_ref.strip(), trig_ts))
+    if isinstance(recent_dialogue, Sequence) and not isinstance(recent_dialogue, (str, bytes)):
+        for row in reversed(recent_dialogue):
+            if not isinstance(row, Mapping):
+                continue
+            speaker = str(row.get("speaker") or row.get("role") or "").strip().lower()
+            if speaker and speaker not in {"counterpart", "user", "he", "she", "对方", "他"}:
+                continue
+            row_refs = row.get("attachment_refs")
+            if not isinstance(row_refs, (list, tuple)) or not row_refs:
+                continue
+            row_ts = str(row.get("recorded_at") or row.get("created_at") or "").strip() or None
+            for raw_ref in reversed(row_refs):
+                if isinstance(raw_ref, str) and raw_ref.startswith("qq-attachment:image:"):
+                    candidates.append((raw_ref.strip(), row_ts))
+    results: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for idx, (ref, ts) in enumerate(candidates):
+        if ref in seen:
+            continue
+        seen.add(ref)
+        summary = match_vision_perception_summary(
+            attachment_ref=ref,
+            perception_items=perception_items,
+            recorded_at=ts,
+            allow_single_unscoped_fallback=(idx == 0),
+        )
+        entry: dict[str, str] = {"attachment_ref": ref}
+        if summary:
+            entry["summary"] = summary
+        results.append(entry)
+        if len(results) >= max_items:
+            break
+    return tuple(results)
+__all__: list[str] = [
+    "collectable_inbound_image_refs",
+    "match_vision_perception_summary",
+]

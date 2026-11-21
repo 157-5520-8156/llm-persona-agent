@@ -143,6 +143,65 @@ def _build_doubao_inline_cot_text(raw_text: str, acting_cue: str, spoken_text: s
         if joined:
             return joined
     return spoken_text
+_COT_SEGMENT_SPLIT_RE = re.compile(r"(<cot\s+text=[^>]+>|</cot>)", re.IGNORECASE)
+_ASCII_ELLIPSIS_RE = re.compile(r"(?:\.{3,}|…{2,}|·{3,}|。{2,})")
+_SPOKEN_DASH_PAUSE_RE = re.compile(r"\s*(?:——+|--+)\s*")
+_MARKDOWN_INLINE_RE = re.compile(r"`([^`\n]+)`|\*\*([^*\n]+)\*\*|__([^_\n]+)__")
+def _normalize_plain_spoken_segment(segment: str) -> str:
+    out = _MARKDOWN_INLINE_RE.sub(lambda m: m.group(1) or m.group(2) or m.group(3) or "", segment)
+    out = _ASCII_ELLIPSIS_RE.sub("……", out)
+    out = _SPOKEN_DASH_PAUSE_RE.sub("……", out)
+    out = re.sub(r"[ \t\r\n]+", " ", out)
+    out = re.sub(r"\s*([，,。！？；…])\s*", r"\1", out)
+    out = re.sub(r"[，,]{2,}", "，", out)
+    return out.strip()
+def normalize_spoken_pauses_for_doubao(text: str) -> str:
+    if not isinstance(text, str) or not text.strip():
+        return ""
+    parts = _COT_SEGMENT_SPLIT_RE.split(text.strip())
+    rebuilt: list[str] = []
+    for part in parts:
+        if not part:
+            continue
+        if _COT_SEGMENT_SPLIT_RE.fullmatch(part):
+            rebuilt.append(part)
+        else:
+            rebuilt.append(_normalize_plain_spoken_segment(part))
+    return "".join(rebuilt).strip()
+def prepare_doubao_spoken_payload(
+    raw_text: str,
+    *,
+    is_cloned_speaker: bool = True,
+) -> dict[str, object]:
+    acting_cue, spoken_text = _extract_acting_cue_and_spoken_text(raw_text)
+    normalized_spoken = normalize_spoken_pauses_for_doubao(spoken_text)
+    if is_cloned_speaker:
+        raw_effective = _build_doubao_inline_cot_text(
+            raw_text or normalized_spoken,
+            acting_cue,
+            normalized_spoken,
+        )
+        effective_text = normalize_spoken_pauses_for_doubao(raw_effective) or normalized_spoken
+    else:
+        effective_text = normalized_spoken
+    has_inline_cot = "<cot " in effective_text
+    context_instruction = (
+        ""
+        if (is_cloned_speaker and has_inline_cot)
+        else _build_doubao_context_instruction(
+            acting_cue,
+            normalized_spoken,
+            is_cloned_speaker=is_cloned_speaker,
+        )
+    )
+    return {
+        "acting_cue": acting_cue,
+        "spoken_text": normalized_spoken,
+        "effective_text": effective_text,
+        "has_inline_cot": has_inline_cot,
+        "use_tag_parser": bool(is_cloned_speaker and has_inline_cot),
+        "context_instruction": context_instruction,
+    }
 def clean_spoken_text_for_tts(text: str) -> str:
     _, spoken = _extract_acting_cue_and_spoken_text(text)
     return spoken
@@ -727,7 +786,7 @@ def _build_doubao_context_instruction(
         elif has_sigh:
             tone_desc = "略带疲惫、轻轻叹气又温柔松弛"
         else:
-            tone_desc = "温柔松弛、像跟亲近的人私聊一样自然"
+            tone_desc = "温柔松弛、像跟亲近的人发手机私聊语音一样自然带轻微呼吸停顿"
     else:
         tone_desc = re.sub(r"^(?:请用|用)", "", cue).strip()
         tone_desc = re.sub(r"(?:的语气(?:说话|说|演绎下面这句话)?|说话|说)$", "", tone_desc).strip()
@@ -976,11 +1035,12 @@ async def _synthesize_via_doubao_seed_tts(
         else:
             headers["X-Api-Key"] = api_key
         cloned_mode = is_cloned_speaker or res_id in {"seed-icl-2.0", "volc.seedicl.default"}
-        effective_text = (
-            _build_doubao_inline_cot_text(raw_voice_text or spoken_text, acting_cue, spoken_text)
-            if cloned_mode and res_id in {"seed-icl-2.0", "volc.seedicl.default"}
-            else spoken_text
+        supports_inline_cot = cloned_mode and res_id in {"seed-icl-2.0", "volc.seedicl.default"}
+        prepared = prepare_doubao_spoken_payload(
+            raw_voice_text or spoken_text,
+            is_cloned_speaker=supports_inline_cot,
         )
+        effective_text = str(prepared["effective_text"] or "") or normalize_spoken_pauses_for_doubao(spoken_text)
         req_params: dict[str, Any] = {
             "text": effective_text,
             "speaker": voice_name,
@@ -990,7 +1050,7 @@ async def _synthesize_via_doubao_seed_tts(
             },
         }
         if res_id in {"seed-tts-2.0", "seed-icl-2.0", "volc.seedicl.default"}:
-            has_inline_cot = "<cot " in effective_text
+            has_inline_cot = bool(prepared["has_inline_cot"]) and supports_inline_cot
             additions_payload: dict[str, Any] = {
                 "disable_markdown_filter": True,
             }
@@ -999,18 +1059,17 @@ async def _synthesize_via_doubao_seed_tts(
                 if has_inline_cot:
                     additions_payload["use_tag_parser"] = True
                 else:
-                    additions_payload["context_texts"] = [
-                        _build_doubao_context_instruction(
-                            acting_cue,
-                            spoken_text,
-                            is_cloned_speaker=True,
-                        )
-                    ]
+                    ctx_inst = str(prepared["context_instruction"] or "") or _build_doubao_context_instruction(
+                        acting_cue,
+                        str(prepared["spoken_text"] or spoken_text),
+                        is_cloned_speaker=True,
+                    )
+                    additions_payload["context_texts"] = [ctx_inst]
             else:
                 additions_payload["context_texts"] = [
                     _build_doubao_context_instruction(
                         acting_cue,
-                        spoken_text,
+                        str(prepared["spoken_text"] or spoken_text),
                         is_cloned_speaker=False,
                     )
                 ]
@@ -1026,7 +1085,16 @@ async def _synthesize_via_doubao_seed_tts(
             timeout=18.0,
         ) as resp:
             if resp.status_code != 200:
-                _LOG.warning("Doubao TTS (%s) returned status=%s", res_id, resp.status_code)
+                try:
+                    err_body = (await resp.aread()).decode("utf-8", errors="ignore")[:240]
+                except Exception:
+                    err_body = ""
+                _LOG.warning(
+                    "Doubao TTS (%s) returned status=%s body=%s",
+                    res_id,
+                    resp.status_code,
+                    err_body,
+                )
                 continue
             async for line in resp.aiter_lines():
                 if not line or not line.strip():
@@ -1622,6 +1690,8 @@ __all__ = [
     "clean_spoken_text_for_tts",
     "enrich_qq_fragment_with_voice_message",
     "extract_voice_tag_and_clean_text",
+    "normalize_spoken_pauses_for_doubao",
+    "prepare_doubao_spoken_payload",
     "recent_delivered_voice_notes",
     "resolve_delivered_voice_audio_path",
     "synthesize_companion_voice_note",

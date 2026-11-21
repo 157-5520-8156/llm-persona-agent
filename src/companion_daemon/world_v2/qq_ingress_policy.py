@@ -216,11 +216,23 @@ class _StoredBatch:
     batch: QQIngressBatch
     outcome_status: str | None = None
     action_id: str | None = None
+_SYNTHETIC_NOTICE_ID_PREFIXES = (
+    "qq-friend-recall:",
+    "notice:",
+    "qq-input-status:",
+    "qq-coalesced:",
+)
+def _is_synthetic_notice_source_id(source_event_id: str) -> bool:
+    return source_event_id.startswith(_SYNTHETIC_NOTICE_ID_PREFIXES)
 def _build_batch(
     records: Sequence[_StoredFragment], *, catalog: QQIngressPolicyCatalog
 ) -> QQIngressBatch:
     ordered = sorted(records, key=lambda item: (item.fragment.observed_at, item.fragment.source_event_id))
     source_ids = tuple(item.fragment.source_event_id for item in ordered)
+    real_source_ids = tuple(
+        sid for sid in source_ids if not _is_synthetic_notice_source_id(sid)
+    )
+    reaction_target_id = real_source_ids[-1] if real_source_ids else source_ids[-1]
     recipient_id = ordered[0].fragment.recipient_id
     identity = _digest({"recipient_id": recipient_id, "sources": source_ids, "policy": catalog.digest})
     batch_id = f"qq-ingress-batch:{identity}"
@@ -228,13 +240,13 @@ def _build_batch(
     attachment_refs = tuple(
         ref for item in ordered for ref in item.fragment.attachment_refs
     )
-    metadata = {
+    metadata: dict[str, object] = {
         "schema_version": "world-v2-qq-coalescing.2",
         "policy_version": catalog.version,
         "policy_digest": catalog.digest,
         "batch_id": batch_id,
         "source_event_ids": list(source_ids),
-        "reaction_target_message_id": source_ids[-1],
+        "reaction_target_message_id": reaction_target_id,
         "source_payload_hashes": [item.fragment.payload_hash for item in ordered],
         "content_shapes": [item.fragment.content_shape for item in ordered],
         "continuity_signals": [item.fragment.continuity_signal for item in ordered],
@@ -258,6 +270,22 @@ def _build_batch(
         "window_opened_at": min(item.received_at for item in ordered).isoformat(),
         "window_closed_at": min(item.due_at for item in ordered).isoformat(),
     }
+    if not real_source_ids:
+        metadata["reaction_target_is_synthetic"] = True
+    friend_recall_ids = [
+        item.fragment.source_event_id.removeprefix("qq-friend-recall:")
+        for item in ordered
+        if item.fragment.source_event_id.startswith("qq-friend-recall:")
+    ]
+    if friend_recall_ids:
+        metadata["friend_recall_message_ids"] = friend_recall_ids
+        if any(
+            item.fragment.source_event_id.startswith("qq-friend-recall:")
+            and item.fragment.reply_ref is None
+            and "撤回前未读" in str(item.fragment.text or "")
+            for item in ordered
+        ):
+            metadata["friend_recall_unread"] = True
     if not metadata["sticker_refs"]:
         metadata.pop("sticker_provider_labels", None)
     if len(texts) > 1:

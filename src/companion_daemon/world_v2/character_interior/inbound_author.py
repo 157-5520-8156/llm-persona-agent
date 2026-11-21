@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from hashlib import sha256
 import json
 import logging
+from pathlib import Path
 from typing import Any, NamedTuple, NoReturn
 from companion_daemon.llm import (
     ProviderToolIdentityError,
@@ -50,7 +51,12 @@ from .inbound_appraisal_wire import (
     _appraisal_draft_messages,
     _proposal_from_draft as materialize_appraisal_draft,
 )
-from .inbound_tool_contract import InboundToolContract, InboundToolContracts
+from .inbound_tool_contract import (
+    CollectStickerRequest,
+    InboundToolContract,
+    InboundToolContracts,
+    extract_collect_sticker_requests_from_raw_tool_args,
+)
 from .inbound_prompt import (
     compact_atomic_slim_system_prompt,
     compact_atomic_system_prompt,
@@ -316,6 +322,8 @@ class _InboundCharacterAuthor:
         decoupled_replyer_enabled: bool = False,
         nl_first_inbound: bool = False,
         unified_impulse_enabled: bool = False,
+        sticker_vault_dir: Path | None = None,
+        attachment_archive: object | None = None,
         **_unused: object,
     ) -> None:
         del _unused
@@ -330,6 +338,8 @@ class _InboundCharacterAuthor:
         self._decoupled_replyer_enabled = bool(decoupled_replyer_enabled)
         self._nl_first_inbound = bool(nl_first_inbound)
         self._unified_impulse_enabled = bool(unified_impulse_enabled)
+        self._sticker_vault_dir = sticker_vault_dir
+        self._attachment_archive = attachment_archive
         if ordinary_text_review_mode not in {"blocking", "sampled"}:
             raise ValueError("unknown ordinary text review mode")
         if ordinary_text_review_mode == "sampled" and (not whole_candidate_mode or visible_source_review_version != "25"):
@@ -1785,6 +1795,7 @@ class _InboundCharacterAuthor:
             from .slim_native_core import prompt
             messages[0]["content"] = prompt(messages[0]["content"])
         reference_bindings = None
+        displayed: dict[str, object] | None = None
         if not preserve_legacy_authoring:
             from ..model_context_reading import context_reading_scope, present_context_evidence
             displayed = json.loads(messages[1]["content"])
@@ -1905,6 +1916,7 @@ class _InboundCharacterAuthor:
         usage: ModelUsageProvenance | None = None
         returned_candidate_audit: AuthoredCandidateInvocationAudit | None = None
         forced_transport_error: ValueError | None = None
+        pending_collect_stickers: tuple[CollectStickerRequest, ...] = ()
         exact_request_emission = bool(getattr(provider, "reports_exact_request_emission", False))
         if not exact_request_emission:
             mark_first_role_provider_entry(winning_provider_identity.model_call_id)
@@ -2025,16 +2037,24 @@ class _InboundCharacterAuthor:
                             ModelUsageProvenance.model_validate(p2_usage_raw),
                             request.call_id,
                         )
-                    raw = cognition_contract.unwrap(
-                        expand_inbound_arguments(outer_slim_json, reference_bindings)
+                    expanded_nl_args = expand_inbound_arguments(
+                        outer_slim_json, reference_bindings
                     )
+                    pending_collect_stickers = extract_collect_sticker_requests_from_raw_tool_args(
+                        expanded_nl_args
+                    )
+                    raw = cognition_contract.unwrap(expanded_nl_args)
                 except ValueError as exc:
                     raw = raw_nl_pass1
                     forced_transport_error = exc
             elif use_forced_tool and transport_provider is None:
                 try:
                     from ..reference_wire import expand_inbound_arguments
-                    raw = cognition_contract.unwrap(expand_inbound_arguments(raw, reference_bindings))
+                    expanded_tool_args = expand_inbound_arguments(raw, reference_bindings)
+                    pending_collect_stickers = extract_collect_sticker_requests_from_raw_tool_args(
+                        expanded_tool_args
+                    )
+                    raw = cognition_contract.unwrap(expanded_tool_args)
                 except ValueError as exc:
                     forced_transport_error = exc
             if not exact_request_emission:
@@ -2333,9 +2353,13 @@ class _InboundCharacterAuthor:
                                     request.call_id,
                                 )
                             from ..reference_wire import expand_inbound_arguments
-                            raw = cognition_contract.unwrap(
-                                expand_inbound_arguments(outer_fup_json, reference_bindings)
+                            expanded_fup_nl = expand_inbound_arguments(
+                                outer_fup_json, reference_bindings
                             )
+                            pending_collect_stickers = extract_collect_sticker_requests_from_raw_tool_args(
+                                expanded_fup_nl
+                            )
+                            raw = cognition_contract.unwrap(expanded_fup_nl)
                         except ValueError as exc:
                             raw = raw_fup
                             forced_transport_error = exc
@@ -2360,7 +2384,12 @@ class _InboundCharacterAuthor:
                             raise ValueError("metered paired recall result must be (text, usage)")
                         raw, usage_raw = result
                         if callable(followup_unwrap):
-                            raw = followup_unwrap(raw)
+                            from ..reference_wire import expand_inbound_arguments
+                            expanded_fup = expand_inbound_arguments(raw, reference_bindings)
+                            pending_collect_stickers = extract_collect_sticker_requests_from_raw_tool_args(
+                                expanded_fup
+                            )
+                            raw = followup_unwrap(expanded_fup)
                         second_usage = ModelUsageProvenance.model_validate(usage_raw)
                     else:
                         complete_json = getattr(provider, "complete_json", None)
@@ -2381,7 +2410,12 @@ class _InboundCharacterAuthor:
                             else provider.complete(followup, temperature=self._temperature)
                         )
                         if callable(followup_unwrap):
-                            raw = followup_unwrap(raw)
+                            from ..reference_wire import expand_inbound_arguments
+                            expanded_fup = expand_inbound_arguments(raw, reference_bindings)
+                            pending_collect_stickers = extract_collect_sticker_requests_from_raw_tool_args(
+                                expanded_fup
+                            )
+                            raw = followup_unwrap(expanded_fup)
             usage = _combine_usage(usage, second_usage, request.call_id)
             prior_presentation_count = len(presented_prefetch_traces)
             presented_prefetch_traces = append_presented_prefetch(
@@ -2616,6 +2650,7 @@ class _InboundCharacterAuthor:
         violation: str | None = None
         violation_object: object | None = None
         authored_field_violation = False
+        observed_inbound_images: dict[str, str] = {}
         try:
             materialized_expression = materialize_expression_draft(
                 raw=expression_raw,
@@ -2635,6 +2670,18 @@ class _InboundCharacterAuthor:
                 appraisal_proposal=appraisal_proposal,
                 expression_proposal=materialized_expression,
             )
+            if pending_collect_stickers:
+                observed_inbound_images = self._observed_inbound_image_refs(
+                    request=expression_request,
+                    displayed=displayed if isinstance(displayed, Mapping) else None,
+                    reference_bindings=reference_bindings,
+                )
+                for sticker_req in pending_collect_stickers:
+                    if sticker_req.attachment_ref not in observed_inbound_images:
+                        raise ValueError(
+                            f"collect_sticker 的 attachment_ref ({sticker_req.attachment_ref}) "
+                            "不在本轮或近期收到的对方图片中，不能编造图片引用。"
+                        )
         except (TypeError, ValueError) as exc:
             violation = str(exc)
             violation_object = exc
@@ -2677,6 +2724,11 @@ class _InboundCharacterAuthor:
                 failure_detail="这一轮缺少 appraisal_draft。full_turn 请写 protocol/appraisal_draft/events；reply_only 可把心情写在 felt。",
             )
         if expression_valid:
+            if pending_collect_stickers:
+                self._persist_collected_stickers(
+                    pending_collect_stickers,
+                    observed_summaries=observed_inbound_images,
+                )
             self._terminal_authored_expression_combined.discard(_cache_key(expression_request))
             pending_expression = _PendingExpression(
                 raw=expression_raw,
@@ -2756,6 +2808,133 @@ class _InboundCharacterAuthor:
             ),
             **_ensure_reselection_detail(extra),
         )
+    def _observed_inbound_image_refs(
+        self,
+        *,
+        request: ModelInput,
+        displayed: Mapping[str, object] | None,
+        reference_bindings: Mapping[str, object] | None = None,
+    ) -> dict[str, str]:
+        from .qq_attachment_perception import (
+            collectable_inbound_image_refs,
+            match_vision_perception_summary,
+        )
+
+        def _resolve_ref(token: object) -> str:
+            if not isinstance(token, str):
+                return ""
+            val = token.strip()
+            if isinstance(reference_bindings, Mapping):
+                entries = reference_bindings.get("entries")
+                lookup = entries if isinstance(entries, Mapping) else reference_bindings
+                resolved = lookup.get(val)
+                if isinstance(resolved, str) and resolved.strip():
+                    return resolved.strip()
+            return val
+
+        observed: dict[str, str] = {}
+        perception_items: list[object] = []
+        recent_dialogue_rows: list[object] = []
+        try:
+            raw_ctx = json.loads(request.model_content_json)
+        except (TypeError, ValueError):
+            raw_ctx = None
+        if isinstance(raw_ctx, Mapping):
+            snap = raw_ctx.get("inner_life_snapshot")
+            mats = snap.get("materials") if isinstance(snap, Mapping) else raw_ctx.get("materials")
+            if isinstance(mats, Mapping):
+                raw_perc = mats.get("perception")
+                if isinstance(raw_perc, list):
+                    perception_items.extend(raw_perc)
+                raw_diag = mats.get("recent_dialogue")
+                if isinstance(raw_diag, list):
+                    recent_dialogue_rows.extend(raw_diag)
+                elif isinstance(raw_diag, Mapping):
+                    if isinstance(raw_diag.get("stable_turns"), list):
+                        recent_dialogue_rows.extend(raw_diag["stable_turns"])
+                    if isinstance(raw_diag.get("volatile_last_turn"), Mapping):
+                        recent_dialogue_rows.append(raw_diag["volatile_last_turn"])
+        cur_trig_mapping: dict[str, object] = {}
+        trig = request.trigger_message
+        if trig is not None and trig.attachment_refs:
+            cur_trig_mapping["attachment_refs"] = list(trig.attachment_refs)
+            if trig.observed_at is not None:
+                cur_trig_mapping["recorded_at"] = trig.observed_at.isoformat()
+        if isinstance(displayed, Mapping):
+            disp_trig = displayed.get("current_trigger_message")
+            if isinstance(disp_trig, Mapping):
+                disp_refs = disp_trig.get("attachment_refs")
+                if isinstance(disp_refs, (list, tuple)):
+                    merged_refs = list(cur_trig_mapping.get("attachment_refs") or ())
+                    for r in disp_refs:
+                        rr = _resolve_ref(r)
+                        if rr.startswith("qq-attachment:image:") and rr not in merged_refs:
+                            merged_refs.append(rr)
+                    cur_trig_mapping["attachment_refs"] = merged_refs
+                copres = disp_trig.get("shared_copresence_focus")
+                if isinstance(copres, Mapping):
+                    cref = _resolve_ref(copres.get("attachment_ref"))
+                    if cref.startswith("qq-attachment:image:"):
+                        observed[cref] = str(copres.get("focus") or "").strip()
+        for item in collectable_inbound_image_refs(
+            recent_dialogue=recent_dialogue_rows,
+            current_trigger_message=cur_trig_mapping or None,
+            perception_items=perception_items or None,
+            max_items=16,
+        ):
+            ref = item["attachment_ref"]
+            if ref not in observed or not observed[ref]:
+                observed[ref] = item.get("summary", "")
+        if trig is not None:
+            for ref in trig.attachment_refs:
+                if isinstance(ref, str) and ref.startswith("qq-attachment:image:") and ref not in observed:
+                    observed[ref] = match_vision_perception_summary(
+                        attachment_ref=ref,
+                        perception_items=perception_items or None,
+                        allow_single_unscoped_fallback=True,
+                    )
+        return observed
+
+    def _persist_collected_stickers(
+        self,
+        requests: tuple[CollectStickerRequest, ...],
+        *,
+        observed_summaries: Mapping[str, str],
+    ) -> None:
+        from ..sticker_vault import collect_sticker_from_attachment
+
+        for req in requests:
+            try:
+                kwargs: dict[str, object] = {
+                    "source_image_ref": req.attachment_ref,
+                    "sticker_note": req.sticker_note,
+                    "mood_tag": req.mood_tag,
+                    "vl_description": observed_summaries.get(req.attachment_ref, ""),
+                }
+                if self._attachment_archive is not None:
+                    kwargs["archive"] = self._attachment_archive
+                if self._sticker_vault_dir is not None:
+                    kwargs["vault_dir"] = self._sticker_vault_dir
+                entry = collect_sticker_from_attachment(**kwargs)
+                if entry is not None:
+                    logger.info(
+                        "character collected inbound sticker option_id=%s ref=%s mood=%s",
+                        entry.option_id,
+                        req.attachment_ref,
+                        req.mood_tag or "-",
+                    )
+                else:
+                    logger.debug(
+                        "collect_sticker skipped (archived image unavailable) ref=%s",
+                        req.attachment_ref,
+                    )
+            except Exception:
+                logger.warning(
+                    "collect_sticker persistence failed ref=%s",
+                    req.attachment_ref,
+                    exc_info=True,
+                )
+
     def _remember_failed_expression(
         self,
         key: tuple[str, ...],
