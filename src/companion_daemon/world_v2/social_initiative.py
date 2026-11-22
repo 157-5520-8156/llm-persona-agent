@@ -2446,33 +2446,110 @@ class SocialInitiativeCompiler:
         ):
             if process.state != "terminal":
                 continue
-            if process.runtime_outcome_ref == "proactive:silent":
+            outcome = str(getattr(process, "runtime_outcome_ref", "") or "")
+            if outcome == "proactive:silent":
                 streak += 1
                 continue
-            break
+            if outcome.startswith("proactive:authorized:"):
+                break
+            # Technical failures (e.g. proactive:source-binding-invalid) are not a
+            # character decision to speak and must not erase a silent-restraint streak.
+            continue
         return streak
+    def _morning_shared_outreach_release_at(
+        self, projection, logical_time: datetime
+    ) -> datetime:
+        """Organic, replay-safe non-clockwork morning release time (08:23..11:35 local).
+
+        Respects the character's 00:00-08:00 night_rest routine and prevents the
+        overnight dam from bursting at exact 07:00:00 every morning like an alarm.
+        """
+        tz = ZoneInfo(self._policy.local_timezone)
+        local_dt = logical_time.astimezone(tz)
+        world_id = str(getattr(projection, "world_id", "") or "world")
+        seed = f"morning-release.1:{world_id}:{local_dt.date().isoformat()}"
+        digest_int = int(hashlib.sha256(seed.encode("utf-8")).hexdigest()[:8], 16)
+        offset_minutes = 23 + (digest_int % 193)  # 08:23 .. 11:35 local
+        hour = 8 + (offset_minutes // 60)
+        minute = offset_minutes % 60
+        return local_dt.replace(
+            hour=hour,
+            minute=minute,
+            second=0,
+            microsecond=0,
+        ).astimezone(timezone.utc)
+    def _situation_brewing_delay_seconds(self, *, anchor_event_id: str) -> int:
+        """Organic 7..41 minute brewing offset so events never trigger on :00 clock ticks."""
+        seed = f"situation-brew.1:{anchor_event_id}"
+        digest_int = int(hashlib.sha256(seed.encode("utf-8")).hexdigest()[:8], 16)
+        return (7 + (digest_int % 35)) * 60
+    def _shared_outreach_cooldown_seconds(
+        self,
+        projection,
+        *,
+        last_at: datetime,
+        logical_time: datetime,
+    ) -> int:
+        required = self._policy.shared_outreach_min_interval_seconds
+        silent_streak = self._shared_outreach_silent_streak(projection)
+        unanswered = unanswered_proactive_outreach_count(projection)
+        world_id = str(getattr(projection, "world_id", "") or "world")
+        jitter_seed = (
+            f"outreach-backoff.1:{world_id}:{last_at.isoformat()}:"
+            f"{unanswered}:{silent_streak}"
+        )
+        jitter_unit = (
+            int(hashlib.sha256(jitter_seed.encode("utf-8")).hexdigest()[:8], 16)
+            / 0xFFFFFFFF
+        )
+        if unanswered >= 3:
+            # 3.5 .. 5.0 days: let her live her own life rather than orbiting an unresponsive peer.
+            required = max(required, int(302_400 + jitter_unit * 129_600))
+        elif unanswered == 2:
+            # 1.75 .. 2.5 days after two unanswered outreach waves.
+            required = max(required, int(151_200 + jitter_unit * 64_800))
+        elif unanswered == 1:
+            # 16 .. 22 hours after one unanswered outreach wave.
+            required = max(required, int(57_600 + jitter_unit * 21_600))
+            profile = self._context.compile(
+                projection=projection, logical_time=logical_time
+            )
+            if "affect:guarded" in profile.reason_codes:
+                required = max(required, profile.consideration_band_seconds[1])
+            elif "affect:neutral" in profile.reason_codes:
+                required = max(required, profile.consideration_band_seconds[0])
+        if silent_streak >= self._policy.shared_outreach_silent_streak_threshold:
+            required = max(
+                required,
+                self._policy.shared_outreach_min_interval_seconds
+                + self._policy.shared_outreach_silent_extra_cooldown_seconds,
+                int(172_800 + jitter_unit * 86_400),
+            )
+        elif silent_streak >= 1 and unanswered >= 1:
+            # Respect a single conscious remain_silent choice for ~22..32h instead of re-poking in 3h.
+            required = max(required, int(79_200 + jitter_unit * 36_000))
+        return required
     def _shared_outreach_budget_allows(
         self, projection, logical_time: datetime
     ) -> bool:
         if self._policy.shared_outreach_daily_limit <= 0:
             return False
+        unanswered = unanswered_proactive_outreach_count(projection)
+        effective_daily_limit = (
+            min(1, self._policy.shared_outreach_daily_limit)
+            if unanswered >= 1
+            else self._policy.shared_outreach_daily_limit
+        )
         uses_today = self._shared_outreach_uses_on_local_day(projection, logical_time)
-        if uses_today >= self._policy.shared_outreach_daily_limit:
+        if uses_today >= effective_daily_limit:
             return False
         last_at = self._last_shared_outreach_at(projection)
         if last_at is not None:
-            required = self._policy.shared_outreach_min_interval_seconds
-            silent_streak = self._shared_outreach_silent_streak(projection)
-            if silent_streak >= self._policy.shared_outreach_silent_streak_threshold:
-                required += self._policy.shared_outreach_silent_extra_cooldown_seconds
-            elif unanswered_proactive_outreach_count(projection) >= 1:
-                profile = self._context.compile(
-                    projection=projection, logical_time=logical_time
-                )
-                if "affect:guarded" in profile.reason_codes:
-                    required = max(required, profile.consideration_band_seconds[1])
-                elif "affect:neutral" in profile.reason_codes:
-                    required = max(required, profile.consideration_band_seconds[0])
+            required = self._shared_outreach_cooldown_seconds(
+                projection,
+                last_at=last_at,
+                logical_time=logical_time,
+            )
             if (logical_time - last_at).total_seconds() < required:
                 return False
         return True
@@ -2590,6 +2667,9 @@ class SocialInitiativeCompiler:
             return None
         if not self._shared_outreach_budget_allows(projection, logical_time):
             return None
+        morning_release = self._morning_shared_outreach_release_at(projection, logical_time)
+        if logical_time < morning_release and not allow_future:
+            return None
         observed = await self._latest_user_observation_source(projection)
         if observed is None:
             return None
@@ -2611,7 +2691,11 @@ class SocialInitiativeCompiler:
         if anchor_located is None:
             return None
         anchor = anchor_located[0]
-        if logical_time < anchor.logical_time and not allow_future:
+        brew_due = anchor.logical_time + timedelta(
+            seconds=self._situation_brewing_delay_seconds(anchor_event_id=anchor.event_id)
+        )
+        effective_due = max(morning_release, brew_due)
+        if logical_time < effective_due and not allow_future:
             return None
         consideration_id = situation_independent_consideration_id(
             stimulus_anchor_event_id=anchor.event_id
@@ -2628,7 +2712,7 @@ class SocialInitiativeCompiler:
                 projection, anchor.event_id
             ),
             consideration_id=consideration_id,
-            scheduled_for=anchor.logical_time,
+            scheduled_for=effective_due,
             cadence_reason_codes=(
                 SHARED_OUTREACH_BUDGET_REASON,
                 SITUATION_INDEPENDENT_OCCASION_REASON,
@@ -2650,6 +2734,9 @@ class SocialInitiativeCompiler:
         if self._policy.consideration_band_override_seconds is not None:
             return None
         if not self._shared_outreach_budget_allows(projection, logical_time):
+            return None
+        morning_release = self._morning_shared_outreach_release_at(projection, logical_time)
+        if logical_time < morning_release and not allow_future:
             return None
         observed = await self._latest_user_observation_source(projection)
         if observed is None:
@@ -2870,12 +2957,12 @@ class SocialInitiativeCompiler:
             scheduled_for = base_time + timedelta(seconds=delay_seconds)
             if latest_inbound_time is not None and scheduled_for < latest_inbound_time + timedelta(hours=4):
                 scheduled_for = latest_inbound_time + timedelta(hours=4)
-            if is_overnight_local(scheduled_for):
+            if is_overnight_local(scheduled_for) or scheduled_for.astimezone(tz).hour < 8:
                 local_sched = scheduled_for.astimezone(tz)
-                morning_minute = 10 + (digest_int % 35)
+                morning_offset = 23 + (digest_int % 152)  # 08:23 .. 10:54 local
                 scheduled_for = local_sched.replace(
-                    hour=OPEN_HOPE_OVERNIGHT_END_HOUR,
-                    minute=morning_minute,
+                    hour=8 + (morning_offset // 60),
+                    minute=morning_offset % 60,
                     second=0,
                     microsecond=0,
                 ).astimezone(timezone.utc)

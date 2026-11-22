@@ -84,6 +84,41 @@ _LEADING_CQ_REPLY_RE = re.compile(
     r"^\s*\[CQ:reply,id=(?:qq-message:)?([^\],]+)\]\s*(.+)\Z",
     re.DOTALL,
 )
+_INLINE_QQ_FACE_NAME_TO_ID: dict[str, str] = {
+    "doge": "179",
+    "狗头": "179",
+    "撇嘴": "5",
+    "害羞": "6",
+    "偷笑": "13",
+    "微笑": "14",
+    "可爱": "21",
+    "疑问": "32",
+    "爱心": "66",
+    "赞": "76",
+}
+_INLINE_QQ_FACE_RE = re.compile(
+    r"\[(" + "|".join(re.escape(name) for name in _INLINE_QQ_FACE_NAME_TO_ID) + r")\]",
+    re.IGNORECASE,
+)
+def _split_inline_qq_face_segments(text: str) -> list[dict[str, Any]] | None:
+    if not text or _INLINE_QQ_FACE_RE.search(text) is None:
+        return None
+    segments: list[dict[str, Any]] = []
+    cursor = 0
+    for m in _INLINE_QQ_FACE_RE.finditer(text):
+        if m.start() > cursor:
+            chunk = text[cursor : m.start()]
+            if chunk:
+                segments.append({"type": "text", "data": {"text": chunk}})
+        face_id = _INLINE_QQ_FACE_NAME_TO_ID.get(m.group(1).lower())
+        if face_id is not None:
+            segments.append({"type": "face", "data": {"id": face_id}})
+        cursor = m.end()
+    if cursor < len(text):
+        tail = text[cursor:]
+        if tail:
+            segments.append({"type": "text", "data": {"text": tail}})
+    return segments or None
 def _normalize_outbound_onebot_message(
     message: str | list[dict[str, Any]],
 ) -> str | list[dict[str, Any]]:
@@ -91,11 +126,15 @@ def _normalize_outbound_onebot_message(
         return message
     match = _LEADING_CQ_REPLY_RE.match(message)
     if match is None:
-        return message
+        face_segments = _split_inline_qq_face_segments(message)
+        return face_segments if face_segments is not None else message
     reply_id = match.group(1).strip()
     remainder = match.group(2).strip()
     if not reply_id or not remainder:
         return message
+    face_segments = _split_inline_qq_face_segments(remainder)
+    if face_segments is not None:
+        return [{"type": "reply", "data": {"id": reply_id}}, *face_segments]
     return [
         {"type": "reply", "data": {"id": reply_id}},
         {"type": "text", "data": {"text": remainder}},

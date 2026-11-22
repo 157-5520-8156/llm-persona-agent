@@ -2389,6 +2389,8 @@ class QQC2CHost:
                         break
             post_tick_actions: list[str] = []
             for priority_action_id in priority_action_ids[:max_action_units]:
+                await self._pace_followup_beat(target_action_id=priority_action_id)
+                await self._hold_before_send_while_peer_typing()
                 targeted = await asyncio.shield(self._start_owned_action_drain(priority_action_id))
                 if targeted is not None:
                     post_tick_actions.append(str(getattr(targeted, "status", "processed")))

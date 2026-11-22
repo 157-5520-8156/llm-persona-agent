@@ -362,6 +362,77 @@ def compile_proactive_self_history_advisories(
         )
         candidate_refs.append("self-history:unanswered_outbound")
         source_refs.extend(ref for ref, _text in outbound[-_SELF_HISTORY_TEXTS_SHOWN:])
+    observations = getattr(projection, "message_observations", ()) or ()
+    latest_inbound_rev = observations[-1].world_revision if observations else 0
+    latest_inbound_at = next(
+        (
+            item.logical_time
+            for item in reversed(getattr(projection, "committed_world_event_refs", ()) or ())
+            if getattr(item, "world_revision", 0) == latest_inbound_rev
+            and getattr(item, "event_type", None) == "ObservationRecorded"
+        ),
+        None,
+    )
+    silent_processes: list[tuple[datetime, str, object]] = []
+    for proc in getattr(projection, "trigger_processes", ()) or ():
+        if (
+            getattr(proc, "process_kind", None) != "proactive_action_deliberation"
+            or getattr(proc, "state", None) != "terminal"
+            or getattr(proc, "runtime_outcome_ref", None) != "proactive:silent"
+        ):
+            continue
+        src_ref = str(getattr(proc, "source_evidence_ref", "") or "").strip()
+        proc_time = getattr(proc, "completed_at", None) or getattr(proc, "updated_at", None)
+        if not isinstance(proc_time, datetime):
+            lease = getattr(proc, "claim_lease", None)
+            proc_time = getattr(lease, "acquired_at", None) if lease is not None else None
+        if not isinstance(proc_time, datetime):
+            continue
+        if latest_inbound_at is not None and proc_time <= latest_inbound_at:
+            continue
+        silent_processes.append((proc_time, src_ref, proc))
+    if silent_processes:
+        silent_processes.sort(key=lambda item: item[0])
+        latest_silent_at, latest_silent_src, _latest_proc = silent_processes[-1]
+        since_silent = _format_duration_human(
+            max(0, int((logical_time - latest_silent_at).total_seconds()))
+        )
+        matched_meaning = ""
+        matched_ref = ""
+        for app in reversed(getattr(projection, "appraisals", ()) or ()):
+            acc_at = getattr(app, "accepted_at", None)
+            if not isinstance(acc_at, datetime):
+                continue
+            if abs((acc_at - latest_silent_at).total_seconds()) <= 180:
+                hyps = getattr(app, "hypotheses", ()) or ()
+                if hyps:
+                    raw_meaning = str(getattr(hyps[0], "meaning", "") or "").strip()
+                    if raw_meaning:
+                        matched_meaning = (
+                            raw_meaning.replace("「", "“").replace("」", "”").replace("\n", " ")[:68]
+                        )
+                        orig = getattr(app, "origin", None)
+                        matched_ref = str(getattr(orig, "accepted_event_ref", "") or "").strip()
+                        break
+        reason_clause = f"（当时想法：“{matched_meaning}”）" if matched_meaning else ""
+        silent_value = (
+            f"自他上次开口后，你已有{len(silent_processes)}次主动考虑过联系他但自己选择了不发"
+            f"（最近一次在{since_silent}前{reason_clause}）。"
+            "仅作客观自我连续记录，此刻发不发仍全由你自己决定。"
+        )
+        candidates.append(
+            InnerAdvisoryCandidate(
+                candidate_ref="self-history:recent_silent_restraint",
+                value=silent_value[:_SELF_HISTORY_CANDIDATE_MAX],
+                weight_bp=10_000,
+                confidence_bp=10_000,
+            )
+        )
+        candidate_refs.append("self-history:recent_silent_restraint")
+        if matched_ref:
+            source_refs.append(matched_ref)
+        elif latest_silent_src:
+            source_refs.append(latest_silent_src)
     if hopes:
         shown_hopes: list[str] = []
         for (
