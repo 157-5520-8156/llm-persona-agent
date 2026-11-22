@@ -1,4 +1,5 @@
 from __future__ import annotations
+from datetime import datetime, timedelta
 import hashlib
 import json
 from typing import Literal
@@ -18,6 +19,8 @@ from .schemas import (
 )
 _POLICY_REFS = ("policy:relationship-v1",)
 _DELTA_CAP_BP = 500
+_SILENCE_WINDOW_MAX_NEGATIVE_BP = 120
+_DIRECT_REACTION_WINDOW = timedelta(minutes=30)
 _CONTRACT = "relationship-adjustment-compiler.1"
 def _canonical(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -64,11 +67,17 @@ class RelationshipAdjustmentCompiler:
         )
         if self._is_consumed(signal_id=signal.signal_id, projection=projection):
             return RelationshipAdjustmentCompilation(status="no_change", signal_id=signal.signal_id)
-        accepted = self._clip(signal.suggested_deltas)
-        if not any(accepted.model_dump().values()):
-            return RelationshipAdjustmentCompilation(status="no_change", signal_id=signal.signal_id)
         if projection.logical_time is None:
             raise RelationshipAdjustmentCompilerError("logical_time_missing")
+        accepted = self._clip(signal.suggested_deltas)
+        accepted = self._apply_unanswered_silence_cap(
+            subject_ref=signal.subject_ref,
+            deltas=accepted,
+            projection=projection,
+            logical_time=projection.logical_time,
+        )
+        if not any(accepted.model_dump().values()):
+            return RelationshipAdjustmentCompilation(status="no_change", signal_id=signal.signal_id)
         try:
             typed = self._compile(signal=signal, accepted_deltas=accepted, projection=projection)
         except ValueError as exc:
@@ -96,6 +105,70 @@ class RelationshipAdjustmentCompiler:
                 for name in type(deltas).model_fields
             }
         )
+    def _latest_inbound_message_time(self, projection) -> datetime | None:
+        observations = getattr(projection, "message_observations", ()) or ()
+        if not observations:
+            return None
+        latest_obs = max(observations, key=lambda item: item.world_revision)
+        lookup = getattr(self._ledger, "lookup_event_commit", None)
+        if not callable(lookup):
+            return None
+        located = lookup(latest_obs.source_event_id)
+        if located is None:
+            return None
+        event, commit = located
+        if commit.world_revision > projection.world_revision:
+            return None
+        return getattr(event, "logical_time", None)
+    def _apply_unanswered_silence_cap(
+        self,
+        *,
+        subject_ref: str,
+        deltas: RelationshipVariableDeltas,
+        projection,
+        logical_time: datetime,
+    ) -> RelationshipVariableDeltas:
+        """Prevent independent background workers from double-charging one silence gap.
+
+        When the counterpart (``user:*``) has not sent any new message for more
+        than 30 minutes, overlapping background turns (appraisal / proactive /
+        private reflection) share a single bounded cumulative negative budget
+        (``-_SILENCE_WINDOW_MAX_NEGATIVE_BP`` per axis) until a new inbound
+        message arrives. Direct reactions within 30 minutes of a user message,
+        positive deltas, and synthetic ledgers with no message history remain
+        completely uncapped.
+        """
+        if not subject_ref.startswith("user:"):
+            return deltas
+        raw_values = deltas.model_dump()
+        if not any(value < 0 for value in raw_values.values()):
+            return deltas
+        last_inbound_at = self._latest_inbound_message_time(projection)
+        if last_inbound_at is None:
+            return deltas
+        silence_start = last_inbound_at + _DIRECT_REACTION_WINDOW
+        if logical_time <= silence_start:
+            return deltas
+        prior_negative_by_axis: dict[str, int] = {name: 0 for name in raw_values}
+        for item in getattr(projection, "relationship_adjustments", ()) or ():
+            if (
+                item.operation != "adjust"
+                or item.subject_ref != subject_ref
+                or item.adjusted_at <= silence_start
+            ):
+                continue
+            item_deltas = item.accepted_deltas.model_dump()
+            for name, val in item_deltas.items():
+                if val < 0:
+                    prior_negative_by_axis[name] += abs(val)
+        capped: dict[str, int] = {}
+        for name, val in raw_values.items():
+            if val < 0:
+                remaining = max(0, _SILENCE_WINDOW_MAX_NEGATIVE_BP - prior_negative_by_axis[name])
+                capped[name] = -min(abs(val), remaining)
+            else:
+                capped[name] = val
+        return RelationshipVariableDeltas(**capped)
     def _compile(self, *, signal, accepted_deltas, projection) -> RelationshipProposalProjection:
         identity = _digest(
             {

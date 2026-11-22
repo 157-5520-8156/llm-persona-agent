@@ -1067,6 +1067,101 @@ def _selected_token_not_offered_detail(
 ) -> str:
     offered_list = sorted(offered)[:16]
     return f"{_FAILURE_DETAILS['selected_token_not_offered']} invalid={selected!r} offered={offered_list}"
+def _build_proactive_qq_expressive_palette(
+    caps: Mapping[str, object],
+    *,
+    rotation_seed: str = "",
+) -> str | None:
+    """Compact human-readable QQ multimodal menu for proactive_contact."""
+    raw_modalities = caps.get("modalities")
+    if not isinstance(raw_modalities, (list, tuple)):
+        return None
+    mod_set = {str(m) for m in raw_modalities if isinstance(m, str)}
+    if not (mod_set & {"sticker", "text"}):
+        return None
+    segments: list[str] = []
+    raw_stickers = caps.get("sticker_options")
+    if "sticker" in mod_set and isinstance(raw_stickers, (list, tuple)) and raw_stickers:
+        from pathlib import Path
+        from ..sticker_vault import (
+            StickerVaultEntry,
+            format_sticker_palette_entry,
+            read_sticker_vault_entries,
+            select_bounded_sticker_palette,
+        )
+        vault_by_id: dict[str, StickerVaultEntry] = {}
+        if Path("data/sticker_vault/catalog.json").is_file():
+            try:
+                vault_by_id = {
+                    entry.option_id: entry for entry in read_sticker_vault_entries()
+                }
+            except Exception:
+                vault_by_id = {}
+        meme_entries: list[StickerVaultEntry] = []
+        face_items: list[str] = []
+        for opt in raw_stickers:
+            if not isinstance(opt, Mapping):
+                continue
+            oid = str(opt.get("option_id") or "").strip()
+            lbl = " ".join(str(opt.get("label") or "").split()).strip()[:80]
+            if not oid:
+                continue
+            if oid.startswith("meme:"):
+                vmeta = vault_by_id.get(oid)
+                meme_entries.append(
+                    StickerVaultEntry(
+                        option_id=oid,
+                        label=lbl or (vmeta.label if vmeta is not None else oid),
+                        filename="",
+                        source=str(
+                            opt.get("source")
+                            or (vmeta.source if vmeta is not None else "")
+                            or ("harvested_inbound" if oid.startswith("meme:user_") else "builtin")
+                        ).strip(),
+                        sticker_note=str(
+                            opt.get("sticker_note")
+                            or (vmeta.sticker_note if vmeta is not None else "")
+                        ).strip()[:64],
+                        mood_tag=str(
+                            opt.get("mood_tag")
+                            or (vmeta.mood_tag if vmeta is not None else "")
+                        ).strip()[:24],
+                        collected_at=str(
+                            opt.get("collected_at")
+                            or (vmeta.collected_at if vmeta is not None else "")
+                        ),
+                        use_count=int(
+                            opt.get("use_count")
+                            if isinstance(opt.get("use_count"), int)
+                            and not isinstance(opt.get("use_count"), bool)
+                            else (vmeta.use_count if vmeta is not None else 0)
+                        ),
+                        last_used_at=str(
+                            opt.get("last_used_at")
+                            or (vmeta.last_used_at if vmeta is not None else "")
+                        ),
+                    )
+                )
+            else:
+                head = lbl.split("[", 1)[0].strip()
+                face_items.append(f"{oid}({head[:10]})" if head else oid)
+        selected_memes = select_bounded_sticker_palette(
+            meme_entries,
+            rotation_seed=rotation_seed,
+            max_total=10,
+            max_collected_recent=4,
+            max_frequent=3,
+            max_exploration=3,
+        )
+        shown = [*[format_sticker_palette_entry(e) for e in selected_memes], *face_items[:8]]
+        if shown:
+            segments.append('表情包(modality="sticker",sticker_id="ID")：' + " / ".join(shown))
+    if "text" in mod_set:
+        segments.append('语音(modality="text")："[CQ:voice]（平实语气）口语台词"')
+        segments.append('戳一戳(modality="text",仅now)："[CQ:poke]"')
+    if not segments:
+        return None
+    return "手边可用的QQ表达（纯文字、语音、表情包或戳一戳按当下心情自然混排）：" + "；".join(segments)
 def _validate_media_selection_payload(
     payload: Mapping[str, object],
     offered_tokens: frozenset[str],
@@ -1086,8 +1181,14 @@ def _validate_media_selection_payload(
                 "selected_token_not_offered",
                 detail=_selected_token_not_offered_detail(selected_token, offered_tokens),
             )
-        if set(payload) == {"decision", "selected_token"}:
-            return
+        if (
+            {"decision", "selected_token"}
+            <= set(payload)
+            <= {"decision", "selected_token", "performance_language"}
+        ):
+            perf = payload.get("performance_language")
+            if perf is None or isinstance(perf, Mapping):
+                return
     raise ValueError("media selection must be no_op or select exactly one offered token")
 def _validate_reconsideration_payload(
     payload: Mapping[str, object],
@@ -2970,7 +3071,8 @@ class StructuredCharacterRoleFaculty:
                     "若开启或更新affect_transition，维度可按真实心情选用（hurt/sadness/loneliness/resentment/anger/anxiety/warmth/joy），"
                     "其中 operation='update' 仅用于调整当前活跃情绪 episode 中已存在的 component_id 的强度（每个 component_id 在 component_targets 里最多出现一次）；若要新增或切换不同的情绪维度，请使用 operation='supersede'（不再携带旧 component_id），"
                     "target_intensity_bp 采用 0..10000 基点。"
-                    "若填写 relationship_signal，其中的 signal_code 与 rationale_code 也请直接用第一人称日常口语写心意与原因，不要写生硬的心理或行政分类标签。"
+                    "若填写 relationship_signal，其中的 signal_code 与 rationale_code 也请直接用第一人称日常口语写心意与原因，不要写生硬的心理或行政分类标签；若对方自上次扣分后并未发过新消息，不必为同一段沉默反复叠加扣分。"
+                    "若眼下这段真实经历自然催生了你对未来一段时间的个人心愿、长期想做的事或人生阶段方向（如实习、求职、攒钱、旅行、练某项手艺或改变生活状态），或让你对 active_aspirations 里已有的心愿有了加深、修改或放下的念头，可按需通过 aspiration_transition（plant/reinforce/revise/abandon）记下；普通日常无此必要，保持 null。"
                     "当前感受不需要先有同样感受的历史记录；猜测不构成对方已经做过或想过的外部事实。"
                     "可选字段 outreach_urge 默认写 null：绝大多数普通日常、琐碎见闻与自处时刻都是你自己的生活，不必为了汇报日常或维持联系去打扰对方（此时 outreach_urge 保持 null）；"
                     "只有当你此刻顺着这件具体事由衷冒出想马上找对方聊这一句的真实念头时，才写 {\"thought\": \"一句简短平实的第一人称念头，说清此刻想跟对方聊的那一件事\"}。",
@@ -3006,8 +3108,8 @@ class StructuredCharacterRoleFaculty:
                 "你的世界以自己的日子和当下心绪为主（生活安排、兴趣审美、学业工作、身边朋友与日常小事、心里搁着的松快或烦闷）；"
                 "只在某个念头确实顺理成章牵动到近期人际往来或某个人时，才去对照 recent_dialogue、lived_moment 与当前客观关系读数，用平实自然的第一人称日常口语写下此刻心里真正搁着或起变化的具体想法（summary 与 reflection_summary），带出真实的因果由头。"
                 "独处回味允许随时间与累积相处真实演进——不仅会评估对方靠不靠谱、安不安全，也会真实觉察更微妙的成人情感质地：比如自尊心与面子权衡（想靠近又怕显得太主动、被敷衍后收起热情）、对某人悄然滋生的特别心动与想在他面前好看的私心、真实互动激起的排他在意/微妙吃醋与占有欲，也可能冷静后淡化释怀、发现只是普通熟人或决定保持距离；"
-                "若旧印记已过时、失真、与真实相处对不上或只是原地打转，果断选 release（放下作废）或用 supersede/consolidate 按真实处境更新，切勿重复抄写旧话。"
-                "若这轮独处确实让你对某人的关系读法或慢变量产生了真实变化（无论升温还是降温），可在 proposals[0] 附带可选字段 relationship_signal（填写 capability_manifest.payload.relationship_subject_refs 或 materials.relationship 中存在的精确 subject_ref、用第一人称大白话写的 signal_code 关系定性与 rationale_code 原因、persistence 选 session/durable、confidence_bp 及 suggested_deltas 六轴有符号增量；六轴范围为 0..10000 基点，阶段门槛大致在 2000/4500/7000 量级，幅度与正负完全由你按真实改观或落差自主裁决；无实质变化请省略或写 null）；"
+                "若旧印记已过时（尤其已过十几天以上、早已翻篇的小事，见 reflection_sources 中的 age_days）、失真、与真实相处对不上或只是原地打转，果断选 release（放下作废）或用 supersede/consolidate 按真实处境更新，切勿重复抄写旧话。"
+                "若这轮独处确实让你对某人的关系读法或慢变量产生了真实变化（无论升温还是降温），可在 proposals[0] 附带可选字段 relationship_signal（填写 capability_manifest.payload.relationship_subject_refs 或 materials.relationship 中存在的精确 subject_ref、用第一人称大白话写的 signal_code 关系定性与 rationale_code 原因、persistence 选 session/durable、confidence_bp 及 suggested_deltas 六轴有符号增量；六轴范围为 0..10000 基点，阶段门槛大致在 2000/4500/7000 量级，幅度与正负完全由你按真实改观或落差自主裁决；同一段对方未回复的空窗期若此前已经扣过分且期间没有新对话，无需反复叠加扣分；无实质变化请省略或写 null）；"
                 "若独处后心头情绪本身也跟着真实起伏，可在 proposals[0] 附带可选字段 affect_transition（支持 open / update / resolve / supersede：update/resolve/supersede 须填写 capability_manifest.payload.active_affect_heads 中的精确 episode_id 与 component_id，open/update/supersede 的 target_intensity_bp 须满足 affect_target_lower_bounds；无明显变动请省略或写 null）；"
                 "若属于会持续一段时间的真实牵挂或心结，expiry_condition 可选 until_counter_evidence 或 until_relationship_stage_changes；"
                 "若心里平静、心思只在自己眼前生活里或现有印象已贴合当下，直接选 status='no_change'（proposals=[]）。"
@@ -3021,6 +3123,15 @@ class StructuredCharacterRoleFaculty:
                 user_payload["recallable_own_messages"] = [
                     dict(item) for item in _active_disc.recallable_own_messages
                 ]
+            if request.capability_manifest is not None:
+                _pro_caps = request.capability_manifest.payload.get("expression_capabilities")
+                if isinstance(_pro_caps, Mapping):
+                    _pro_palette = _build_proactive_qq_expressive_palette(
+                        _pro_caps,
+                        rotation_seed=f"{request.snapshot.logical_time.isoformat()}:{request.trigger_ref}",
+                    )
+                    if _pro_palette:
+                        user_payload["qq_expressive_palette"] = _pro_palette
             user_payload["purpose_instruction"] = (
                 "对 proactive_contact：这次唤醒的触发原因见 wakeup_reason 与环境状态。"
                 "接下来发生的事是你自己正在经历的日常生活与人际往来的一部分；"
@@ -3034,7 +3145,7 @@ class StructuredCharacterRoleFaculty:
                 "③ 若这次唤醒来自日常闲暇、隔了一阵安静，或想起他之前提过的近况、将近的日程安排、悬着的话头与约定（见 citeable_sources 中的 facts / threads / commitments 及 lived_moment），不必每次都端出完整生活汇报——既可以纯粹零负担随手分享一件手头新鲜小事、刷到的内容或表情包，也可以遇到大小事时先丢半句引子起个头（配 response_expectation 或 revisit 等他接茬再讲下半截，不必一口气全倒完），顺口问半句他之前提过的事进展如何，或觉得没必要打扰直接选 silent，都是同等自然的选择。"
                 "即便选择 silent，你依然可以在外层 summary、about_us/why_us/us_deltas、keep_impression+stuck_with_me 以及 appraisal_draft（affect: open/update/supersede）里诚实记下此刻心里的真实念头、情绪余波或回溯性想法。"
                 "此刻要不要开口（timing_choice='now' | 'later' | 'silent'）、发几条气泡、用什么语气，以及是否同时通过 revisit（wait_seconds: 5..86400）、response_expectation 安排下一次唤醒、通过 media_request='consider_available_candidate' 请求发图、或通过 appraisal_draft 更新持续情绪（affect: open/update/supersede），完全由你结合当下心境与 recent_dialogue 中的对话进展自主决定。"
-                "可用表达形式见 capability_manifest.payload.expression_capabilities（含文字、'[CQ:voice]（平实自然的说话状态或语气描述）口语台词' 语音：像真人按着语音键边想边说，允许平实口语停顿或半截改口、及 modality='sticker' 表情包；若想在QQ私聊轻敲对方，可用 modality='text'、text='[CQ:poke]' 发送一次戳一戳，仅 timing_choice='now' 可用；若 recallable_own_messages 非空且确实想撤回刚发出的某条本人消息，可用 modality='text'、text='[CQ:recall,id=<消息ID>]' 发送独立撤回指令，仅 timing_choice='now' 可用）。"
+                "可用表达形式见 qq_expressive_palette 与 capability_manifest.payload.expression_capabilities：纯文字气泡、语音（modality='text'，text='[CQ:voice]（平实说话状态或语气描述）口语台词'，像真人按语音键边想边说，自然留气口）、表情包（modality='sticker'，sticker_id 复制可用选项ID）、或轻敲戳一戳（modality='text'，text='[CQ:poke]'，仅 timing_choice='now' 可用）均可按当下心情自然混排，无需全都憋成纯文字；若 recallable_own_messages 非空且确实想撤回刚发出的某条本人消息，可用 modality='text'、text='[CQ:recall,id=<消息ID>]'（仅 timing_choice='now' 可用）。"
                 "私人状态只写在外层 summary 和 attended_source_refs；"
                 "外层 summary、stuck_with_me、noticed、about_us、why_us 用平实自然的第一人称日常口语写此刻心里的真实感受和念头；"
                 "payload 里禁止 private_turn_state（这一点和 inbound 相反，不要照 inbound 的草稿来写）。"
@@ -3049,7 +3160,7 @@ class StructuredCharacterRoleFaculty:
                 "payload 顶层 waiting_for、wait、pressure_bp、importance_bp 是旧版字段，全部写 null。"
                 "response_expectation 若写，pressure_bp 与 importance_bp 是 0 到 10000 的基点，"
                 "不是百分制：5000 才是一半，30 不是百分之三十。"
-                "about_us 和 why_us 留下这一轮对你们的读法；要动数字就连 us_deltas 一起写。"
+                "about_us 和 why_us 留下这一轮对你们的读法；要动数字就连 us_deltas 一起写。若同一段对方未回复的空窗期此前已经扣过分且期间没有新对话，无需反复叠加扣分。"
                 "半套或读不成的 us_deltas 是可见失败，宿主不会替你补。"
                 "要声明你们现在是什么关系，才写 we_are、calling_it，并把那一句原话抄进 said_as；三个一起才留下。"
                 "we_are 只能写当前阶段（relationship_slice）走得通的下一步："
@@ -5090,6 +5201,14 @@ class StructuredCharacterRoleFaculty:
             view["payload_schema"] = {
                 "decision": "select|no_op",
                 "selected_token": "required only for select; one offered token",
+                "performance_language": (
+                    "optional/nullable object (only when decision='select'; omit or null if not needed). "
+                    "When provided, use exact keys from the chosen candidate's performance_language_options: "
+                    "performance_authorship (from authenticity_spectrum), "
+                    "social_display_strategy (from social_display_strategies), "
+                    "and optional preferred_capture_mode / avoid_face / capture_imperfection / "
+                    "scene_orderliness / aesthetic_intent / facial_display_family / micro_expression_cue"
+                ),
             }
         if contract.purpose == "qq_attachment_perception":
             view["payload_schema"] = {

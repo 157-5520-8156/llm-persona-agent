@@ -107,7 +107,7 @@ class ExternalPerceptionSourceRegistration(FrozenModel):
             if (
                 endpoint.scheme != "https"
                 or (endpoint.hostname or "").casefold() != "api.bilibili.com"
-                or endpoint.path != "/x/web-interface/popular"
+                or endpoint.path not in {"/x/web-interface/popular", "/x/web-interface/ranking/v2"}
                 or endpoint.username is not None
                 or endpoint.password is not None
                 or endpoint.fragment

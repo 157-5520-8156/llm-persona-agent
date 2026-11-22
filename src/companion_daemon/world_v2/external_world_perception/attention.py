@@ -382,8 +382,14 @@ class SQLiteShadowAttentionCoordinator:
                   WHERE (
                       exposure.signal_revision_ref = revision.signal_revision_ref
                       OR (
-                          revision.source_id = 'cn.social.bilibili.popular.v1'
-                          AND exposed_revision.signal_id = revision.signal_id
+                          revision.source_id LIKE 'cn.social.bilibili.%'
+                          AND (
+                              exposed_revision.signal_id = revision.signal_id
+                              OR (
+                                  exposed_revision.source_id LIKE 'cn.social.bilibili.%'
+                                  AND exposed_revision.upstream_item_id = revision.upstream_item_id
+                              )
+                          )
                       )
                   )
                     AND exposure.attention_policy_revision = ?
@@ -399,8 +405,14 @@ class SQLiteShadowAttentionCoordinator:
                   WHERE (
                       pending_membership.signal_revision_ref = revision.signal_revision_ref
                       OR (
-                          revision.source_id = 'cn.social.bilibili.popular.v1'
-                          AND pending_revision.signal_id = revision.signal_id
+                          revision.source_id LIKE 'cn.social.bilibili.%'
+                          AND (
+                              pending_revision.signal_id = revision.signal_id
+                              OR (
+                                  pending_revision.source_id LIKE 'cn.social.bilibili.%'
+                                  AND pending_revision.upstream_item_id = revision.upstream_item_id
+                              )
+                          )
                       )
                   )
                     AND pending_opportunity.status IN ('waiting', 'attempting')
@@ -558,8 +570,14 @@ class SQLiteShadowAttentionCoordinator:
                       WHERE (
                           exposure.signal_revision_ref = revision.signal_revision_ref
                           OR (
-                              revision.source_id = 'cn.social.bilibili.popular.v1'
-                              AND exposed_revision.signal_id = revision.signal_id
+                              revision.source_id LIKE 'cn.social.bilibili.%'
+                              AND (
+                                  exposed_revision.signal_id = revision.signal_id
+                                  OR (
+                                      exposed_revision.source_id LIKE 'cn.social.bilibili.%'
+                                      AND exposed_revision.upstream_item_id = revision.upstream_item_id
+                                  )
+                              )
                           )
                       )
                         AND exposure.attention_policy_revision = ?

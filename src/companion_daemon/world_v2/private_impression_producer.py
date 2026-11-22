@@ -1235,6 +1235,27 @@ def _active_affect_capability(projection: object) -> list[dict[str, object]]:
         }
         for episode in active
     ]
+def _impression_age_days(
+    *,
+    capsule_logical_time: str,
+    value_json: str,
+) -> int | None:
+    try:
+        now = datetime.fromisoformat(capsule_logical_time.replace("Z", "+00:00"))
+        parsed = json.loads(value_json)
+    except Exception:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    raw_ts = parsed.get("last_supported") or parsed.get("first_seen")
+    if not isinstance(raw_ts, str) or not raw_ts.strip():
+        return None
+    try:
+        recorded = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    delta_days = int((now - recorded).total_seconds() // 86_400)
+    return max(0, delta_days)
 def _private_impression_capability(
     capsule: PrivateImpressionReflectionCapsule,
     *,
@@ -1286,6 +1307,18 @@ def _private_impression_capability(
             {
                 **item.model_dump(mode="json"),
                 "short_token": short_tokens[index],
+                **(
+                    {"age_days": age_days}
+                    if item.source_kind == "existing_impression"
+                    and (
+                        age_days := _impression_age_days(
+                            capsule_logical_time=capsule.logical_time,
+                            value_json=item.value_json,
+                        )
+                    )
+                    is not None
+                    else {}
+                ),
             }
             for index, item in enumerate(capsule.sources)
         ],
@@ -1315,7 +1348,7 @@ def _private_impression_capability(
                         "用更新后的第一人称想法与 confidence_bp 顶替旧印象）。"
                     ),
                     "release": (
-                        "这件事已经过去或说开了，可以搁下了。选或不选都正常。"
+                        "这件事已经过去、说开或早已翻篇（尤其 age_days 已过去十几天以上的旧琐事），可以果断搁下作废。选或不选都正常。"
                     ),
                 }
                 if existing_impression_short_tokens

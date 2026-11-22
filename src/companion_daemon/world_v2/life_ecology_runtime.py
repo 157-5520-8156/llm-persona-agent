@@ -857,7 +857,7 @@ class LifeEcologyRuntime:
             self._life_development_followup is not None
             and (completion_ref is not None or active_attempt_ref is not None or event_detail_ref is not None or (
                 development_due
-                and not (npc_has_due_work or (self._world_outlook is None and npc_has_stimulus))
+                and not (npc_has_due_work or npc_has_stimulus)
                 and activity_status != "transitioned"
                 and aftermath_status
                 not in _AFTERMATH_PROGRESS

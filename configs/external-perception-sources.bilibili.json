@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "registry_revision": "cn-domestic-bilibili-live-2026-10-25.1",
+  "registry_revision": "cn-domestic-bilibili-live-2026-11-22.1",
   "uses_user_location": false,
   "unsupported_channels": [
     {
@@ -470,12 +470,12 @@
         "maximum_signal_retention_seconds": 21600,
         "maximum_normalized_retention_seconds": 86400
       },
-      "poll_interval_seconds": 900,
+      "poll_interval_seconds": 1200,
       "signal_ttl_seconds": 21600,
       "raw_retention_seconds": 3600,
       "normalized_retention_seconds": 86400,
       "fetch_deadline_seconds": 15,
-      "page_limit": 12
+      "page_limit": 5
     },
     {
       "enabled": false,
@@ -584,7 +584,193 @@
       "normalized_retention_seconds": 3600,
       "fetch_deadline_seconds": 15,
       "page_limit": 20
+    },
+    {
+      "enabled": true,
+      "adapter_kind": "bilibili_popular",
+      "source_id": "cn.social.bilibili.life.v1",
+      "endpoint": "https://api.bilibili.com/x/web-interface/ranking/v2?rid=160&type=all",
+      "signal_kind": "bilibili_popular_video",
+      "upstream_publisher_ref": "publisher:bilibili",
+      "policy_owner_ref": "operator:external-perception-reviewer",
+      "license_evidence_refs": [
+        "https://www.bilibili.com/blackboard/privacy-pc.html"
+      ],
+      "policy": {
+        "policy_revision": "bilibili-life-ranking-direct-api-live-2026-11-22",
+        "may_fetch": true,
+        "may_cache_raw": true,
+        "may_store_normalized_summary": true,
+        "may_embed": true,
+        "may_expose_to_character_model": true,
+        "may_quote": true,
+        "may_freeze_durable_snapshot": true,
+        "maximum_raw_retention_seconds": 3600,
+        "maximum_signal_retention_seconds": 21600,
+        "maximum_normalized_retention_seconds": 86400
+      },
+      "poll_interval_seconds": 1800,
+      "signal_ttl_seconds": 21600,
+      "raw_retention_seconds": 3600,
+      "normalized_retention_seconds": 86400,
+      "fetch_deadline_seconds": 15,
+      "page_limit": 4
+    },
+    {
+      "enabled": true,
+      "adapter_kind": "bilibili_popular",
+      "source_id": "cn.social.bilibili.food.v1",
+      "endpoint": "https://api.bilibili.com/x/web-interface/ranking/v2?rid=211&type=all",
+      "signal_kind": "bilibili_popular_video",
+      "upstream_publisher_ref": "publisher:bilibili",
+      "policy_owner_ref": "operator:external-perception-reviewer",
+      "license_evidence_refs": [
+        "https://www.bilibili.com/blackboard/privacy-pc.html"
+      ],
+      "policy": {
+        "policy_revision": "bilibili-food-ranking-direct-api-live-2026-11-22",
+        "may_fetch": true,
+        "may_cache_raw": true,
+        "may_store_normalized_summary": true,
+        "may_embed": true,
+        "may_expose_to_character_model": true,
+        "may_quote": true,
+        "may_freeze_durable_snapshot": true,
+        "maximum_raw_retention_seconds": 3600,
+        "maximum_signal_retention_seconds": 21600,
+        "maximum_normalized_retention_seconds": 86400
+      },
+      "poll_interval_seconds": 1800,
+      "signal_ttl_seconds": 21600,
+      "raw_retention_seconds": 3600,
+      "normalized_retention_seconds": 86400,
+      "fetch_deadline_seconds": 15,
+      "page_limit": 4
+    },
+    {
+      "enabled": true,
+      "adapter_kind": "bilibili_popular",
+      "source_id": "cn.social.bilibili.cinephile.v1",
+      "endpoint": "https://api.bilibili.com/x/web-interface/ranking/v2?rid=181&type=all",
+      "signal_kind": "bilibili_popular_video",
+      "upstream_publisher_ref": "publisher:bilibili",
+      "policy_owner_ref": "operator:external-perception-reviewer",
+      "license_evidence_refs": [
+        "https://www.bilibili.com/blackboard/privacy-pc.html"
+      ],
+      "policy": {
+        "policy_revision": "bilibili-cinephile-ranking-direct-api-live-2026-11-22",
+        "may_fetch": true,
+        "may_cache_raw": true,
+        "may_store_normalized_summary": true,
+        "may_embed": true,
+        "may_expose_to_character_model": true,
+        "may_quote": true,
+        "may_freeze_durable_snapshot": true,
+        "maximum_raw_retention_seconds": 3600,
+        "maximum_signal_retention_seconds": 21600,
+        "maximum_normalized_retention_seconds": 86400
+      },
+      "poll_interval_seconds": 1800,
+      "signal_ttl_seconds": 21600,
+      "raw_retention_seconds": 3600,
+      "normalized_retention_seconds": 86400,
+      "fetch_deadline_seconds": 15,
+      "page_limit": 4
+    },
+    {
+      "enabled": true,
+      "adapter_kind": "bilibili_popular",
+      "source_id": "cn.social.bilibili.music.v1",
+      "endpoint": "https://api.bilibili.com/x/web-interface/ranking/v2?rid=3&type=all",
+      "signal_kind": "bilibili_popular_video",
+      "upstream_publisher_ref": "publisher:bilibili",
+      "policy_owner_ref": "operator:external-perception-reviewer",
+      "license_evidence_refs": [
+        "https://www.bilibili.com/blackboard/privacy-pc.html"
+      ],
+      "policy": {
+        "policy_revision": "bilibili-music-ranking-direct-api-live-2026-11-22",
+        "may_fetch": true,
+        "may_cache_raw": true,
+        "may_store_normalized_summary": true,
+        "may_embed": true,
+        "may_expose_to_character_model": true,
+        "may_quote": true,
+        "may_freeze_durable_snapshot": true,
+        "maximum_raw_retention_seconds": 3600,
+        "maximum_signal_retention_seconds": 21600,
+        "maximum_normalized_retention_seconds": 86400
+      },
+      "poll_interval_seconds": 1800,
+      "signal_ttl_seconds": 21600,
+      "raw_retention_seconds": 3600,
+      "normalized_retention_seconds": 86400,
+      "fetch_deadline_seconds": 15,
+      "page_limit": 4
+    },
+    {
+      "enabled": true,
+      "adapter_kind": "bilibili_popular",
+      "source_id": "cn.social.bilibili.fashion.v1",
+      "endpoint": "https://api.bilibili.com/x/web-interface/ranking/v2?rid=155&type=all",
+      "signal_kind": "bilibili_popular_video",
+      "upstream_publisher_ref": "publisher:bilibili",
+      "policy_owner_ref": "operator:external-perception-reviewer",
+      "license_evidence_refs": [
+        "https://www.bilibili.com/blackboard/privacy-pc.html"
+      ],
+      "policy": {
+        "policy_revision": "bilibili-fashion-ranking-direct-api-live-2026-11-22",
+        "may_fetch": true,
+        "may_cache_raw": true,
+        "may_store_normalized_summary": true,
+        "may_embed": true,
+        "may_expose_to_character_model": true,
+        "may_quote": true,
+        "may_freeze_durable_snapshot": true,
+        "maximum_raw_retention_seconds": 3600,
+        "maximum_signal_retention_seconds": 21600,
+        "maximum_normalized_retention_seconds": 86400
+      },
+      "poll_interval_seconds": 1800,
+      "signal_ttl_seconds": 21600,
+      "raw_retention_seconds": 3600,
+      "normalized_retention_seconds": 86400,
+      "fetch_deadline_seconds": 15,
+      "page_limit": 4
+    },
+    {
+      "enabled": true,
+      "adapter_kind": "bilibili_popular",
+      "source_id": "cn.social.bilibili.knowledge.v1",
+      "endpoint": "https://api.bilibili.com/x/web-interface/ranking/v2?rid=36&type=all",
+      "signal_kind": "bilibili_popular_video",
+      "upstream_publisher_ref": "publisher:bilibili",
+      "policy_owner_ref": "operator:external-perception-reviewer",
+      "license_evidence_refs": [
+        "https://www.bilibili.com/blackboard/privacy-pc.html"
+      ],
+      "policy": {
+        "policy_revision": "bilibili-knowledge-ranking-direct-api-live-2026-11-22",
+        "may_fetch": true,
+        "may_cache_raw": true,
+        "may_store_normalized_summary": true,
+        "may_embed": true,
+        "may_expose_to_character_model": true,
+        "may_quote": true,
+        "may_freeze_durable_snapshot": true,
+        "maximum_raw_retention_seconds": 3600,
+        "maximum_signal_retention_seconds": 21600,
+        "maximum_normalized_retention_seconds": 86400
+      },
+      "poll_interval_seconds": 1800,
+      "signal_ttl_seconds": 21600,
+      "raw_retention_seconds": 3600,
+      "normalized_retention_seconds": 86400,
+      "fetch_deadline_seconds": 15,
+      "page_limit": 4
     }
   ],
-  "content_hash": "sha256:26eca4c3799a995911fe9f6ea56b2e68830f8b03fd46bc4ec9686bf3f0b14596"
+  "content_hash": "sha256:8d2f0d02efef191c090208cc4530e5f71724b50990ac400396ae8232707caca0"
 }

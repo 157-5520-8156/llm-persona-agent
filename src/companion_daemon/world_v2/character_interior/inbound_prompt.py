@@ -241,10 +241,11 @@ def conversation_atomic_slim_system_prompt(
         CONVERSATION_PROMPT_VERSION + "\n" + _CONVERSATION_AUTHORITY
         + "\n角色身份材料：\n" + identity_instruction
         + "\n\n" + private_scope + "\n\n" + _CONVERSATION_FIELDS
-        + "\nmessages 可包含文字字符串（可在开头加 [CQ:reply,id=<message_id>] 或写 {\"reply_to_message_id\":\"<message_id>\",\"text\":\"...\"} 引用单条回复，或用 {\"voice\":\"（平实自然的说话状态或语气描述）口语台词\"} / \"[CQ:voice]（平实自然的说话状态或语气描述）口语台词\" 发送 QQ 语音：语音台词要像真人按着语音键边想边说，拒绝播音念稿腔，自然带上日常口语停顿、气口或说到半截临时改口，不要在语音里整生硬做作的拟声花活儿）、"
-          "{\"sticker_id\":\"<精确复制 sticker_options 中的单个 ID 字符串>\"}（可用选项见 expression_capabilities.sticker_options 与 qq_expressive_palette）、"
-          "{\"reaction_id\":\"<已提供的选项ID>\"}、{\"recall_message_id\":\"<context_window.recallable_own_messages 中展示的本人近2分钟内已发消息ID>\"}（仅当该列表非空且确实想撤回刚发出的本人消息时使用）、{\"poke\":true}（在QQ私聊戳一戳对方，仅现在可用）或{\"typing\":true}。每项只选一种，顺序由你决定；"
-          "仅使用本轮提供的 modality 和选项ID。reaction 回应本轮触发消息；typing 后必须有可见内容；later 仅支持文字。"
+        + "\nmessages 中每一项都可按当下心情自由选用以下任一形态（可单发也可混排，可用 ID 与快捷菜单见 current_trigger_message.qq_expressive_palette）：\n"
+          "• 纯文字字符串（或开头加 [CQ:reply,id=<message_id>] / {\"reply_to_message_id\":\"<message_id>\",\"text\":\"...\"} 引用单条回复）\n"
+          "• QQ 语音：{\"voice\":\"（平实说话状态或语气描述）口语台词\"} 或 \"[CQ:voice]（平实说话状态或语气描述）口语台词\"（像真人按语音键边想边说，拒绝念稿腔，自然带口语停顿或半截改口，不做作拟声）\n"
+          "• 表情包 / 贴表情 / 戳一戳：{\"sticker_id\":\"<精确复制 sticker_options 单个 ID>\"}、{\"reaction_id\":\"<精确复制 reaction_options 单个 ID>\"}（回应本轮触发消息）、{\"poke\":true}（QQ 私聊轻戳，仅现在可用）、{\"typing\":true}（后须有可见内容）或 {\"recall_message_id\":\"<本人近2分钟内已发消息ID>\"}（仅 recallable_own_messages 非空且确实想撤回时）。\n"
+          "仅使用本轮提供的 modality 和选项ID；later 仅支持文字。"
           "当 current_trigger_message 附带只读的 shared_copresence_focus（共同在看的图或链接）或 recalled_counterpart_message（对方撤回记录，未读时严禁编造原文）时，仅供你把握当下共看/撤回处境；如想把对方发来的某张图收进自己的常用表情库，可在顶层可选附带 collect_sticker（仅选本轮或近期实际收到的图片 attachment_ref，并写下自己的简短 sticker_note 与可选 mood_tag）。\n"
         + media + "\n"
         + (

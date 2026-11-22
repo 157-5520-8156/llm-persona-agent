@@ -1,6 +1,7 @@
 from __future__ import annotations
 import hashlib
 import json
+import logging
 from datetime import datetime
 from typing import Literal
 from companion_daemon.budget import admit_image_generation, occupancy_from_media_projection
@@ -580,10 +581,11 @@ class MediaSelectionWorker:
                 chosen_selection = chosen_selection.model_copy(
                     update={"performance_language": perf_model}
                 )
-            except Exception:
-                return MediaSelectionRunResult(
-                    status="blocked",
-                    reason_code="media_selection.invalid_character_decision",
+            except Exception as exc:
+                logging.getLogger(__name__).warning(
+                    "media_selection dropping malformed optional performance_language candidate=%s err=%s",
+                    candidate.candidate_id,
+                    exc,
                 )
         persisted = self._record_selection_proposal(
             projection=projection,

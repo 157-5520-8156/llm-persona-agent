@@ -231,14 +231,19 @@ def compile_external_perception_life_influences(
             subjective_summary=perception.subjective_summary,
             attended_context_refs=perception.attended_context_refs,
         )
-        upstream_key = (snapshot.source_id, snapshot.upstream_item_id)
+        is_bilibili = snapshot.source_id.startswith("cn.social.bilibili.")
+        upstream_key = (
+            ("cn.social.bilibili", snapshot.upstream_item_id)
+            if is_bilibili
+            else (snapshot.source_id, snapshot.upstream_item_id)
+        )
         existing_idx = index_by_upstream_key.get(upstream_key)
         if existing_idx is None:
             index_by_upstream_key[upstream_key] = len(influences)
             influences.append(view)
             continue
         existing = influences[existing_idx]
-        if snapshot.source_id == "cn.social.bilibili.popular.v1" and not snapshot.correction_lineage_refs:
+        if is_bilibili and not snapshot.correction_lineage_refs:
             if _has_deep_bilibili_inspection(view.licensed_summary) and not _has_deep_bilibili_inspection(
                 existing.licensed_summary
             ):

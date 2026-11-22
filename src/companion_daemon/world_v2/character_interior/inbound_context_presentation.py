@@ -797,7 +797,12 @@ def _project_slim4_materials_to_chinese(
             body = str(p.get("reflection_summary") or p.get("summary") or "").strip()
             if not body:
                 continue
-            stamp = _short_iso_stamp(p.get("recorded_at") or p.get("created_at"))
+            stamp = _short_iso_stamp(
+                p.get("recorded_at")
+                or p.get("created_at")
+                or p.get("last_supported")
+                or p.get("first_seen")
+            )
             imp_lines.append(f"[{stamp}] {body}" if stamp else body)
         if imp_lines:
             mats["private_impressions"] = imp_lines

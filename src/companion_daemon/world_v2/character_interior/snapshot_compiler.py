@@ -154,6 +154,51 @@ def _slice_items(slices: Mapping[str, object], name: str) -> list[dict[str, obje
             }
         )
     return normalized
+_PERCEPTION_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
+_PERCEPTION_GENERIC_4GRAMS = frozenset({
+    "刚刷到个", "刷到个视", "刷到个挺", "这个视频", "一个视频", "怎么回事",
+    "真的假的", "太离谱了", "这也太离", "简直离谱", "笑死我了", "好好笑啊",
+    "分你一半", "乐呵乐呵", "一本正经", "评论区里", "评论区都", "没想到啊",
+})
+def _clean_perception_title(headline: str) -> str:
+    text = re.sub(r"^【[^】]{1,24}】", "", headline or "").strip()
+    text = re.sub(r"（UP主：[^）]{1,48}）\s*$", "", text).strip()
+    text = re.sub(r"【[^】]{1,24}】", " ", text)
+    return text.strip()
+def _perception_paraphrased_in_companion_texts(
+    *,
+    headline: str,
+    subjective_summary: str,
+    companion_texts: Sequence[str],
+) -> bool:
+    """Detect whether the companion already shared this external item in natural Chinese."""
+    if not companion_texts:
+        return False
+    cleaned_title = _clean_perception_title(headline)
+    title_runs = _PERCEPTION_CJK_RUN_RE.findall(cleaned_title)
+    title_4grams: set[str] = set()
+    for run in title_runs:
+        for i in range(max(0, len(run) - 3)):
+            gram = run[i : i + 4]
+            if gram not in _PERCEPTION_GENERIC_4GRAMS:
+                title_4grams.add(gram)
+    source_3grams: set[str] = set()
+    for run in _PERCEPTION_CJK_RUN_RE.findall(f"{cleaned_title} {subjective_summary}"):
+        for i in range(max(0, len(run) - 2)):
+            source_3grams.add(run[i : i + 3])
+    for txt in companion_texts:
+        if not txt or len(txt) < 6:
+            continue
+        if title_4grams and any(gram in txt for gram in title_4grams):
+            return True
+        if len(source_3grams) >= 3:
+            matched = 0
+            for gram in source_3grams:
+                if gram in txt:
+                    matched += 1
+                    if matched >= 3:
+                        return True
+    return False
 def _state_entry(
     item: dict[str, object], *, fields: tuple[str, ...] | None = None
 ) -> dict[str, object] | None:
@@ -1513,6 +1558,8 @@ def compile_inner_life_snapshot(
                     if not isinstance(p_entry, dict):
                         continue
                     c_url = str(p_entry.get("canonical_url") or "")
+                    headline_txt = str(p_entry.get("headline") or "")
+                    subjective_txt = str(p_entry.get("subjective_summary") or "")
                     summary_txt = " ".join(
                         str(p_entry.get(k) or "")
                         for k in ("summary", "licensed_summary", "subjective_summary", "headline")
@@ -1525,6 +1572,11 @@ def compile_inner_life_snapshot(
                         (c_url and any(c_url in txt for txt in companion_texts))
                         or (bvid and any(bvid in txt for txt in companion_texts))
                         or (len(up_name) >= 2 and any(up_name in txt for txt in companion_texts))
+                        or _perception_paraphrased_in_companion_texts(
+                            headline=headline_txt,
+                            subjective_summary=subjective_txt,
+                            companion_texts=companion_texts,
+                        )
                     ):
                         p_entry["already_shared_in_chat"] = True
         if entries:

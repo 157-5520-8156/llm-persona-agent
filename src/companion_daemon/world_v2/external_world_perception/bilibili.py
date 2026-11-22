@@ -36,7 +36,7 @@ from .contracts import (
 )
 BILIBILI_POPULAR_URL = "https://api.bilibili.com/x/web-interface/popular?ps=20&pn=1"
 _ALLOWED_API_HOSTS = frozenset({"api.bilibili.com"})
-_ALLOWED_API_PATHS = frozenset({"/x/web-interface/popular"})
+_ALLOWED_API_PATHS = frozenset({"/x/web-interface/popular", "/x/web-interface/ranking/v2"})
 _WEB_UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "

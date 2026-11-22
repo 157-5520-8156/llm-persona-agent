@@ -774,7 +774,7 @@ class SQLiteWorldPerceptionHub:
         item: ExternalSignalSourceItem,
     ) -> ExternalSignalSourceItem | None:
         if (
-            source_id != "cn.social.bilibili.popular.v1"
+            not source_id.startswith("cn.social.bilibili.")
             or not latest_normalized_json
             or item.correction_of_upstream_item_id is not None
         ):
