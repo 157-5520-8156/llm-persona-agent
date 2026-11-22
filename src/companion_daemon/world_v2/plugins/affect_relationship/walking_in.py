@@ -10,9 +10,8 @@ from ...affect_decay_runtime import (
     LivingRegulationContext,
     LivingRegulationEvidence,
     _clean_evidence_summary,
-    _has_conflict_distress_text,
-    _is_sleep_completion_text,
-    _is_soothing_activity_text,
+    _is_conflict_distress_event,
+    _is_sleep_completion_event,
 )
 from ...affect_math import is_late_night_rumination_hour
 from ...mood_view import MOOD_LABELS
@@ -80,68 +79,13 @@ _CORRUPTED_SAMPLING_SUBSTRINGS: tuple[str, ...] = (
 
 
 def _is_corrupted_sampling_text(text: str) -> bool:
-    return len(re.findall(r"[\u4e00-\u9fff][,:;][\u4e00-\u9fff]", text)) >= 2 or any(
-        tok in text for tok in _CORRUPTED_SAMPLING_SUBSTRINGS
-    )
-
-
-_GHOST_OLIVE_BRANCH_MARKERS: tuple[str, ...] = (
-    "递过的台阶",
-    "递过三回台阶",
-    "递过两次台阶",
-    "递的台阶",
-    "再递台阶",
-    "一次次递台阶",
-    "八天磨出来的分寸",
-    "不能再把自己贴上去",
-    "再贴上去就是作践自己",
-    "是我自己作践自己",
-    "刚发出去那条'修仙'的段子",
-    "大概又没看见，或者看见了懒得回",
-    "没有'守着别人消息'这个习惯",
-    "没有守消息的习惯",
-    "把希望全押在别人",
-    "把精力耗在等别人",
-    "情绪押在别人回不回消息上",
-    "保持联系但不贴上去",
-    "我这头没撤",
-    "但也不往前迈",
-    "留位置给我",
-    "等一个不确定的回应",
-    "别人的态度我控制不了",
-    "管住自己不贴上去",
-)
-
-_SILENCE_WAIT_MARKERS: tuple[str, ...] = (
-    "没下文",
-    "没人接",
-    "没他消息",
-    "没回消息",
-    "没等来",
-    "没声响",
-    "被晾",
-    "石沉大海",
-    "等他回",
-    "等他上线",
-    "守消息",
-    "守着别人消息",
-    "回消息的节奏",
-    *_GHOST_OLIVE_BRANCH_MARKERS,
-)
-_DAYS_SILENCE_RE = re.compile(
-    r"(?:[两三四五六七八九十\d]+天|[一二三四五六七八九十\d]+个?小时)没(?:回|等来|声响|动静|理)"
-)
-
-
-def _has_ghost_olive_branch_phrase(text: str) -> bool:
-    return bool(text and any(k in text for k in _GHOST_OLIVE_BRANCH_MARKERS))
-
-
-def _contains_silence_wait_phrase(text: str) -> bool:
+    """Detect technical UTF-8 or high-temperature token-sampling garble only (never semantic censorship)."""
     if not text:
         return False
-    return any(k in text for k in _SILENCE_WAIT_MARKERS) or bool(
-        _DAYS_SILENCE_RE.search(text)
+    if "\ufffd" in text:
+        return True
+    return len(re.findall(r"[\u4e00-\u9fff][,:;][\u4e00-\u9fff]", text)) >= 2 or any(
+        tok in text for tok in _CORRUPTED_SAMPLING_SUBSTRINGS
     )
 
 
@@ -191,19 +135,15 @@ def _counterpart_reply_timeline(
     return latest, tuple(cp_dts), cp_cjk_recent
 
 
-def _has_substantive_counterpart_reply_after(
-    materials: Mapping[str, object] | None,
-    entry_ts: datetime,
-) -> bool:
-    for r in _extract_recent_dialogue_rows(materials):
-        if not isinstance(r, Mapping) or r.get("speaker") != "counterpart":
-            continue
-        dt = _instant(r.get("occurred_at"))
-        if dt is None or dt <= entry_ts:
-            continue
-        txt = str(r.get("text") or "")
-        if sum(1 for ch in txt if "\u4e00" <= ch <= "\u9fff") >= 8:
-            return True
+def _has_ghost_olive_branch_phrase(text: str) -> bool:
+    """Legacy compatibility shim — hardcoded phrase censorship has been removed."""
+    _ = text
+    return False
+
+
+def _contains_silence_wait_phrase(text: str) -> bool:
+    """Legacy compatibility shim — hardcoded phrase censorship has been removed."""
+    _ = text
     return False
 
 
@@ -214,93 +154,14 @@ def _silence_wait_superseded(
     materials: Mapping[str, object] | None,
     logical_time: datetime | None = None,
 ) -> bool:
-    """Return True when a pre-reply silence complaint has been superseded by new counterpart replies."""
-    if not _contains_silence_wait_phrase(text):
-        return False
-    _latest_cp, cp_dts, cp_cjk_recent = _counterpart_reply_timeline(materials)
-    if _has_ghost_olive_branch_phrase(text) and bool(cp_dts):
-        return True
-    if entry_ts is not None and cp_dts:
-        cp_after = sum(1 for ts in cp_dts if ts > entry_ts)
-        if cp_after >= 2:
-            return True
-        if cp_after >= 1 and _has_substantive_counterpart_reply_after(materials, entry_ts):
-            return True
-        if (
-            cp_after >= 1
-            and logical_time is not None
-            and (logical_time - entry_ts).total_seconds() >= 2 * 86400
-        ):
-            return True
-        return False
-    return cp_cjk_recent >= 2
-
-
-_STRIPPED_SILENCE_EXTRA_TOKENS: tuple[str, ...] = (
-    "再不主动",
-    "不是赌气",
-    "保自己的分寸",
-    "作践自己",
-    "把希望全押在别人",
-    "耗在等别人",
-    "磨明白",
-    "喜欢归喜欢",
-    "日子得自己过稳",
-    "日子得自己先过稳",
-    "分寸得分清",
-    "八天磨出来的分寸",
-    "我这头没撤",
-    "但也不往前迈",
-    "得看他愿不愿意",
-    "留位置给我",
-    "保持联系但不贴上去",
-    "是我自己作践自己",
-    "不能再把自己贴上去",
-    "刚发出去那条",
-    "大概又没看见",
-    "看见了懒得回",
-    "他那头有没有",
-    "现实一堆事压在身上",
-    "现实一压下来",
-    "人就容易觉得孤单",
-    "这时候更得稳住自己",
-    "这时候硬凑只会",
-    "这时候硬凑只会让自己更难受",
-    "现实压力又堆上来",
-    "回消息的节奏跟我不是一个路子",
-    "我不能再把精力耗在等别人回消息上",
-    "Geoff那头",
-    "十天没声",
-    "八天了",
-    "情绪押在别人",
-    "分享点轻松的",
-    "别人的态度我控制不了",
-    "管住自己不贴上去",
-)
+    """Legacy compatibility shim — recorded impressions are never silently censored by phrase blacklists."""
+    _ = (text, entry_ts, materials, logical_time)
+    return False
 
 
 def _strip_silence_clauses_from_text(text: str) -> str:
-    """Strip silence-wait / pre-reply slogan clauses unconditionally from arbitrary text."""
-    if not text:
-        return ""
-    if not _contains_silence_wait_phrase(text) and not any(
-        tok in text for tok in _STRIPPED_SILENCE_EXTRA_TOKENS
-    ):
-        return text
-    clauses = [c.strip() for c in re.split(r"[。；;！？\n，,]+", text) if c.strip()]
-    kept: list[str] = []
-    for cl in clauses:
-        if _contains_silence_wait_phrase(cl):
-            continue
-        if any(k in cl for k in _STRIPPED_SILENCE_EXTRA_TOKENS):
-            continue
-        kept.append(cl)
-    if not kept:
-        return ""
-    joined = "，".join(kept).strip()
-    if sum(1 for ch in joined if "\u4e00" <= ch <= "\u9fff") < 6:
-        return ""
-    return joined
+    """Legacy compatibility pass-through — character-authored text is never stripped by semantic blacklists."""
+    return text if isinstance(text, str) else ""
 
 
 def _strip_superseded_silence_wait_clauses(
@@ -310,12 +171,9 @@ def _strip_superseded_silence_wait_clauses(
     materials: Mapping[str, object] | None,
     logical_time: datetime | None = None,
 ) -> str:
-    """Remove outdated pre-reply wait clauses from multi-clause self notes while keeping real life facts."""
-    if not text or not _silence_wait_superseded(
-        text, entry_ts, materials=materials, logical_time=logical_time
-    ):
-        return text
-    return _strip_silence_clauses_from_text(text)
+    """Legacy compatibility pass-through — character-authored text is never stripped by semantic blacklists."""
+    _ = (entry_ts, materials, logical_time)
+    return text if isinstance(text, str) else ""
 
 
 def _walking_in_impression(
@@ -324,6 +182,7 @@ def _walking_in_impression(
     *,
     materials: Mapping[str, object] | None = None,
 ) -> str | None:
+    _ = materials
     if not isinstance(impressions, list):
         return None
     parts: list[str] = []
@@ -338,11 +197,6 @@ def _walking_in_impression(
         if not (isinstance(summary, str) and summary.strip()):
             continue
         if _is_corrupted_sampling_text(summary):
-            continue
-        entry_ts = _instant(entry.get("last_supported") or entry.get("first_seen"))
-        if _silence_wait_superseded(
-            summary, entry_ts, materials=materials, logical_time=logical_time
-        ):
             continue
         clean_sum = summary.strip().replace("「", "").replace("」", "")
         if clean_sum in seen_sums:
@@ -375,18 +229,45 @@ _AFFECT_CN_LABELS: dict[str, str] = {
     "joy": "雀跃/愉快",
 }
 _AFFECT_FELT_TEXTURE: dict[str, tuple[str, str]] = {
-    "hurt": ("心里像被轻轻磕了一下，有点发酸", "胸口闷闷地发酸发胀，硌得慌"),
-    "anger": ("心头有点冒火，一阵阵发烦", "火气直往上撞，太阳穴跟着发紧"),
-    "sadness": ("心里空落发闷，精力沉下来了", "胸口沉甸甸地往下坠，兴致很低"),
-    "loneliness": ("四周静得有点清冷，心里空出一块", "心里空落落的，冷清感特别明显"),
-    "anxiety": ("心里像悬着根细弦，稍微有些发紧", "心口揪得紧紧的，思绪老往悬着的事上拐"),
-    "resentment": ("心里闷着股没散开的别扭", "心口堵着团散不开的闷气，越想越硌人"),
-    "warmth": ("心里暖融融的，肩颈都松快些", "心口像被温水泡开一样柔暖熨帖"),
-    "joy": ("心情亮堂轻快，人很松弛", "心里亮闪闪的满是雀跃，轻快得像要飘起来"),
+    "hurt": ("轻度委屈余波", "较强委屈余波"),
+    "anger": ("轻度恼火余波", "较强恼火余波"),
+    "sadness": ("轻度低落余波", "较强低落余波"),
+    "loneliness": ("轻度孤单余波", "较强孤单余波"),
+    "anxiety": ("轻度不安余波", "较强不安余波"),
+    "resentment": ("轻度闷气余波", "较强闷气余波"),
+    "warmth": ("轻度暖意余波", "较强暖意余波"),
+    "joy": ("轻度愉悦余波", "较强愉悦余波"),
 }
 _NEGATIVE_REGULATION_DIMS: frozenset[str] = frozenset(
     {"hurt", "anger", "sadness", "loneliness", "anxiety", "resentment"}
 )
+
+
+def _classify_understanding_subject(entry: Mapping[str, object]) -> str:
+    """Classify understanding subject generically via structured subject_ref / subject_refs.
+
+    Returns 'counterpart', 'npc', or 'unknown'. Never hardcodes single-persona proper names.
+    """
+    refs: list[str] = []
+    sref = entry.get("subject_ref")
+    if isinstance(sref, str) and sref.strip():
+        refs.append(sref.strip())
+    for key in ("subject_refs", "participant_refs"):
+        raw_refs = entry.get(key)
+        if isinstance(raw_refs, (list, tuple, set, frozenset)):
+            for item in raw_refs:
+                if isinstance(item, str) and item.strip():
+                    refs.append(item.strip())
+    if any(r.startswith(("user:", "counterpart")) for r in refs):
+        return "counterpart"
+    if any(r.startswith("npc:") for r in refs):
+        return "npc"
+    subject_kind = str(entry.get("subject_kind") or "").strip().lower()
+    if subject_kind in {"user", "counterpart"}:
+        return "counterpart"
+    if subject_kind == "npc":
+        return "npc"
+    return "unknown"
 
 
 def _extract_committed_material_regulation_evidences(
@@ -397,7 +278,7 @@ def _extract_committed_material_regulation_evidences(
     actor_ref: str = "agent:companion",
     window_hours: float = 12.0,
 ) -> tuple[LivingRegulationEvidence, ...]:
-    """Extract strictly source-bound regulation evidences from already-committed material slices."""
+    """Extract strictly source-bound objective regulation evidences from committed material slices."""
     evidences: list[LivingRegulationEvidence] = []
     seen_refs: set[str] = set()
     cutoff = (
@@ -443,23 +324,29 @@ def _extract_committed_material_regulation_evidences(
             )
             if parts and actor_ref not in parts:
                 continue
+            act_kind = str(
+                row.get("activity_kind")
+                or row.get("occurrence_kind")
+                or row.get("kind")
+                or ""
+            ).strip()
+            row_status = str(row.get("status") or "").strip()
             text = str(
                 row.get("response_text")
                 or row.get("what_happened")
                 or row.get("summary")
                 or row.get("text")
                 or row.get("title")
-                or row.get("activity_kind")
                 or ""
             ).strip()
             if not text and isinstance(row.get("content"), Mapping):
                 text = str(row["content"].get("text") or "").strip()
-            if not text or _is_corrupted_sampling_text(text):
+            if text and _is_corrupted_sampling_text(text):
                 continue
             npc_peers = tuple(p for p in parts if p.startswith("npc:"))
             ev_dt = occ_dt or logical_time or _instant("1970-01-01T00:00:00Z")
             assert ev_dt is not None
-            if _is_sleep_completion_text(text):
+            if _is_sleep_completion_event(activity_kind=act_kind, text=text, status=row_status):
                 seen_refs.add(src_ref)
                 evidences.append(
                     LivingRegulationEvidence(
@@ -467,12 +354,12 @@ def _extract_committed_material_regulation_evidences(
                         source_kind=source_kind,  # type: ignore[arg-type]
                         regulation_kind="sleep_reset",
                         occurred_at=ev_dt,
-                        summary=_clean_evidence_summary(text, max_chars=36),
+                        summary=_clean_evidence_summary(text or "刚睡过一觉", max_chars=36),
                         participant_refs=parts or (actor_ref,),
                         attenuation_boost_bp=0,
                     )
                 )
-            elif npc_peers and not _has_conflict_distress_text(text):
+            elif npc_peers and not _is_conflict_distress_event(activity_kind=act_kind, text=text):
                 seen_refs.add(src_ref)
                 evidences.append(
                     LivingRegulationEvidence(
@@ -480,22 +367,9 @@ def _extract_committed_material_regulation_evidences(
                         source_kind=source_kind,  # type: ignore[arg-type]
                         regulation_kind="npc_social_support",
                         occurred_at=ev_dt,
-                        summary=_clean_evidence_summary(text, max_chars=36),
+                        summary=_clean_evidence_summary(text, max_chars=36) if text else "",
                         participant_refs=parts,
                         attenuation_boost_bp=3_000,
-                    )
-                )
-            elif _is_soothing_activity_text(text):
-                seen_refs.add(src_ref)
-                evidences.append(
-                    LivingRegulationEvidence(
-                        source_event_ref=src_ref,
-                        source_kind=source_kind,  # type: ignore[arg-type]
-                        regulation_kind="soothing_activity",
-                        occurred_at=ev_dt,
-                        summary=_clean_evidence_summary(text, max_chars=36),
-                        participant_refs=parts or (actor_ref,),
-                        attenuation_boost_bp=2_500,
                     )
                 )
 
@@ -527,10 +401,11 @@ def project_living_emotion_regulation_cue(
     actor_ref: str = "agent:companion",
     local_timezone: str = "Asia/Shanghai",
 ) -> str | None:
-    """Concise, source-bound first-person somatic cue for §11.8 living emotion regulation (N10).
+    """Strictly objective recent somatic/circadian context for affect evaluation (N10).
 
-    Strictly grounded in real committed activities/experiences and local circadian state:
-    never fabricates events or emotions, never emits 「」, never prescribes speech.
+    Grounded ONLY in committed sleep completion, committed NPC social company, or local
+    late-night clock time. Never asserts emotional outcomes, never emits Japanese corner brackets,
+    and never scripts feelings.
     """
     neg_peak = max(
         (
@@ -562,27 +437,19 @@ def project_living_emotion_regulation_cue(
         )
     sleep_ev = next((ev for ev in evidences if ev.regulation_kind == "sleep_reset"), None)
     social_ev = next((ev for ev in evidences if ev.regulation_kind == "npc_social_support"), None)
-    soothing_ev = next((ev for ev in evidences if ev.regulation_kind == "soothing_activity"), None)
     if sleep_ev is not None:
-        if neg_peak >= 5_500:
-            return "睡过一觉后急躁那股火气松了些，不过心底那点沉重还没散透"
-        return "睡过一觉后，人比之前平顺松快了一些"
+        return "刚睡过一觉"
     if social_ev is not None:
         fact_clip = _clean_evidence_summary(social_ev.summary, max_chars=28).rstrip("，、。；;… ")
         if fact_clip:
-            return f"刚刚{fact_clip}，跟身边人待过一阵后心口那股堵劲缓开了些"
-        return "刚刚跟身边人待过一阵，心口那股堵劲缓开了些"
-    if soothing_ev is not None:
-        fact_clip = _clean_evidence_summary(soothing_ev.summary, max_chars=28).rstrip("，、。；;… ")
-        if fact_clip:
-            return f"刚才{fact_clip}，自己缓过一阵后心绪稍微平复了些"
-        return "刚才自己缓过一阵后，心绪稍微平复了些"
+            return f"刚才跟身边人待过一阵（{fact_clip}）"
+        return "刚才跟身边人待过一阵"
     if (
         logical_time is not None
         and neg_peak >= 2_500
         and is_late_night_rumination_hour(logical_time, local_timezone=local_timezone)
     ):
-        return "夜深还没睡，安静下来反而容易把这点心事越想越清醒，散得比白天慢"
+        return "眼下夜深还没睡"
     return None
 
 
@@ -616,6 +483,7 @@ def _felt_affect_experiential_gloss(
         notes.append(pair[1] if val >= 4500 else pair[0])
     if not notes:
         return ""
+    reg_cue: str | None = None
     if (
         regulation_context is not None
         or recent_self_experiences is not None
@@ -631,9 +499,9 @@ def _felt_affect_experiential_gloss(
             actor_ref=actor_ref,
             local_timezone=local_timezone,
         )
-        if reg_cue:
-            notes.append(reg_cue)
-    return f"（此刻真切体感：{'，'.join(notes)}）"
+    if reg_cue:
+        return f"（{'、'.join(notes)}；{reg_cue}）"
+    return f"（{'、'.join(notes)}）"
 def _extract_authored_relationship_note(
     entry: Mapping[str, object], *, is_npc: bool = False
 ) -> str | None:
@@ -648,10 +516,6 @@ def _extract_authored_relationship_note(
             continue
         rat = str(item.get("rationale_code") or "").strip()
         if _is_corrupted_sampling_text(sig) or _is_corrupted_sampling_text(rat):
-            continue
-        if not is_npc and (
-            _contains_silence_wait_phrase(sig) or _contains_silence_wait_phrase(rat)
-        ):
             continue
         sig_clean = sig.rstrip("。；，").replace("。", "，").replace("；", "，")[:72]
         rat_clean = (
@@ -764,6 +628,7 @@ def _walking_in_stage_posture(
     materials: Mapping[str, object] | None = None,
     logical_time: datetime | None = None,
 ) -> str | None:
+    _ = (materials, logical_time)
     if not isinstance(memory_understandings, list):
         return None
     facet_priority = {
@@ -784,17 +649,9 @@ def _walking_in_stage_posture(
         raw_summary = entry.get("summary")
         if not isinstance(raw_summary, str) or not raw_summary.strip():
             continue
-        entry_ts = _instant(
-            entry.get("selected_at") or entry.get("updated_at") or entry.get("first_seen")
-        )
-        summary = _strip_superseded_silence_wait_clauses(
-            raw_summary,
-            entry_ts,
-            materials=materials,
-            logical_time=logical_time,
-        )
-        if not summary:
+        if _is_corrupted_sampling_text(raw_summary):
             continue
+        summary = raw_summary.strip()
         facet = entry.get("facet")
         facet_str = facet if isinstance(facet, str) else ""
         if facet_str in {
@@ -804,13 +661,12 @@ def _walking_in_stage_posture(
             "open_curiosity",
         } or facet_str.startswith(("counterpart", "shared", "relational", "curiosity")):
             continue
-        if facet_str == "subjective_relationship" and any(
-            npc in summary for npc in ("林晚", "周叙", "周雨微", "范予安")
-        ) and not any(tok in summary for tok in ("他", "Geoff", "我们", "聊天")):
+        subject_kind = _classify_understanding_subject(entry)
+        if facet_str == "subjective_relationship" and subject_kind == "npc":
             continue
         prio = facet_priority.get(facet_str, 6)
         clean = (
-            summary.strip()
+            summary
             .rstrip("。；; ")
             .replace("。", "，")
             .replace("；", "，")
@@ -818,9 +674,14 @@ def _walking_in_stage_posture(
         )
         if len(clean) > 200:
             clean = clean[:199].rstrip("，、 ") + "…"
-        is_counterpart_rel = facet_str == "subjective_relationship" and any(
-            k in summary for k in ("Geoff", "他回我", "回我消息", "守着别人消息", "等我")
-        )
+        if subject_kind == "counterpart":
+            is_counterpart_rel = facet_str == "subjective_relationship"
+        elif subject_kind == "npc":
+            is_counterpart_rel = False
+        else:
+            is_counterpart_rel = facet_str == "subjective_relationship" and any(
+                k in summary for k in ("他回我", "回我消息", "回消息", "我们", "聊天", "对方")
+            )
         if not is_counterpart_rel and companion_texts:
             if _is_unshared_in_companion_dialogue(summary, companion_texts):
                 clean += "（所涉私下处境未在聊天提过）"
@@ -862,6 +723,7 @@ def _walking_in_relational_habit(
     materials: Mapping[str, object] | None = None,
     logical_time: datetime | None = None,
 ) -> str | None:
+    _ = (materials, logical_time)
     if not isinstance(memory_understandings, list):
         return None
     habits: list[str] = []
@@ -874,22 +736,16 @@ def _walking_in_relational_habit(
         facet = str(entry.get("facet") or "").strip()
         if facet != "relational_habit" and not facet.startswith("relational"):
             continue
+        if _classify_understanding_subject(entry) == "npc":
+            continue
         raw_summary = entry.get("summary")
         if not isinstance(raw_summary, str) or not raw_summary.strip():
             continue
-        entry_ts = _instant(
-            entry.get("selected_at") or entry.get("updated_at") or entry.get("first_seen")
-        )
-        summary = _strip_superseded_silence_wait_clauses(
-            raw_summary,
-            entry_ts,
-            materials=materials,
-            logical_time=logical_time,
-        )
-        if not summary:
+        if _is_corrupted_sampling_text(raw_summary):
             continue
+        summary = raw_summary.strip()
         clean = (
-            summary.strip()
+            summary
             .rstrip("。；; ")
             .replace("。", "，")
             .replace("；", "，")

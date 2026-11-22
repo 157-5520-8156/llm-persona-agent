@@ -112,24 +112,29 @@ def test_b01_bucketing_breaks_19_to_1_starvation_ratio() -> None:
     pool = [*experiences, *prehistories, *facts]
 
     drained_fact_ids: list[str] = []
+    drained_self_ids: list[str] = []
     remaining = list(pool)
     batches_to_drain_facts = 0
     while any(_is_counterpart_dyadic_candidate(c) for c in remaining):
         batch = balanced_memory_batch(remaining, limit=8)
-        assert 1 <= len(batch) <= 8
+        assert len(batch) == 8
         cp_in_batch = [c for c in batch if _is_counterpart_dyadic_candidate(c)]
         sw_in_batch = [c for c in batch if not _is_counterpart_dyadic_candidate(c)]
-        assert len(cp_in_batch) >= len(sw_in_batch), "counterpart must be >= 50% when >=2 due"
-        assert len(sw_in_batch) <= 2
+        # Balanced floor guarantees neither counterpart nor own-life is starved!
+        assert len(sw_in_batch) >= 4
+        if len(cp_in_batch) >= 4:
+            assert len(cp_in_batch) == 4 and len(sw_in_batch) == 4
         drained_fact_ids.extend(c.candidate_id for c in cp_in_batch)
+        drained_self_ids.extend(c.candidate_id for c in sw_in_batch)
         chosen_ids = {c.candidate_id for c in batch}
         remaining = [c for c in remaining if c.candidate_id not in chosen_ids]
         batches_to_drain_facts += 1
 
-    # 38 facts drain completely in 5 batches (8+8+8+8+6), never starved behind 721 self essays
-    assert batches_to_drain_facts == 5
+    # 38 facts drain steadily across 10 balanced batches (9x4 + 2), while 42 own-life items progress in parallel
+    assert batches_to_drain_facts == 10
     assert len(drained_fact_ids) == 38
     assert len(set(drained_fact_ids)) == 38
+    assert len(drained_self_ids) == 42
 
     # Once counterpart facts are empty, self_world preserves exact experience/prehistory round-robin
     self_only_batch = balanced_memory_batch(remaining, limit=8)
@@ -144,36 +149,40 @@ def test_b01_small_counterpart_batches_never_drowned_by_self_essays() -> None:
         *[_make_candidate(f"pre:{i}", ("prehistory",)) for i in range(20)],
     ]
 
-    # 1 counterpart candidate -> total batch capped <= 4 (at most 3 self_world padding)
+    # 1 counterpart candidate -> placed first + remaining 7 slots filled by self_world round-robin
     one_fact = [_make_candidate("fact:0", ("fact",))]
     batch_1 = balanced_memory_batch([*self_pool, *one_fact], limit=8)
-    assert len(batch_1) == 4
+    assert len(batch_1) == 8
     assert batch_1[0].candidate_id == "fact:0"
     assert sum(1 for c in batch_1 if _is_counterpart_dyadic_candidate(c)) == 1
-    assert sum(1 for c in batch_1 if not _is_counterpart_dyadic_candidate(c)) == 3
+    assert sum(1 for c in batch_1 if not _is_counterpart_dyadic_candidate(c)) == 7
     assert [c.values.source_bindings[0].source_kind for c in batch_1[1:]] == [
+        "experience",
+        "prehistory",
+        "experience",
+        "prehistory",
         "experience",
         "prehistory",
         "experience",
     ]
 
-    # 2 counterpart candidates -> at most 2 self_world padding (50% counterpart, total 4)
+    # 2 counterpart candidates -> both included + 6 self_world = full 8-item balanced batch
     two_facts = [_make_candidate("fact:0", ("fact",)), _make_candidate("diag:0", ("dialogue",))]
     batch_2 = balanced_memory_batch([*self_pool, *two_facts], limit=8)
-    assert len(batch_2) == 4
+    assert len(batch_2) == 8
     assert sum(1 for c in batch_2 if _is_counterpart_dyadic_candidate(c)) == 2
-    assert sum(1 for c in batch_2 if not _is_counterpart_dyadic_candidate(c)) == 2
+    assert sum(1 for c in batch_2 if not _is_counterpart_dyadic_candidate(c)) == 6
 
-    # 3 counterpart candidates -> 3 counterpart + 2 self_world = 5 (60% counterpart)
+    # 3 counterpart candidates -> all 3 included + 5 self_world = full 8-item balanced batch
     three_cp = [
         _make_candidate("fact:0", ("fact",)),
         _make_candidate("diag:0", ("dialogue",)),
         _make_candidate("obs:0", ("observation",)),
     ]
     batch_3 = balanced_memory_batch([*self_pool, *three_cp], limit=8)
-    assert len(batch_3) == 5
+    assert len(batch_3) == 8
     assert sum(1 for c in batch_3 if _is_counterpart_dyadic_candidate(c)) == 3
-    assert sum(1 for c in batch_3 if not _is_counterpart_dyadic_candidate(c)) == 2
+    assert sum(1 for c in batch_3 if not _is_counterpart_dyadic_candidate(c)) == 5
 
     # Pure self_world with limit=8 remains unchanged
     pure_self = balanced_memory_batch(self_pool, limit=8)
@@ -324,11 +333,9 @@ def test_open_does_not_stall_when_only_future_coalesce_counterpart_items_fill_li
     assert len(committed) == 1
     assert len(captured_jobs) == 1
     job = json.loads(captured_jobs[0]["text"])
-    assert [c["candidate_id"] for c in job["candidates"]] == [
-        "self:now:0",
-        "self:now:1",
-        "self:now:2",
-    ]
+    batch_ids = [c["candidate_id"] for c in job["candidates"]]
+    for expected_self_id in ("self:now:0", "self:now:1", "self:now:2"):
+        assert expected_self_id in batch_ids
 
 
 def test_n04_n16_consolidation_prompts_and_batch_backward_compatibility() -> None:
@@ -603,11 +610,13 @@ def test_spontaneous_recall_surfaces_all_four_wave_a1_facets_with_epistemic_isol
         "memory_understandings": [
             {
                 "status": "active",
+                "subject_ref": "npc:linwan",
                 "facet": "relational_norms",
                 "summary": "林晚平时开会都习惯抢先记笔记。",
             },
             {
                 "status": "active",
+                "subject_ref": "user:primary",
                 "facet": "relational_norms",
                 "summary": "我们俩平时晚安前总会随手甩个沙雕图收尾。",
             },

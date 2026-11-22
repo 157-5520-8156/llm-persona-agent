@@ -998,47 +998,36 @@ def _calendar_day_phrase(
     if notes:
         return f"{base}（{'、'.join(notes[:cap])}）"
     return base
-_ATMOSPHERE_BANDS: dict[str, dict[str, tuple[str, str]]] = {
-    "late_autumn_winter": {
-        "dawn": ("大清早天刚亮，外面挺冷", "清晨窗外刚亮，空气发凉"),
-        "morning": ("上午天色亮堂，外面微凉", "上午外头凉飕飕的，光线清楚"),
-        "afternoon": ("午后太阳温和", "下午天色晴朗，带点凉意"),
-        "dusk": ("深秋入冬傍晚天黑得早，外面风有点凉", "傍晚天暗得快，外面已经亮路灯了"),
-        "evening": ("天黑透了，外面起风偏凉，屋里开着灯", "晚上外头起风偏凉，屋里暖和点"),
-        "late_night": ("夜深挺安静，外面偏凉", "半夜外面静悄悄的，挺凉"),
-    },
-    "spring": {
-        "dawn": ("清早空气带点潮气，天刚透亮", "大清早天亮得早，风还算温和"),
-        "morning": ("春天上午天色挺亮，风不硬", "上午太阳晒着舒服，空气松快"),
-        "afternoon": ("春日下午太阳暖洋洋的", "午后微风软软的，光线亮堂"),
-        "dusk": ("春天傍晚天还亮着，风吹着刚好", "傍晚天暗得慢，外面风不冷不热"),
-        "evening": ("春夜不算冷，外面天暗下来了", "晚上屋里开着灯，外头风挺温和"),
-        "late_night": ("夜里静下来了，外面带点潮气", "半夜挺安静，窗外偶尔有点风声"),
-    },
-    "summer": {
-        "dawn": ("夏天清早天亮得早，这会儿还不算热", "大清早天早亮了，空气还没晒热"),
-        "morning": ("上午天色很亮，太阳升得老高", "上午热气慢慢起来了，外面晃眼"),
-        "afternoon": ("午后外面太阳毒，屋里得开空调或风扇", "下午外头闷热晃眼，室内待着凉快些"),
-        "dusk": ("夏天傍晚天暗得慢，热气刚散一点", "傍晚六七点天还亮着，风还是热的"),
-        "evening": ("晚上亮灯后外头还有点热，风比白天松点", "晚上外面人声散着，温度刚降下来一点"),
-        "late_night": ("半夜热气沉下去了，屋里安静下来", "半夜静悄悄的，空调或小风吹着"),
-    },
-    "early_autumn": {
-        "dawn": ("清早天挺清亮，风带点凉意", "大清早有点秋凉，天色清楚"),
-        "morning": ("上午天气清爽，晒太阳刚好", "上午天色敞亮，风吹着舒服"),
-        "afternoon": ("秋下午太阳暖融融的，不闷", "下午太阳斜晒着，空气干爽"),
-        "dusk": ("秋天傍晚天暗得快，风吹着略凉", "傍晚天暗得早，外头有点凉意"),
-        "evening": ("秋夜偏凉，外面亮着路灯、屋里开着灯", "入夜外头风凉，屋里暖和点"),
-        "late_night": ("夜深挺安静，外面有点凉", "半夜静悄悄的，风偏凉"),
-    },
+_CALENDAR_HOUR_BAND_LABELS: dict[str, str] = {
+    "dawn": "清晨",
+    "morning": "上午",
+    "afternoon": "午后",
+    "dusk": "傍晚",
+    "evening": "晚间",
+    "late_night": "深夜",
 }
+
+
+def _calendar_season_label(month: int) -> str:
+    if month in (12, 1, 2):
+        return "冬日"
+    if month == 11:
+        return "深秋"
+    if month in (3, 4, 5):
+        return "春日"
+    if month in (6, 7, 8):
+        return "夏日"
+    return "秋日"
 
 
 def _seasonal_sky_and_atmosphere_phrase(
     logical_time: datetime | None,
     biographical_context: Mapping[str, object],
 ) -> str | None:
-    """Return an objective sky-light and temperature atmosphere phrase for the local season and hour."""
+    """Return strictly truthful calendar/season/time-of-day grounding derived from logical_time only.
+
+    Never fabricates unobserved wind, temperature, sunlight, indoor lighting, streetlights, or AC state.
+    """
     if logical_time is None:
         return None
     del biographical_context
@@ -1047,15 +1036,6 @@ def _seasonal_sky_and_atmosphere_phrase(
     day = local_dt.day
     hour = local_dt.hour
     decade_label = "上旬" if day <= 10 else "中旬" if day <= 20 else "下旬"
-    climate_key = (
-        "late_autumn_winter"
-        if month in (11, 12, 1, 2)
-        else "spring"
-        if month in (3, 4, 5)
-        else "summer"
-        if month in (6, 7, 8)
-        else "early_autumn"
-    )
     hour_band = (
         "dawn"
         if 5 <= hour < 8
@@ -1069,9 +1049,9 @@ def _seasonal_sky_and_atmosphere_phrase(
         if 19 <= hour < 23
         else "late_night"
     )
-    h_idx = (day + hour) % 2
-    phrase = _ATMOSPHERE_BANDS[climate_key][hour_band][h_idx]
-    return f"{month}月{decade_label}·{phrase}"
+    season_cn = _calendar_season_label(month)
+    time_cn = _CALENDAR_HOUR_BAND_LABELS[hour_band]
+    return f"{month}月{decade_label}·{season_cn}{time_cn}"
 
 
 def _co_present_spatial_companion_phrase(

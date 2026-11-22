@@ -1201,11 +1201,13 @@ def test_n10_living_emotion_regulation_closure_and_grounded_walking_in_cue() -> 
         at=eval_at,
         life_content_texts=content_texts,
     )
-    assert reg_ctx.source_event_refs == ("event:exp:walk:1", "event:occ:npc-coffee:1")
+    # Solo hobby keywords (walk/music) never assert automatic soothing; structured NPC company does.
+    assert reg_ctx.source_event_refs == ("event:occ:npc-coffee:1",)
+    assert "event:exp:walk:1" not in reg_ctx.source_event_refs
     assert "event:occ:npc-fight:1" not in reg_ctx.source_event_refs
-    assert reg_ctx.total_attenuation_boost_bp == 5_500
+    assert reg_ctx.total_attenuation_boost_bp == 3_000
 
-    # Affect decay & homeostatic tension both reflect living regulation attenuation deterministically
+    # Affect decay & homeostatic tension both reflect structured NPC company attenuation deterministically
     dyn_base = evaluate_live_affect_state(
         episodes=(ep,),
         at=eval_at,
@@ -1233,28 +1235,31 @@ def test_n10_living_emotion_regulation_closure_and_grounded_walking_in_cue() -> 
         life_content_texts=content_texts,
     )
     assert t_base.heart_worry_active is True
-    assert t_reg.living_regulation_attenuation_bp == 5_500
+    assert t_reg.living_regulation_attenuation_bp == 3_000
     assert t_reg.effective_neg_intensity_bp < t_base.effective_neg_intensity_bp
 
-    # Walking-in somatic cue is strictly grounded in committed events, zero 「」, zero fabricated feelings
+    # Walking-in somatic cue is strictly objective & source-bound: zero scripted emotional outcome, zero 「」
     dim_peak = {"sadness": dyn_reg.components[0].modulated_intensity_bp}
     cue = project_living_emotion_regulation_cue(dim_peak=dim_peak, regulation_context=reg_ctx, logical_time=eval_at)
     assert cue is not None
+    assert "刚才跟身边人待过一阵" in cue
     assert "林晚" in cue or "奶茶店" in cue
+    assert "心口那股堵劲缓开了些" not in cue
     assert "「" not in cue and "」" not in cue
 
     gloss = _felt_affect_experiential_gloss(dim_peak, regulation_context=reg_ctx, logical_time=eval_at)
     assert cue in gloss
     assert "「" not in gloss and "」" not in gloss
 
-    # Zero fabricated cue when no committed soothing/sleep events exist during daytime
+    # Zero fabricated cue when no committed sleep/NPC-company events exist during daytime
     assert project_living_emotion_regulation_cue(dim_peak=dim_peak, regulation_context=reg_base, logical_time=eval_at) is None
 
-    # Late-night awake somatic cue when unresolved negative affect persists at 01:30+08:00
+    # Late-night awake objective circadian cue at 01:30+08:00 (no scripted rumination assertion)
     late_night = datetime(2026, 11, 21, 1, 30, tzinfo=SHANGHAI).astimezone(timezone.utc)
     night_cue = project_living_emotion_regulation_cue(dim_peak={"hurt": 4_200}, logical_time=late_night)
     assert night_cue is not None
     assert "夜深" in night_cue
+    assert "越想越清醒" not in night_cue
     assert "「" not in night_cue and "」" not in night_cue
 
     # Canonical JSON carriers in world_v2_life_content must unwrap to clean prose
@@ -1266,7 +1271,7 @@ def test_n10_living_emotion_regulation_closure_and_grounded_walking_in_cue() -> 
         values=SimpleNamespace(
             occurred_from=anchor + timedelta(hours=1),
             occurred_to=anchor + timedelta(hours=2),
-            participant_refs=("agent:companion",),
+            participant_refs=("agent:companion", "npc:lin-wan"),
             summary_ref="life:exp:json:1",
             source_bindings=(),
         ),
@@ -1337,7 +1342,8 @@ def test_wave_d_coordinator_seams_lived_moment_and_runtime_forwarding() -> None:
         materials={"logical_time": now.isoformat()},
     )
     assert rendered is not None
-    assert "跟身边人待过一阵后心口那股堵劲缓开了些" in rendered
+    assert "刚才跟身边人待过一阵（跟林晚在操场散步吹风聊了一会儿）" in rendered
+    assert "心口那股堵劲缓开了些" not in rendered
     assert "「" not in rendered and "」" not in rendered
     health = audit_slim4_context_health({"walking_in": rendered})
     assert health.violations == ()
