@@ -557,15 +557,25 @@ def test_slim4_automatic_prefetch_marks_recently_mentioned_prehistory():
                         },
                     ],
                 },
+                "perception": [
+                    {"text": "B站热门视频《瑞克和莫蒂》评论里说AI画图的粗粝感太强看得人出戏"},
+                    {"text": "B站美食视频《上海老字号葱油拌面探店》"},
+                ],
             }
         },
         "expression_hard_boundaries": {},
     }
+    packet["current_trigger_message"]["live_chat_window"].append(
+        "我：刚刷到那个瑞克和莫蒂视频，评论里都说AI画图的粗粝感太强"
+    )
     compacted = compact_slim4_inbound_wire(packet)
     items = compacted["inner_life_snapshot"]["materials"]["automatic_prefetch"]["items"]
     by_ref = {i["source_ref"]: i for i in items}
     assert by_ref["prehistory:tooth"].get("already_mentioned_just_now") is True
     assert "already_mentioned_just_now" not in by_ref["prehistory:unrelated"]
+    percs = compacted["inner_life_snapshot"]["materials"]["perception"]
+    assert percs[0].get("already_mentioned_just_now") is True
+    assert "already_mentioned_just_now" not in percs[1]
 
 
 def test_zero_example_im_medium_and_plain_memo_cold_writer_invariants():

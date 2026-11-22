@@ -1275,9 +1275,12 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
                 if has_live_win and len(rd_list) > 10:
                     rd_list = rd_list[-10:]
                 mats["recent_dialogue"] = rd_list
-            # Annotate automatic_prefetch items already recounted in recent companion turns
+            # Annotate automatic_prefetch AND perception items already recounted in recent companion turns
             apref_post = mats.get("automatic_prefetch")
-            if isinstance(apref_post, dict) and isinstance(apref_post.get("items"), list):
+            perc_post = mats.get("perception")
+            has_apref_items = isinstance(apref_post, dict) and isinstance(apref_post.get("items"), list)
+            has_perc_items = isinstance(perc_post, list) and bool(perc_post)
+            if has_apref_items or has_perc_items:
                 import re as _re
                 recent_self_chunks: list[str] = []
                 cur_msg_box = result.get("current_trigger_message")
@@ -1313,27 +1316,30 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
                         if len(self_han) >= 3
                         else set()
                     )
-                    annotated_items = []
-                    for item in apref_post["items"]:
-                        if isinstance(item, Mapping):
-                            item_han = "".join(_re.findall(r"[\u4e00-\u9fff]+", str(item.get("text") or "")))
-                            item_3grams = (
-                                {item_han[i : i + 3] for i in range(max(0, len(item_han) - 2))}
-                                if len(item_han) >= 3
-                                else set()
-                            )
-                            item_2grams = (
-                                {item_han[i : i + 2] for i in range(max(0, len(item_han) - 1))}
-                                if len(item_han) >= 2
-                                else set()
-                            )
-                            if len(item_3grams & self_3grams) >= 2 or len(item_2grams & self_2grams) >= 6:
+                    def _is_already_mentioned(raw_text: str) -> bool:
+                        item_han = "".join(_re.findall(r"[\u4e00-\u9fff]+", raw_text))
+                        if len(item_han) < 4:
+                            return False
+                        item_3grams = {item_han[i : i + 3] for i in range(max(0, len(item_han) - 2))}
+                        item_2grams = {item_han[i : i + 2] for i in range(max(0, len(item_han) - 1))}
+                        return len(item_3grams & self_3grams) >= 2 or len(item_2grams & self_2grams) >= 6
+
+                    if has_apref_items:
+                        annotated_items = []
+                        for item in apref_post["items"]:
+                            if isinstance(item, Mapping) and _is_already_mentioned(str(item.get("text") or "")):
                                 annotated_items.append({**dict(item), "already_mentioned_just_now": True})
                             else:
                                 annotated_items.append(item)
-                        else:
-                            annotated_items.append(item)
-                    mats["automatic_prefetch"] = {**apref_post, "items": annotated_items}
+                        mats["automatic_prefetch"] = {**apref_post, "items": annotated_items}
+                    if has_perc_items:
+                        annotated_perc = []
+                        for pitem in perc_post:
+                            if isinstance(pitem, Mapping) and _is_already_mentioned(str(pitem.get("text") or pitem.get("headline") or "")):
+                                annotated_perc.append({**dict(pitem), "already_mentioned_just_now": True})
+                            else:
+                                annotated_perc.append(pitem)
+                        mats["perception"] = annotated_perc
             snap_copy["materials"] = mats
         result["inner_life_snapshot"] = snap_copy
     from .fuzzy_trace_hygiene import enforce_single_place_slim4_hygiene
