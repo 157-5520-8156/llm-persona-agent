@@ -44,6 +44,10 @@ from ..world_stimulus_choice_authority import world_life_response_capability
 from ..event_identity import domain_idempotency_key
 from ..errors import ConcurrencyConflict, LedgerIntegrityError
 from ..immediate_emotion_proposal_worker import ImmediateEmotionProposalWorker
+from ..outreach_impulse_store import (
+    CharacterOutreachImpulseStore,
+    outreach_impulse_store_for_ledger,
+)
 from ..perception import PerceptionResultAcceptedPayload, perception_result_trigger_id
 from ..perception_result_context import PerceptionResultReader
 from ..projection import InternalAuthorityReader
@@ -296,6 +300,8 @@ class _PreparedWorldStimulusAudit:
     lineage: _InteriorAuthorLineage
     opportunity_identity: CausalOpportunityIdentity
     plan_response: bool = False
+    outreach_urge_thought: str | None = None
+    considered_at: datetime | None = None
 @dataclass(frozen=True, slots=True)
 class _WorldStimulusOpportunityBatch:
     processes: tuple[TriggerProcess, ...]
@@ -507,6 +513,7 @@ class _WorldStimulusInteriorAuthorityHandler:
         owner_id: str,
         perception_result_reader: PerceptionResultReader | None = None,
         life_content_store=None,
+        outreach_impulse_store: CharacterOutreachImpulseStore | None = None,
         source: str = "world-v2:character-interior-world-stimulus-authority",
     ) -> None:
         if not owner_id:
@@ -516,6 +523,7 @@ class _WorldStimulusInteriorAuthorityHandler:
         self._perception_result_reader = perception_result_reader
         self._source = source
         self._life_content_store = life_content_store
+        self._outreach_impulse_store = outreach_impulse_store
     async def prepare(
         self,
         request: _AuthorityRequest,
@@ -1221,6 +1229,10 @@ class _WorldStimulusInteriorAuthorityHandler:
             lineage=lineage,
             opportunity_identity=opportunity_identity,
             plan_response=result.plan_response is not None,
+            outreach_urge_thought=(
+                result.outreach_urge.thought if result.outreach_urge is not None else None
+            ),
+            considered_at=pinned.logical_time or source_event.logical_time,
         )
     async def submit(
         self,
@@ -1252,6 +1264,7 @@ class _WorldStimulusInteriorAuthorityHandler:
             if existing_model is None or existing_proposal is None:
                 raise ValueError("world stimulus author audit is only partly durable")
             if not item.plan_response:
+                await self._record_outreach_urge(actor_ref=request.actor_ref, item=item)
                 return (decision.proposal_id,)
         audit = RecordedModelResultAudit(
             model_call_id=lineage.model_call_id,
@@ -1358,6 +1371,7 @@ class _WorldStimulusInteriorAuthorityHandler:
                 await asyncio.to_thread(commit_response, **arguments)
             else:
                 commit_response(**arguments)
+            await self._record_outreach_urge(actor_ref=request.actor_ref, item=item)
             return (decision.proposal_id,)
         await self._commit_at_cursor(
             events,
@@ -1365,7 +1379,26 @@ class _WorldStimulusInteriorAuthorityHandler:
             commit_id="commit:character-interior-world-stimulus:audit:"
             + _digest([model_result_ref, decision.proposal_id]),
         )
+        await self._record_outreach_urge(actor_ref=request.actor_ref, item=item)
         return (decision.proposal_id,)
+    async def _record_outreach_urge(
+        self, *, actor_ref: str, item: _PreparedWorldStimulusAudit
+    ) -> None:
+        if not item.outreach_urge_thought:
+            return
+        store = self._outreach_impulse_store or outreach_impulse_store_for_ledger(self._ledger)
+        kwargs = dict(
+            actor_ref=actor_ref,
+            source_purpose=PURPOSE,
+            source_event_ref=item.source_event.event_id,
+            source_event_hash=item.source_event.payload_hash,
+            thought=item.outreach_urge_thought,
+            created_at=item.considered_at or item.source_event.logical_time,
+        )
+        if getattr(self._ledger, "blocks_event_loop", False):
+            await asyncio.to_thread(store.record, **kwargs)
+        else:
+            store.record(**kwargs)
     def _event(
         self,
         *,

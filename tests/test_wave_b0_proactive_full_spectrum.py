@@ -84,10 +84,12 @@ def test_proactive_six_way_orthogonal_prompt_covers_c1_to_c10_and_grounding() ->
     assert "纯假设脑洞与无目的轻闲扯不构成虚构世界事实" in prompt
     assert "「" not in prompt and "」" not in prompt
 
-    # private_impression_reflection prompt remains cleanly 4-way
+    # private_impression_reflection prompt is now liberated whole-life idle mind-wandering (DMN)
     refl_prompt = _build_latent_impulse_task_prompt("private_impression_reflection")
-    assert "4 种彼此正交的真实角度" in refl_prompt
-    assert "⑤" not in refl_prompt and "⑥" not in refl_prompt
+    assert "2 到 4 个" in refl_prompt
+    assert "自己的生活和心绪为主" in refl_prompt
+    for forbidden_slot in ("①", "②", "③", "④", "⑤", "⑥", "「", "」", "比如", "例如", "譬如"):
+        assert forbidden_slot not in refl_prompt
 
 
 def test_draw_weighted_latent_impulse_supports_six_to_eight_candidates_deterministically() -> None:

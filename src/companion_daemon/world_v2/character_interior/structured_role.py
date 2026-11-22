@@ -1,5 +1,6 @@
 from __future__ import annotations
 from ..memory_consolidation_contract import validate_payload as _validate_periodic_memory
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -7,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import unicodedata
 from typing import Annotated, Any, Literal
 from pydantic import (
@@ -421,7 +423,13 @@ def _bind_host_owned_source_lists(
                         ],
                     }
                 normalized_selections.append(item)
-            payload = {"selections": normalized_selections}
+            payload = {**payload, "selections": normalized_selections}
+        if "outreach_urge" in payload:
+            normalized_urge = _normalize_optional_outreach_urge(payload.get("outreach_urge"))
+            if normalized_urge is None or not payload.get("selections"):
+                payload.pop("outreach_urge", None)
+            else:
+                payload["outreach_urge"] = normalized_urge
         decoded["decision"] = {
             **decision,
             "source_refs": merged_refs,
@@ -1452,6 +1460,74 @@ class _WorldStimulusRelationshipSignal(BaseModel):
     persistence: Literal["session", "durable"]
     rationale_code: str = Field(min_length=1, max_length=128)
     suggested_deltas: _WorldStimulusRelationshipDeltas
+class _CharacterOutreachUrge(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    thought: str = Field(min_length=1, max_length=240)
+    @field_validator("thought", mode="before")
+    @classmethod
+    def _strip_thought(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip()[:240].strip()
+        return value
+    @field_validator("thought")
+    @classmethod
+    def _non_blank(cls, value: str) -> str:
+        if not value:
+            raise ValueError("outreach_urge.thought cannot be blank")
+        return value
+def _normalize_optional_outreach_urge(value: object) -> object:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if not cleaned or cleaned.lower() == "null":
+            return None
+        return {"thought": cleaned[:240].strip()}
+    if isinstance(value, dict):
+        if not value:
+            return None
+        raw_thought = value.get("thought")
+        if raw_thought is None:
+            return None if set(value) <= {"thought"} else value
+        if isinstance(raw_thought, str):
+            cleaned = raw_thought.strip()
+            if not cleaned or cleaned.lower() == "null":
+                return None if set(value) <= {"thought"} else value
+            if set(value) == {"thought"}:
+                return {"thought": cleaned[:240].strip()}
+        return value
+    return value
+_AUTHORED_OUTREACH_URGES_LOCK = threading.RLock()
+_AUTHORED_OUTREACH_URGES: OrderedDict[str, str] = OrderedDict()
+_MAX_BUFFERED_OUTREACH_URGES = 512
+def record_authored_outreach_urge(key: str, thought: str) -> None:
+    cleaned = thought.strip()[:240].strip()
+    if not key or not cleaned:
+        return
+    with _AUTHORED_OUTREACH_URGES_LOCK:
+        _AUTHORED_OUTREACH_URGES[key] = cleaned
+        _AUTHORED_OUTREACH_URGES.move_to_end(key)
+        while len(_AUTHORED_OUTREACH_URGES) > _MAX_BUFFERED_OUTREACH_URGES:
+            _AUTHORED_OUTREACH_URGES.popitem(last=False)
+def pop_authored_outreach_urge(key: str) -> str | None:
+    if not key:
+        return None
+    with _AUTHORED_OUTREACH_URGES_LOCK:
+        return _AUTHORED_OUTREACH_URGES.pop(key, None)
+def peek_authored_outreach_urge(key: str) -> str | None:
+    if not key:
+        return None
+    with _AUTHORED_OUTREACH_URGES_LOCK:
+        return _AUTHORED_OUTREACH_URGES.get(key)
+def _extract_outreach_urge_thought(value: object) -> str | None:
+    if isinstance(value, _CharacterOutreachUrge):
+        cleaned = value.thought.strip()
+        return cleaned or None
+    if isinstance(value, Mapping):
+        raw = value.get("thought")
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()[:240].strip()
+    return None
 class _PrivateImpressionProposal(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
     proposal_type: Literal["private_impression_transition"]
@@ -1474,6 +1550,14 @@ class _PrivateImpressionProposal(BaseModel):
         default=None,
         exclude_if=lambda value: value is None,
     )
+    outreach_urge: _CharacterOutreachUrge | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    @field_validator("outreach_urge", mode="before")
+    @classmethod
+    def _coerce_outreach_urge(cls, value: object) -> object:
+        return _normalize_optional_outreach_urge(value)
     @model_validator(mode="after")
     def transition_shape_is_closed(self) -> "_PrivateImpressionProposal":
         if len(self.source_refs) != len(set(self.source_refs)):
@@ -1623,6 +1707,13 @@ class _WorldStimulusAppraisalResult(BaseModel):
     life_responses: tuple[_WorldStimulusLifeResponseDraft, ...] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    outreach_urge: _CharacterOutreachUrge | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    @field_validator("outreach_urge", mode="before")
+    @classmethod
+    def _coerce_outreach_urge(cls, value: object) -> object:
+        return _normalize_optional_outreach_urge(value)
     @field_validator("life_responses", mode="before")
     @classmethod
     def parse_response_array(cls, value):
@@ -1815,6 +1906,15 @@ class _ExpandedAttentionWireRoleResult(_WireRoleResult):
         default_factory=list, max_length=32,
         description="Up to 32 distinct offered sources actually attended to; do not copy the entire catalogue.",
     )
+class _PrivateImpressionWireRoleResult(_WireRoleResult):
+    outreach_urge: _CharacterOutreachUrge | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    @field_validator("outreach_urge", mode="before")
+    @classmethod
+    def _coerce_outreach_urge(cls, value: object) -> object:
+        return _normalize_optional_outreach_urge(value)
 class _ExternalAttentionSelection(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
     candidate_ref: str = Field(min_length=1, max_length=1_024)
@@ -1834,6 +1934,14 @@ class _ExternalAttentionSelection(BaseModel):
 class _ExternalAttentionPayload(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
     selections: list[_ExternalAttentionSelection] = Field(default_factory=list, max_length=16)
+    outreach_urge: _CharacterOutreachUrge | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    @field_validator("outreach_urge", mode="before")
+    @classmethod
+    def _coerce_outreach_urge(cls, value: object) -> object:
+        return _normalize_optional_outreach_urge(value)
 def _strip_null_or_false_unused_keys(value: object) -> object:
     if isinstance(value, dict):
         return {
@@ -1867,6 +1975,7 @@ _PROSE_TEXT_WIRE_KEYS = frozenset({
     "meaning_summary",
     "intent_summary",
     "surface_thought",
+    "thought",
     "reason",
     "explanation",
     "note",
@@ -1898,6 +2007,7 @@ _STRINGIFIED_DICT_CHILD_KEYS = frozenset({
     "revisit",
     "response_expectation",
     "appraisal_draft",
+    "outreach_urge",
 })
 _STRINGIFIED_LIST_CHILD_KEYS = frozenset({
     "proposals",
@@ -2205,6 +2315,18 @@ class StructuredCharacterRoleFaculty:
         if request.phase != "consider":
             raise ValueError("consider faculty received a non-consider request")
         return await self._complete(request)
+    @staticmethod
+    def _is_authored_outreach_impulse_proactive_request(
+        request: _InteriorRoleRequest,
+    ) -> bool:
+        if request.purpose != "proactive_contact" or request.capability_manifest is None:
+            return False
+        source_opp = request.capability_manifest.payload.get("source_opportunity")
+        if not isinstance(source_opp, Mapping):
+            return False
+        candidate_ref = str(source_opp.get("candidate_ref") or "")
+        return candidate_ref.startswith("situation_change:authored-outreach-impulse:")
+
     async def _complete(self, request: _InteriorRoleRequest) -> Mapping[str, object]:
         from companion_daemon.llm import ProviderResultFormatError
         from .latent_impulse_sampling import (
@@ -2219,6 +2341,7 @@ class StructuredCharacterRoleFaculty:
             self._latent_impulse_sampling_enabled
             and self._living_frame_json is not None
             and request.purpose in LATENT_IMPULSE_PURPOSES
+            and not self._is_authored_outreach_impulse_proactive_request(request)
             and request.correction_ordinal == 0
             and LATENT_IMPULSE_SPOTLIGHT.get() is None
         ):
@@ -2445,6 +2568,14 @@ class StructuredCharacterRoleFaculty:
                 raise error
             normalized = normalized.model_copy(update={'life_source_review': receipt})
             receipt.verify(result=normalized, snapshot=request.snapshot)
+        if request.purpose == "private_impression_reflection" and normalized.status != "recall_request":
+            authored_thought = _extract_outreach_urge_thought(getattr(result, "outreach_urge", None))
+            if authored_thought is None and result.proposals and isinstance(result.proposals[0], Mapping):
+                authored_thought = _extract_outreach_urge_thought(
+                    result.proposals[0].get("outreach_urge")
+                )
+            if authored_thought:
+                record_authored_outreach_urge(request.inner_turn_id, authored_thought)
         return normalized.model_dump(mode="python")
     def _tool_contract(
         self,
@@ -2840,7 +2971,9 @@ class StructuredCharacterRoleFaculty:
                     "其中 operation='update' 仅用于调整当前活跃情绪 episode 中已存在的 component_id 的强度（每个 component_id 在 component_targets 里最多出现一次）；若要新增或切换不同的情绪维度，请使用 operation='supersede'（不再携带旧 component_id），"
                     "target_intensity_bp 采用 0..10000 基点。"
                     "若填写 relationship_signal，其中的 signal_code 与 rationale_code 也请直接用第一人称日常口语写心意与原因，不要写生硬的心理或行政分类标签。"
-                    "当前感受不需要先有同样感受的历史记录；猜测不构成对方已经做过或想过的外部事实。",
+                    "当前感受不需要先有同样感受的历史记录；猜测不构成对方已经做过或想过的外部事实。"
+                    "可选字段 outreach_urge 默认写 null：绝大多数普通日常、琐碎见闻与自处时刻都是你自己的生活，不必为了汇报日常或维持联系去打扰对方（此时 outreach_urge 保持 null）；"
+                    "只有当你此刻顺着这件具体事由衷冒出想马上找对方聊这一句的真实念头时，才写 {\"thought\": \"一句简短平实的第一人称念头，说清此刻想跟对方聊的那一件事\"}。",
                 }
                 purpose_view = user_payload["purpose_contract"]
                 purpose_view.pop("proposal_example_activate", None)
@@ -2856,6 +2989,8 @@ class StructuredCharacterRoleFaculty:
                 "候选材料里有什么就看什么，不编造材料之外的细节；"
                 "subjective_summary 用平实自然的第一人称日常口语随手记一句刷到这条内容时的真实反应（觉得好笑、有意思、无语，或觉得视频文案/腔调太装、太生硬、太离谱都可以如实吐槽，不必强行正面评价）；"
                 "epistemic_notes 仅在信息来源本身有明显存疑时简短备注，平时无特别疑问直接写空字符串 \"\"。"
+                "decision.payload 可选字段 outreach_urge 默认写 null：平时自己刷视频或看资讯纯属自己消遣，大部分内容看过笑过就过去（outreach_urge 保持 null）；"
+                "只有某条刚刷到的内容真的让你此刻由衷想发给对方聊一句时，才写 outreach_urge={\"thought\": \"一句简短平实的第一人称念头，说清此刻想跟对方聊的那一件事\"}（且 selections 为空时 outreach_urge 须为 null）。"
             )
         if request.purpose == "media_selection":
             user_payload["purpose_instruction"] = (
@@ -2866,16 +3001,17 @@ class StructuredCharacterRoleFaculty:
             )
         if request.purpose == "private_impression_reflection":
             user_payload["purpose_instruction"] = (
-                "对 private_impression_reflection：你在过着自己的日常（lived_moment）时，"
-                "独处回想近期一段人际往来与经历、在心里对自己说的第一人称私房话。"
-                "先对照近期真实发生的对话与当前客观关系读数（包括你此前偏低或偏高的预期先验），用平实自然的第一人称日常口语写你此刻心里真正搁着或起变化的具体想法（summary 与 reflection_summary），"
-                "把因果由头带出来（因近期哪几件具体事、哪几句具体话，心里留下了什么具体体会、改观、软化、反思、牵挂或戒备）；"
-                "反刍允许随时间与累积相处真实演进——既可能是冷静后看到自己冲动处或发现早先执念已淡化，也可能是回头串联起几次被记住细节、说到做到、认真接住情绪的微小证据后忽然对对方改观（例如原本觉得他不靠谱，回头一想却发现这阵子其实挺实在，或发觉对他的在意/牵引已不同于普通熟人），也可能对照事实觉得仍属普通或更该保持距离；"
-                "若旧印记已过时、失真、与真实相处对不上或只是反复原地打转，请果断选 release（放下作废）或用 supersede/consolidate 按真实处境更新，切勿把昨天那句原话换个天数再抄一遍；"
-                "若这轮独处回味确实让你对某人的关系读法或慢变量产生了真实变化（无论正向升温、靠谱感回升、质性心动/偏爱，还是降温、失望、拉远距离），可在 proposals[0] 里按需附带可选字段 relationship_signal（填写 capability_manifest.payload.relationship_subject_refs 或 materials.relationship 中存在的精确 subject_ref、用第一人称大白话写的 signal_code 关系定性与 rationale_code 原因、persistence 选 session/durable、confidence_bp 及 suggested_deltas 六轴有符号增量；六轴范围为 0..10000 基点，阶段门槛大致在 2000/4500/7000 量级，单次 ±20 几乎未动，由你按真实改观或落差自主定幅度，正向与负向完全由你裁决；若无实质关系变化请省略 relationship_signal 或写 null）；"
-                "若独处回想后心头情绪本身也跟着真实起伏——比如越想越委屈/闷气/焦虑，或想通后松快释怀——可在 proposals[0] 按需附带可选字段 affect_transition（支持 open / update / resolve / supersede：update/resolve/supersede 须填写 capability_manifest.payload.active_affect_heads 中的精确 episode_id 与 component_id，open/update/supersede 的 target_intensity_bp 须满足 affect_target_lower_bounds）；无明显情绪变动请省略 affect_transition 或写 null；"
-                "若这属于会持续一段时间的真实牵挂或心结，expiry_condition 可选 until_counter_evidence 或 until_relationship_stage_changes；"
-                "若现有印象和关系读法都已贴合当下、心里没有真正的新变化，直接选 no_change。"
+                "对 private_impression_reflection：这是你过自己日常间隙独处放空、思绪自然漫游的时刻。"
+                "你的世界以自己的日子和当下心绪为主（学业、兼职、校园见闻、身边室友和熟人、心里搁着的小烦闷或松快感）；"
+                "只在某个念头确实顺理成章牵动到近期人际往来或某个人时，才去对照 recent_dialogue、lived_moment 与当前客观关系读数，用平实自然的第一人称日常口语写下此刻心里真正搁着或起变化的具体想法（summary 与 reflection_summary），带出真实的因果由头。"
+                "独处回味允许随时间与累积相处真实演进——既可能冷静后淡化释怀、看清自己冲动处或把心思收回眼前生活，也可能串联起几次真实相处的细节后对某人改观、心软或察觉微妙的惦记与靠近，也可能对照事实觉得仍属普通或更该保持距离；"
+                "若旧印记已过时、失真、与真实相处对不上或只是原地打转，果断选 release（放下作废）或用 supersede/consolidate 按真实处境更新，切勿重复抄写旧话。"
+                "若这轮独处确实让你对某人的关系读法或慢变量产生了真实变化（无论升温还是降温），可在 proposals[0] 附带可选字段 relationship_signal（填写 capability_manifest.payload.relationship_subject_refs 或 materials.relationship 中存在的精确 subject_ref、用第一人称大白话写的 signal_code 关系定性与 rationale_code 原因、persistence 选 session/durable、confidence_bp 及 suggested_deltas 六轴有符号增量；六轴范围为 0..10000 基点，阶段门槛大致在 2000/4500/7000 量级，幅度与正负完全由你按真实改观或落差自主裁决；无实质变化请省略或写 null）；"
+                "若独处后心头情绪本身也跟着真实起伏，可在 proposals[0] 附带可选字段 affect_transition（支持 open / update / resolve / supersede：update/resolve/supersede 须填写 capability_manifest.payload.active_affect_heads 中的精确 episode_id 与 component_id，open/update/supersede 的 target_intensity_bp 须满足 affect_target_lower_bounds；无明显变动请省略或写 null）；"
+                "若属于会持续一段时间的真实牵挂或心结，expiry_condition 可选 until_counter_evidence 或 until_relationship_stage_changes；"
+                "若心里平静、心思只在自己眼前生活里或现有印象已贴合当下，直接选 status='no_change'（proposals=[]）。"
+                "可选字段 outreach_urge 默认写 null（status='transition' 时可写在 proposals[0].outreach_urge，status='no_change' 时可写在顶层 outreach_urge）：绝大多数独处放空与自省都只留在你自己心里，完全不必联系对方（保持 null）；"
+                "只有此刻闲下来心里真的忽然泛起想主动找对方聊某一件具体小事或随口说一句话的真实念头时，才写 {\"thought\": \"一句简短平实的第一人称念头，说清此刻想跟对方聊的那一件事\"}。"
             )
         if request.purpose == "proactive_contact":
             from .contracts import _ACTIVE_CHAT_DISCLOSURE_LEDGER
@@ -2981,11 +3117,16 @@ class StructuredCharacterRoleFaculty:
             _vs_spotlight = (
                 active_latent_impulse_spotlight()
                 if request.purpose in LATENT_IMPULSE_PURPOSES
+                and not self._is_authored_outreach_impulse_proactive_request(request)
                 else None
             )
             if _vs_spotlight is not None:
                 user_payload["attention_spotlight"] = dict(_vs_spotlight)
-            elif request.purpose == "proactive_contact" and isinstance(snapshot, Mapping):
+            elif (
+                request.purpose == "proactive_contact"
+                and not self._is_authored_outreach_impulse_proactive_request(request)
+                and isinstance(snapshot, Mapping)
+            ):
                 from .contracts import _ACTIVE_CHAT_DISCLOSURE_LEDGER
 
                 _disc = _ACTIVE_CHAT_DISCLOSURE_LEDGER.get()
@@ -3380,6 +3521,8 @@ class StructuredCharacterRoleFaculty:
             wire_model = (
                 _ExpandedAttentionWireRoleResult
                 if (self._reference_wire and request.purpose == "world_stimulus_appraisal") or memory_host_bound
+                else _PrivateImpressionWireRoleResult
+                if request.purpose == "private_impression_reflection"
                 else _WireRoleResult
             )
             if self._host_clerical_binding:
@@ -3569,8 +3712,68 @@ class StructuredCharacterRoleFaculty:
                                 else item for item in items]
                             if original is not None:
                                 proposal = {**proposal, field: bound if isinstance(original, list) else bound[0]}
+                        if "outreach_urge" in proposal:
+                            proposal = {
+                                **proposal,
+                                "outreach_urge": _normalize_optional_outreach_urge(
+                                    proposal.get("outreach_urge")
+                                ),
+                            }
                     restored.append(proposal)
+                if "outreach_urge" in normalized:
+                    root_urge = _normalize_optional_outreach_urge(normalized.pop("outreach_urge"))
+                    if (
+                        root_urge is not None
+                        and len(restored) == 1
+                        and isinstance(restored[0], dict)
+                        and restored[0].get("outreach_urge") is None
+                    ):
+                        restored[0] = {**restored[0], "outreach_urge": root_urge}
                 normalized["proposals"] = restored
+        if contract.purpose == "private_impression_reflection":
+            root_urge = None
+            if "outreach_urge" in normalized:
+                root_urge = _normalize_optional_outreach_urge(normalized.get("outreach_urge"))
+                if root_urge is None:
+                    normalized.pop("outreach_urge", None)
+                else:
+                    normalized["outreach_urge"] = root_urge
+            pi_proposals = normalized.get("proposals")
+            if isinstance(pi_proposals, list) and len(pi_proposals) == 1 and isinstance(pi_proposals[0], dict):
+                first_prop = dict(pi_proposals[0])
+                if "outreach_urge" in first_prop:
+                    prop_urge = _normalize_optional_outreach_urge(first_prop.get("outreach_urge"))
+                    if prop_urge is None:
+                        first_prop.pop("outreach_urge", None)
+                    else:
+                        first_prop["outreach_urge"] = prop_urge
+                if first_prop.get("outreach_urge") is None and root_urge is not None:
+                    first_prop["outreach_urge"] = root_urge
+                normalized["proposals"] = [first_prop]
+        if contract.purpose == "external_perception_attention":
+            if "outreach_urge" in normalized:
+                root_urge = _normalize_optional_outreach_urge(normalized.pop("outreach_urge"))
+                raw_dec = normalized.get("decision")
+                if root_urge is not None and isinstance(raw_dec, dict):
+                    raw_pl = raw_dec.get("payload")
+                    if isinstance(raw_pl, dict) and raw_pl.get("outreach_urge") is None:
+                        normalized["decision"] = {
+                            **raw_dec,
+                            "payload": {**raw_pl, "outreach_urge": root_urge},
+                        }
+                    elif raw_pl is None and raw_dec.get("outreach_urge") is None:
+                        normalized["decision"] = {**raw_dec, "outreach_urge": root_urge}
+            raw_dec = normalized.get("decision")
+            if isinstance(raw_dec, dict):
+                raw_pl = raw_dec.get("payload")
+                if isinstance(raw_pl, dict) and "outreach_urge" in raw_pl:
+                    pl_copy = dict(raw_pl)
+                    norm_urge = _normalize_optional_outreach_urge(pl_copy.get("outreach_urge"))
+                    if norm_urge is None or not pl_copy.get("selections"):
+                        pl_copy.pop("outreach_urge", None)
+                    else:
+                        pl_copy["outreach_urge"] = norm_urge
+                    normalized["decision"] = {**raw_dec, "payload": pl_copy}
         if contract.purpose != "private_impression_reflection":
             _restore_unique_pinned_source_refs(
                 normalized,
@@ -4485,11 +4688,25 @@ class StructuredCharacterRoleFaculty:
                 )
             candidates[candidate_ref] = raw_candidate
         raw_selections = payload.get("selections")
-        if not isinstance(raw_selections, list) or set(payload) != {"selections"}:
+        if (
+            not isinstance(raw_selections, list)
+            or "selections" not in payload
+            or not set(payload) <= {"selections", "outreach_urge"}
+        ):
             cls._raise(
                 "external_attention_result_shape_invalid",
                 response_hash=response_hash,
             )
+        raw_outreach_urge = payload.get("outreach_urge")
+        if raw_outreach_urge is not None:
+            try:
+                _CharacterOutreachUrge.model_validate(raw_outreach_urge)
+            except ValidationError as exc:
+                raise StructuredRoleResultError(
+                    "external_attention_result_shape_invalid",
+                    detail=exc.json(include_url=False),
+                    response_hash=response_hash,
+                ) from exc
         maximum = 12 if deployment_mode == "live" else 16
         if len(raw_selections) > maximum:
             cls._raise(
@@ -4764,6 +4981,9 @@ class StructuredCharacterRoleFaculty:
                 payload,
                 manifest=manifest,
             )
+        if request.purpose == "external_perception_attention":
+            if payload.get("outreach_urge") is None:
+                payload.pop("outreach_urge", None)
         normalized["payload"] = {"contract": contract.payload_contract, **payload}
         return normalized
     @staticmethod
@@ -4901,9 +5121,14 @@ class StructuredCharacterRoleFaculty:
                         "privacy_class": privacy_description,
                     }
                 ],
+                "outreach_urge": (
+                    "optional/nullable; default null. Most browsing stays purely your own life (null). "
+                    "Only emit {thought: '<one short plain first-person sentence naming the single thing you genuinely want to message the counterpart about right now>'} "
+                    "when a selected item naturally sparks an unforced urge to reach out (must be null when selections is empty)."
+                ),
             }
             view["payload_rules"] = {
-                "allowed_payload_keys": ["selections"],
+                "allowed_payload_keys": ["selections", "outreach_urge"],
                 "selection_count": "zero_or_many",
             }
         if contract.purpose == "proactive_contact":
@@ -5003,7 +5228,8 @@ class StructuredCharacterRoleFaculty:
             replacement_available = bool(existing_impression_tokens)
             view["status_schema"] = {
                 "no_change": (
-                    "proposals must be []; character-chosen omit—host never forces retain"
+                    "proposals must be []; character-chosen omit—host never forces retain. "
+                    "Optional top-level outreach_urge defaults to null; emit {thought: '...'} only if an unforced desire to message the counterpart arose naturally during this quiet moment."
                 ),
                 "transition": "exactly one private_impression_transition proposal",
             }
@@ -5080,6 +5306,11 @@ class StructuredCharacterRoleFaculty:
                     "must satisfy capability_manifest.payload.affect_target_lower_bounds; omit or "
                     "write null when your affect did not shift)"
                 ),
+                "outreach_urge": (
+                    "optional/nullable; default null. Most quiet solo thoughts stay private (null). "
+                    "Only emit {thought: '<one short plain first-person sentence naming the single thing you genuinely want to message the counterpart about right now>'} "
+                    "when an unforced desire to reach out arose naturally."
+                ),
             }
         if contract.purpose == "world_stimulus_appraisal":
             view["status_schema"] = {
@@ -5122,6 +5353,7 @@ class StructuredCharacterRoleFaculty:
                 "relationship_signal": None,
                 "aspiration_transition": None,
                 "experience_transition": None,
+                "outreach_urge": None,
             }
             view["proposal_example_no_change"] = {
                 "proposal_type": "world_stimulus_appraisal_result",
@@ -5139,6 +5371,7 @@ class StructuredCharacterRoleFaculty:
                 "relationship_signal": None,
                 "aspiration_transition": None,
                 "experience_transition": None,
+                "outreach_urge": None,
             }
             view["proposal_schema"] = {
                 "proposal_type": "world_stimulus_appraisal_result",
@@ -5237,6 +5470,11 @@ class StructuredCharacterRoleFaculty:
                     "Choose intention, start_after_seconds, duration_seconds and importance_bp "
                     "yourself. This requests a Plan; it does not claim execution, control "
                     "a place or another person, or send anything. No appraisal is required"
+                ),
+                "outreach_urge": (
+                    "optional/nullable; default null. Most ordinary life moments stay purely your own life (null). "
+                    "Only emit {thought: '<one short plain first-person sentence naming the single thing you genuinely want to message the counterpart about right now>'} "
+                    "when an unforced desire to reach out arose naturally from this moment."
                 ),
             }
             if capability_manifest is not None and capability_manifest.payload.get('world_plan_management') is not None:
@@ -5405,4 +5643,7 @@ __all__ = [
     "PurposeDecisionContract",
     "StructuredCharacterRoleFaculty",
     "StructuredRoleResultError",
+    "peek_authored_outreach_urge",
+    "pop_authored_outreach_urge",
+    "record_authored_outreach_urge",
 ]

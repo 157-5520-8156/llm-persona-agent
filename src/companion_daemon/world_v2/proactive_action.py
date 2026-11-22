@@ -70,6 +70,13 @@ from .proposal_envelope import (
     validate_proposal_envelope,
 )
 from .occasion import mint_quiet_gap
+from .outreach_impulse_store import (
+    AUTHORED_OUTREACH_IMPULSE_CONSIDERATION_PREFIX,
+    AUTHORED_OUTREACH_IMPULSE_OCCASION_REASON,
+    AUTHORED_OUTREACH_SOURCE_EVENT_TYPES,
+    CharacterOutreachImpulseStore,
+    outreach_impulse_store_for_ledger,
+)
 from .schema_core import FrozenModel
 from .delayed_trigger_policies import TECHNICAL_RETRY_BACKOFF_SECONDS
 from .schemas import ClaimLease, ProjectionCursor, TriggerProcess, WorldEvent
@@ -89,6 +96,7 @@ from .social_initiative import (
     CARRIED_PERCEPTION_WINDOW,
     SITUATION_STIMULUS_EVENT_TYPES,
     SocialInitiativeCompiler,
+    _ACTOR_SCOPED_SITUATION_EVENT_TYPES,
     current_scheduled_domain_source_id,
     long_silence_opportunity_context,
     private_impression_opportunity_context,
@@ -827,6 +835,13 @@ def _proactive_opportunity_context(
             projection,
         )
     if kind == "situation_change":
+        authored_thought = getattr(opportunity, "authored_outreach_thought", None)
+        if isinstance(authored_thought, str) and authored_thought.strip():
+            clean_thought = authored_thought.strip()[:130].strip()
+            return (
+                f"你刚才自己动了想找他说一句的念头：“{clean_thought}”。"
+                "顺着这一个念头自然决定发不发、怎么说，不必拼凑别的话题；也可以临时选silent。"
+            )
         return (
             "A bounded set of committed situation changes is available. "
             "It is timing and attention evidence only; derive any motive "
@@ -1700,6 +1715,12 @@ class ProactiveOpportunity(FrozenModel):
     cadence_reason_codes: tuple[str, ...] = ()
     retry_ordinal: int = Field(default=0, ge=0)
     stimulus_event_refs: tuple[str, ...] = ()
+    authored_impulse_id: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    authored_outreach_thought: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 def _unique_committed_stimulus_refs(
     projection: object,
     stimulus_event_refs: tuple[str, ...],
@@ -1917,91 +1938,115 @@ class ProactiveDeliberationTurn:
                 and completion.causation_id == event.event_id
             )
         elif opportunity.source_kind == "situation_change":
-            stimulus_refs = tuple(
-                next(
-                    (
-                        ref
-                        for ref in projection.committed_world_event_refs
-                        if ref.event_id == stimulus_ref
-                    ),
-                    None,
+            is_authored_impulse = (
+                (opportunity.consideration_id or "").startswith(
+                    AUTHORED_OUTREACH_IMPULSE_CONSIDERATION_PREFIX
                 )
-                for stimulus_ref in opportunity.stimulus_event_refs
+                or AUTHORED_OUTREACH_IMPULSE_OCCASION_REASON
+                in opportunity.cadence_reason_codes
             )
-            stimulus_events: list[WorldEvent | None] = []
-            for ref in stimulus_refs:
-                located = await self._lookup(ref.event_id) if ref is not None else None
-                stimulus_events.append(located[0] if located is not None else None)
-            anchor_ref = stimulus_refs[0] if stimulus_refs else None
-            tail_refs = stimulus_refs[1:] if len(stimulus_refs) > 1 else ()
-            in_window_tail = [
-                ref
-                for ref in tail_refs
-                if ref is not None
-                and anchor_ref is not None
-                and ref.world_revision > anchor_ref.world_revision
-            ]
-            carried_tail = [
-                ref
-                for ref in tail_refs
-                if ref is not None
-                and anchor_ref is not None
-                and ref.world_revision < anchor_ref.world_revision
-            ]
-            valid_source = (
-                event.event_type in SITUATION_STIMULUS_EVENT_TYPES
-                and bool(opportunity.stimulus_event_refs)
-                and opportunity.stimulus_event_refs[0] == event.event_id
-                and len(set(opportunity.stimulus_event_refs))
-                == len(opportunity.stimulus_event_refs)
-                and anchor_ref is not None
-                and all(ref is not None for ref in stimulus_refs)
-                and all(item is not None for item in stimulus_events)
-                and tuple(in_window_tail) + tuple(carried_tail) == tuple(tail_refs)
-                and all(
-                    left.world_revision < right.world_revision
-                    for left, right in zip(
-                        in_window_tail,
-                        in_window_tail[1:],
-                        strict=False,
+            if is_authored_impulse:
+                valid_source = (
+                    event.event_type in AUTHORED_OUTREACH_SOURCE_EVENT_TYPES
+                    and opportunity.stimulus_event_refs == (event.event_id,)
+                    and committed_ref.world_revision <= cursor.world_revision
+                    and isinstance(opportunity.authored_outreach_thought, str)
+                    and bool(opportunity.authored_outreach_thought.strip())
+                    and (
+                        event.event_type not in _ACTOR_SCOPED_SITUATION_EVENT_TYPES
+                        or situation_stimulus_is_observable(
+                            projection=projection,
+                            event=event,
+                            actor_ref=self._actor,
+                        )
                     )
                 )
-                and all(
-                    left.world_revision < right.world_revision
-                    for left, right in zip(
-                        carried_tail,
-                        carried_tail[1:],
-                        strict=False,
+            else:
+                stimulus_refs = tuple(
+                    next(
+                        (
+                            ref
+                            for ref in projection.committed_world_event_refs
+                            if ref.event_id == stimulus_ref
+                        ),
+                        None,
+                    )
+                    for stimulus_ref in opportunity.stimulus_event_refs
+                )
+                stimulus_events: list[WorldEvent | None] = []
+                for ref in stimulus_refs:
+                    located = await self._lookup(ref.event_id) if ref is not None else None
+                    stimulus_events.append(located[0] if located is not None else None)
+                anchor_ref = stimulus_refs[0] if stimulus_refs else None
+                tail_refs = stimulus_refs[1:] if len(stimulus_refs) > 1 else ()
+                in_window_tail = [
+                    ref
+                    for ref in tail_refs
+                    if ref is not None
+                    and anchor_ref is not None
+                    and ref.world_revision > anchor_ref.world_revision
+                ]
+                carried_tail = [
+                    ref
+                    for ref in tail_refs
+                    if ref is not None
+                    and anchor_ref is not None
+                    and ref.world_revision < anchor_ref.world_revision
+                ]
+                valid_source = (
+                    event.event_type in SITUATION_STIMULUS_EVENT_TYPES
+                    and bool(opportunity.stimulus_event_refs)
+                    and opportunity.stimulus_event_refs[0] == event.event_id
+                    and len(set(opportunity.stimulus_event_refs))
+                    == len(opportunity.stimulus_event_refs)
+                    and anchor_ref is not None
+                    and all(ref is not None for ref in stimulus_refs)
+                    and all(item is not None for item in stimulus_events)
+                    and tuple(in_window_tail) + tuple(carried_tail) == tuple(tail_refs)
+                    and all(
+                        left.world_revision < right.world_revision
+                        for left, right in zip(
+                            in_window_tail,
+                            in_window_tail[1:],
+                            strict=False,
+                        )
+                    )
+                    and all(
+                        left.world_revision < right.world_revision
+                        for left, right in zip(
+                            carried_tail,
+                            carried_tail[1:],
+                            strict=False,
+                        )
+                    )
+                    and anchor_ref.event_type in SITUATION_STIMULUS_EVENT_TYPES
+                    and anchor_ref.world_revision <= cursor.world_revision
+                    and all(
+                        ref.event_type in SITUATION_STIMULUS_EVENT_TYPES
+                        and ref.world_revision <= cursor.world_revision
+                        and event.logical_time
+                        <= ref.logical_time
+                        < event.logical_time + timedelta(minutes=10)
+                        for ref in in_window_tail
+                    )
+                    and all(
+                        ref.event_type == "ExternalPerceptionRecorded"
+                        and ref.world_revision <= cursor.world_revision
+                        and event.logical_time - CARRIED_PERCEPTION_WINDOW
+                        <= ref.logical_time
+                        <= event.logical_time
+                        for ref in carried_tail
+                    )
+                    and all(
+                        item is not None
+                        and situation_stimulus_is_observable(
+                            projection=projection,
+                            event=item,
+                            actor_ref=self._actor,
+                        )
+                        for item in stimulus_events
                     )
                 )
-                and anchor_ref.event_type in SITUATION_STIMULUS_EVENT_TYPES
-                and anchor_ref.world_revision <= cursor.world_revision
-                and all(
-                    ref.event_type in SITUATION_STIMULUS_EVENT_TYPES
-                    and ref.world_revision <= cursor.world_revision
-                    and event.logical_time
-                    <= ref.logical_time
-                    < event.logical_time + timedelta(minutes=10)
-                    for ref in in_window_tail
-                )
-                and all(
-                    ref.event_type == "ExternalPerceptionRecorded"
-                    and ref.world_revision <= cursor.world_revision
-                    and event.logical_time - CARRIED_PERCEPTION_WINDOW
-                    <= ref.logical_time
-                    <= event.logical_time
-                    for ref in carried_tail
-                )
-                and all(
-                    item is not None
-                    and situation_stimulus_is_observable(
-                        projection=projection,
-                        event=item,
-                        actor_ref=self._actor,
-                    )
-                    for item in stimulus_events
-                )
-            )
         elif opportunity.source_kind == "private_impression":
             valid_source = private_impression_source_binds_head(
                 projection=projection, event=event, opportunity=opportunity
@@ -2262,6 +2307,7 @@ class ProactiveActionRuntime:
         social_initiative: SocialInitiativeCompiler | None = None,
         immediate_emotion_worker=None,
         inbound_relationship_worker=None,
+        outreach_impulse_store: CharacterOutreachImpulseStore | None = None,
     ) -> None:
         if not owner_id or lease_seconds <= 0 or policy.category != "proactive":
             raise ValueError("proactive runtime requires owner, lease, and proactive budget policy")
@@ -2274,6 +2320,7 @@ class ProactiveActionRuntime:
         self._social_initiative = social_initiative
         self._emotion_worker = immediate_emotion_worker
         self._relationship_worker = inbound_relationship_worker
+        self._outreach_impulse_store = outreach_impulse_store
     async def advance_due_once(self) -> ProactiveActionRunResult:
         projection = await self._project()
         opportunity = await self._next_opportunity(projection)
@@ -3541,12 +3588,18 @@ class ProactiveActionRuntime:
             None,
         )
         if current is not None and current.state == "terminal":
+            await self._consume_authored_outreach_impulse(
+                opportunity=opportunity,
+                outcome=outcome,
+                consumed_at=projection.logical_time or opportunity.created_at,
+            )
             return
+        completed_at = projection.logical_time or opportunity.created_at
         payload = {
             "trigger_id": process.trigger_id,
             "owner_id": process.claim_lease.owner_id,
             "attempt_id": process.claim_lease.attempt_id,
-            "completed_at": (projection.logical_time or opportunity.created_at).isoformat(),
+            "completed_at": completed_at.isoformat(),
             "runtime_outcome_ref": f"proactive:{outcome}",
         }
         await self._commit_event(
@@ -3559,6 +3612,32 @@ class ProactiveActionRuntime:
             cursor=self._cursor(projection),
             commit_id="commit:proactive:completed:" + _digest(payload),
         )
+        await self._consume_authored_outreach_impulse(
+            opportunity=opportunity,
+            outcome=outcome,
+            consumed_at=completed_at,
+        )
+    async def _consume_authored_outreach_impulse(
+        self,
+        *,
+        opportunity: ProactiveOpportunity,
+        outcome: str,
+        consumed_at: datetime,
+    ) -> None:
+        if not opportunity.authored_impulse_id or outcome.startswith("deliberation-failed:"):
+            return
+        store = self._outreach_impulse_store or outreach_impulse_store_for_ledger(
+            self.ledger
+        )
+        kwargs = dict(
+            impulse_id=opportunity.authored_impulse_id,
+            consumed_by_consideration_id=self._consideration_id(opportunity),
+            consumed_at=consumed_at,
+        )
+        if getattr(self.ledger, "blocks_event_loop", False):
+            await asyncio.to_thread(store.mark_consumed, **kwargs)
+        else:
+            store.mark_consumed(**kwargs)
     async def _commit_event(
         self,
         *,

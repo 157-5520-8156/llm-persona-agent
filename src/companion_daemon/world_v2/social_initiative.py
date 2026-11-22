@@ -15,6 +15,15 @@ from .later_expression_freshness import (
     later_refresh_process,
 )
 from .ledger import LedgerPort
+from .outreach_impulse_store import (
+    AUTHORED_OUTREACH_IMPULSE_CONSIDERATION_PREFIX,
+    AUTHORED_OUTREACH_IMPULSE_OCCASION_REASON,
+    AUTHORED_OUTREACH_SOURCE_EVENT_TYPES,
+    CharacterOutreachImpulse,
+    CharacterOutreachImpulseStore,
+    authored_outreach_consideration_id,
+    outreach_impulse_store_for_ledger,
+)
 from .projection_lookup import lookup_all, lookup_first, lookup_last
 from .random_authority import RandomAuthority, RandomDrawRecordedPayload
 from .response_expectation_view import (
@@ -174,6 +183,7 @@ class SocialInitiativePolicy(FrozenModel):
     shared_outreach_silent_extra_cooldown_seconds: int = Field(
         default=86_400, ge=0, le=604_800
     )
+    inside_out_outreach_only: bool = True
     @model_validator(mode="after")
     def expiry_follows_opening(self) -> "SocialInitiativePolicy":
         if self.spontaneous_expiry_seconds <= self.spontaneous_idle_seconds:
@@ -377,6 +387,12 @@ class SocialInitiativeOpportunity(FrozenModel):
     scheduled_for: datetime
     cadence_reason_codes: tuple[str, ...] = ()
     stimulus_event_refs: tuple[str, ...] = ()
+    authored_impulse_id: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    authored_outreach_thought: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 class SocialInitiativeDecisionProfile(FrozenModel):
     consideration_band_seconds: tuple[int, int]
     delay_candidates_seconds: tuple[int, ...] = Field(min_length=1, max_length=3)
@@ -542,6 +558,7 @@ _NON_CHAINABLE_POST_SILENT_PREFIXES = (
     "proactive-consideration:" + _PRIVATE_IMPRESSION_CONSIDERATION_PREFIX,
     "proactive-consideration:" + _COUNTERPART_INTERACTION_CONSIDERATION_PREFIX,
     "proactive-consideration:" + _COUNTERPART_CARE_CONSIDERATION_PREFIX,
+    "proactive-consideration:" + AUTHORED_OUTREACH_IMPULSE_CONSIDERATION_PREFIX,
 )
 def _local_day_key(instant: datetime, *, timezone_name: str) -> str:
     return instant.astimezone(ZoneInfo(timezone_name)).date().isoformat()
@@ -645,7 +662,7 @@ def effective_contact_cooldown_seconds(
     projection, *, policy: SocialInitiativePolicy
 ) -> int:
     base = policy.contact_cooldown_seconds
-    if policy.consideration_band_override_seconds is not None:
+    if policy.inside_out_outreach_only or policy.consideration_band_override_seconds is not None:
         return base
     unanswered = unanswered_proactive_outreach_count(projection)
     if unanswered == 0:
@@ -739,13 +756,19 @@ def current_scheduled_domain_source_id(projection, *, source_kind: str, source_e
     return None
 class SocialInitiativeCompiler:
     def __init__(
-        self, *, ledger: LedgerPort, actor_ref: str, policy: SocialInitiativePolicy
+        self,
+        *,
+        ledger: LedgerPort,
+        actor_ref: str,
+        policy: SocialInitiativePolicy,
+        outreach_impulse_store: CharacterOutreachImpulseStore | None = None,
     ) -> None:
         if not actor_ref:
             raise ValueError("social initiative requires an actor authority")
         self._ledger = ledger
         self._actor_ref = actor_ref
         self._policy = policy
+        self._outreach_impulse_store = outreach_impulse_store
         self._context = SocialInitiativeContextPolicy(policy=policy)
         self._random = RandomAuthority(
             ledger=ledger, source="world-v2:social-initiative-random"
@@ -841,6 +864,13 @@ class SocialInitiativeCompiler:
             "long_silence",
         }:
             return None
+        authored_impulse = await self._authored_outreach_impulse_contact(
+            projection,
+            logical_time,
+            excluded_consideration_ids=excluded_consideration_ids,
+        )
+        if authored_impulse is not None:
+            return authored_impulse
         post_silent = await self._post_silent_consideration(projection, logical_time)
         if post_silent is not None:
             adopted = await self._adopt_private_impression(
@@ -955,6 +985,13 @@ class SocialInitiativeCompiler:
             )
             if logical_time < cooldown_until:
                 return earliest(cooldown_until)
+        authored_impulse = await self._authored_outreach_impulse_contact(
+            projection,
+            logical_time,
+            excluded_consideration_ids=frozenset(),
+        )
+        if authored_impulse is not None:
+            return earliest(authored_impulse.scheduled_for)
         try:
             post_silent = await self._post_silent_consideration(
                 projection,
@@ -1108,6 +1145,40 @@ class SocialInitiativeCompiler:
                 and latest_message_revision > source_ref.world_revision
             ):
                 continue
+            if consideration_id.startswith(AUTHORED_OUTREACH_IMPULSE_CONSIDERATION_PREFIX):
+                impulse = await self._lookup_outreach_impulse_by_source(source_ref.event_id)
+                if (
+                    impulse is None
+                    or authored_outreach_consideration_id(impulse_id=impulse.impulse_id)
+                    != consideration_id
+                    or event.event_type not in AUTHORED_OUTREACH_SOURCE_EVENT_TYPES
+                    or event.payload_hash != impulse.source_event_hash
+                ):
+                    continue
+                if (
+                    event.event_type in _ACTOR_SCOPED_SITUATION_EVENT_TYPES
+                    and not situation_stimulus_is_observable(
+                        projection=projection,
+                        event=event,
+                        actor_ref=self._actor_ref,
+                    )
+                ):
+                    continue
+                return await self._from_source(
+                    source_kind="situation_change",
+                    source_id=f"authored-outreach-impulse:{impulse.impulse_id}",
+                    source_event_ref=source_ref.event_id,
+                    source_world_revision=source_ref.world_revision,
+                    consideration_id=consideration_id,
+                    scheduled_for=impulse.created_at,
+                    cadence_reason_codes=(
+                        AUTHORED_OUTREACH_IMPULSE_OCCASION_REASON,
+                        "recovery:persisted_process",
+                    ),
+                    stimulus_event_refs=(source_ref.event_id,),
+                    authored_impulse_id=impulse.impulse_id,
+                    authored_outreach_thought=impulse.thought,
+                )
             if event.event_type == "ClockAdvanced":
                 prior_trigger_id = post_silent_prior_trigger_id(consideration_id)
                 if prior_trigger_id is not None:
@@ -1761,6 +1832,45 @@ class SocialInitiativeCompiler:
                 for other in candidates_terminal
             ):
                 return None
+        if consideration_id.startswith(AUTHORED_OUTREACH_IMPULSE_CONSIDERATION_PREFIX):
+            if latest_message_revision > failed_audit.evaluated_world_revision:
+                return None
+            impulse = await self._lookup_outreach_impulse_by_source(source_ref.event_id)
+            logical_time = getattr(projection, "logical_time", None)
+            if (
+                impulse is None
+                or impulse.consumed_at is not None
+                or (logical_time is not None and impulse.expires_at <= logical_time)
+                or authored_outreach_consideration_id(impulse_id=impulse.impulse_id)
+                != consideration_id
+                or event.event_type not in AUTHORED_OUTREACH_SOURCE_EVENT_TYPES
+                or event.payload_hash != impulse.source_event_hash
+            ):
+                return None
+            if (
+                event.event_type in _ACTOR_SCOPED_SITUATION_EVENT_TYPES
+                and not situation_stimulus_is_observable(
+                    projection=projection,
+                    event=event,
+                    actor_ref=self._actor_ref,
+                )
+            ):
+                return None
+            return await self._from_source(
+                source_kind="situation_change",
+                source_id=f"authored-outreach-impulse:{impulse.impulse_id}",
+                source_event_ref=source_ref.event_id,
+                source_world_revision=source_ref.world_revision,
+                consideration_id=consideration_id,
+                scheduled_for=impulse.created_at,
+                cadence_reason_codes=(
+                    AUTHORED_OUTREACH_IMPULSE_OCCASION_REASON,
+                    "technical_failure:retry",
+                ),
+                stimulus_event_refs=(source_ref.event_id,),
+                authored_impulse_id=impulse.impulse_id,
+                authored_outreach_thought=impulse.thought,
+            )
         source_kind = (
             "post_silent"
             if event.event_type == "ClockAdvanced" and prior_trigger_id is not None
@@ -2456,100 +2566,99 @@ class SocialInitiativeCompiler:
             # character decision to speak and must not erase a silent-restraint streak.
             continue
         return streak
-    def _morning_shared_outreach_release_at(
-        self, projection, logical_time: datetime
-    ) -> datetime:
-        """Organic, replay-safe non-clockwork morning release time (08:23..11:35 local).
-
-        Respects the character's 00:00-08:00 night_rest routine and prevents the
-        overnight dam from bursting at exact 07:00:00 every morning like an alarm.
-        """
-        tz = ZoneInfo(self._policy.local_timezone)
-        local_dt = logical_time.astimezone(tz)
-        world_id = str(getattr(projection, "world_id", "") or "world")
-        seed = f"morning-release.1:{world_id}:{local_dt.date().isoformat()}"
-        digest_int = int(hashlib.sha256(seed.encode("utf-8")).hexdigest()[:8], 16)
-        offset_minutes = 23 + (digest_int % 193)  # 08:23 .. 11:35 local
-        hour = 8 + (offset_minutes // 60)
-        minute = offset_minutes % 60
-        return local_dt.replace(
-            hour=hour,
-            minute=minute,
-            second=0,
-            microsecond=0,
-        ).astimezone(timezone.utc)
-    def _situation_brewing_delay_seconds(self, *, anchor_event_id: str) -> int:
-        """Organic 7..41 minute brewing offset so events never trigger on :00 clock ticks."""
-        seed = f"situation-brew.1:{anchor_event_id}"
-        digest_int = int(hashlib.sha256(seed.encode("utf-8")).hexdigest()[:8], 16)
-        return (7 + (digest_int % 35)) * 60
-    def _shared_outreach_cooldown_seconds(
+    def _resolved_outreach_impulse_store(self) -> CharacterOutreachImpulseStore:
+        return self._outreach_impulse_store or outreach_impulse_store_for_ledger(
+            self._ledger
+        )
+    async def _lookup_outreach_impulse_by_source(
+        self, source_event_ref: str
+    ) -> CharacterOutreachImpulse | None:
+        store = self._resolved_outreach_impulse_store()
+        if getattr(self._ledger, "blocks_event_loop", False):
+            return await asyncio.to_thread(store.get_by_source_event, source_event_ref)
+        return store.get_by_source_event(source_event_ref)
+    async def _authored_outreach_impulse_contact(
         self,
         projection,
-        *,
-        last_at: datetime,
         logical_time: datetime,
-    ) -> int:
-        required = self._policy.shared_outreach_min_interval_seconds
-        silent_streak = self._shared_outreach_silent_streak(projection)
-        unanswered = unanswered_proactive_outreach_count(projection)
-        world_id = str(getattr(projection, "world_id", "") or "world")
-        jitter_seed = (
-            f"outreach-backoff.1:{world_id}:{last_at.isoformat()}:"
-            f"{unanswered}:{silent_streak}"
-        )
-        jitter_unit = (
-            int(hashlib.sha256(jitter_seed.encode("utf-8")).hexdigest()[:8], 16)
-            / 0xFFFFFFFF
-        )
-        if unanswered >= 3:
-            # 3.5 .. 5.0 days: let her live her own life rather than orbiting an unresponsive peer.
-            required = max(required, int(302_400 + jitter_unit * 129_600))
-        elif unanswered == 2:
-            # 1.75 .. 2.5 days after two unanswered outreach waves.
-            required = max(required, int(151_200 + jitter_unit * 64_800))
-        elif unanswered == 1:
-            # 16 .. 22 hours after one unanswered outreach wave.
-            required = max(required, int(57_600 + jitter_unit * 21_600))
-            profile = self._context.compile(
-                projection=projection, logical_time=logical_time
+        *,
+        excluded_consideration_ids: frozenset[str],
+    ) -> SocialInitiativeOpportunity | None:
+        store = self._resolved_outreach_impulse_store()
+        active = (
+            await asyncio.to_thread(
+                store.list_active, actor_ref=self._actor_ref, now=logical_time
             )
-            if "affect:guarded" in profile.reason_codes:
-                required = max(required, profile.consideration_band_seconds[1])
-            elif "affect:neutral" in profile.reason_codes:
-                required = max(required, profile.consideration_band_seconds[0])
-        if silent_streak >= self._policy.shared_outreach_silent_streak_threshold:
-            required = max(
-                required,
-                self._policy.shared_outreach_min_interval_seconds
-                + self._policy.shared_outreach_silent_extra_cooldown_seconds,
-                int(172_800 + jitter_unit * 86_400),
+            if getattr(self._ledger, "blocks_event_loop", False)
+            else store.list_active(actor_ref=self._actor_ref, now=logical_time)
+        )
+        if not active:
+            return None
+        for impulse in active:
+            if impulse.created_at > logical_time:
+                continue
+            committed = _committed_ref_by_id(projection, impulse.source_event_ref)
+            if committed is None or committed.payload_hash != impulse.source_event_hash:
+                continue
+            located = await self._lookup(impulse.source_event_ref)
+            if located is None:
+                continue
+            event = located[0]
+            if (
+                event.event_type not in AUTHORED_OUTREACH_SOURCE_EVENT_TYPES
+                or event.payload_hash != impulse.source_event_hash
+            ):
+                continue
+            if (
+                event.event_type in _ACTOR_SCOPED_SITUATION_EVENT_TYPES
+                and not situation_stimulus_is_observable(
+                    projection=projection,
+                    event=event,
+                    actor_ref=self._actor_ref,
+                )
+            ):
+                continue
+            consideration_id = authored_outreach_consideration_id(
+                impulse_id=impulse.impulse_id
             )
-        elif silent_streak >= 1 and unanswered >= 1:
-            # Respect a single conscious remain_silent choice for ~22..32h instead of re-poking in 3h.
-            required = max(required, int(79_200 + jitter_unit * 36_000))
-        return required
+            if consideration_id in excluded_consideration_ids:
+                continue
+            if self._terminal_consideration(projection, consideration_id):
+                continue
+            opportunity = await self._from_source(
+                source_kind="situation_change",
+                source_id=f"authored-outreach-impulse:{impulse.impulse_id}",
+                source_event_ref=impulse.source_event_ref,
+                source_world_revision=committed.world_revision,
+                consideration_id=consideration_id,
+                scheduled_for=impulse.created_at,
+                cadence_reason_codes=(
+                    AUTHORED_OUTREACH_IMPULSE_OCCASION_REASON,
+                    f"outreach_source:{impulse.source_purpose}",
+                ),
+                stimulus_event_refs=(impulse.source_event_ref,),
+                authored_impulse_id=impulse.impulse_id,
+                authored_outreach_thought=impulse.thought,
+            )
+            if opportunity is not None:
+                return opportunity
+        return None
     def _shared_outreach_budget_allows(
         self, projection, logical_time: datetime
     ) -> bool:
         if self._policy.shared_outreach_daily_limit <= 0:
             return False
-        unanswered = unanswered_proactive_outreach_count(projection)
-        effective_daily_limit = (
-            min(1, self._policy.shared_outreach_daily_limit)
-            if unanswered >= 1
-            else self._policy.shared_outreach_daily_limit
-        )
         uses_today = self._shared_outreach_uses_on_local_day(projection, logical_time)
-        if uses_today >= effective_daily_limit:
+        if uses_today >= self._policy.shared_outreach_daily_limit:
             return False
         last_at = self._last_shared_outreach_at(projection)
         if last_at is not None:
-            required = self._shared_outreach_cooldown_seconds(
-                projection,
-                last_at=last_at,
-                logical_time=logical_time,
-            )
+            required = self._policy.shared_outreach_min_interval_seconds
+            if (
+                self._shared_outreach_silent_streak(projection)
+                >= self._policy.shared_outreach_silent_streak_threshold
+            ):
+                required += self._policy.shared_outreach_silent_extra_cooldown_seconds
             if (logical_time - last_at).total_seconds() < required:
                 return False
         return True
@@ -2661,14 +2770,13 @@ class SocialInitiativeCompiler:
         allow_future: bool = False,
     ):
         del record_draw  # No delay table; due at the stimulus cluster time.
+        if self._policy.inside_out_outreach_only:
+            return None
         if is_overnight_local(logical_time):
             return None
         if self._policy.consideration_band_override_seconds is not None:
             return None
         if not self._shared_outreach_budget_allows(projection, logical_time):
-            return None
-        morning_release = self._morning_shared_outreach_release_at(projection, logical_time)
-        if logical_time < morning_release and not allow_future:
             return None
         observed = await self._latest_user_observation_source(projection)
         if observed is None:
@@ -2691,11 +2799,7 @@ class SocialInitiativeCompiler:
         if anchor_located is None:
             return None
         anchor = anchor_located[0]
-        brew_due = anchor.logical_time + timedelta(
-            seconds=self._situation_brewing_delay_seconds(anchor_event_id=anchor.event_id)
-        )
-        effective_due = max(morning_release, brew_due)
-        if logical_time < effective_due and not allow_future:
+        if logical_time < anchor.logical_time and not allow_future:
             return None
         consideration_id = situation_independent_consideration_id(
             stimulus_anchor_event_id=anchor.event_id
@@ -2712,7 +2816,7 @@ class SocialInitiativeCompiler:
                 projection, anchor.event_id
             ),
             consideration_id=consideration_id,
-            scheduled_for=effective_due,
+            scheduled_for=anchor.logical_time,
             cadence_reason_codes=(
                 SHARED_OUTREACH_BUDGET_REASON,
                 SITUATION_INDEPENDENT_OCCASION_REASON,
@@ -2729,14 +2833,13 @@ class SocialInitiativeCompiler:
         record_draw: bool = True,
         allow_future: bool = False,
     ):
+        if self._policy.inside_out_outreach_only:
+            return None
         if is_overnight_local(logical_time):
             return None
         if self._policy.consideration_band_override_seconds is not None:
             return None
         if not self._shared_outreach_budget_allows(projection, logical_time):
-            return None
-        morning_release = self._morning_shared_outreach_release_at(projection, logical_time)
-        if logical_time < morning_release and not allow_future:
             return None
         observed = await self._latest_user_observation_source(projection)
         if observed is None:
@@ -3235,6 +3338,8 @@ class SocialInitiativeCompiler:
         scheduled_for: datetime | None = None,
         cadence_reason_codes: tuple[str, ...] = (),
         stimulus_event_refs: tuple[str, ...] = (),
+        authored_impulse_id: str | None = None,
+        authored_outreach_thought: str | None = None,
     ):
         located = await self._lookup(source_event_ref)
         if located is None:
@@ -3260,6 +3365,8 @@ class SocialInitiativeCompiler:
             scheduled_for=scheduled_for or event.logical_time,
             cadence_reason_codes=cadence_reason_codes,
             stimulus_event_refs=stimulus_event_refs,
+            authored_impulse_id=authored_impulse_id,
+            authored_outreach_thought=authored_outreach_thought,
         )
     async def _lookup(self, event_id: str):
         if self._ledger.blocks_event_loop:
@@ -3287,6 +3394,8 @@ def technical_failure_point(*, projection, process) -> tuple[int | None, datetim
         ),
     )
 __all__ = [
+    "AUTHORED_OUTREACH_IMPULSE_CONSIDERATION_PREFIX",
+    "AUTHORED_OUTREACH_IMPULSE_OCCASION_REASON",
     "CARRIED_PERCEPTION_WINDOW",
     "LONG_SILENCE_OCCASION_REASON",
     "LONG_SILENCE_OPPORTUNITY_CONTEXT",
@@ -3300,6 +3409,7 @@ __all__ = [
     "SocialInitiativeOpportunity",
     "SocialInitiativePolicy",
     "SocialInitiativeSourceKind",
+    "authored_outreach_consideration_id",
     "effective_contact_cooldown_seconds",
     "is_shared_outreach_consideration_id",
     "living_private_impression",

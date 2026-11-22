@@ -45,38 +45,115 @@ def test_onebot_outbound_converts_inline_doge_and_qq_faces() -> None:
     assert plain == "普通文字保持纯字符串不变"
 
 
-def test_morning_release_is_non_clockwork_after_night_rest_and_varies_across_days() -> None:
-    """Morning unprompted outreach must respect 00:00-08:00 night_rest and vary organically across days."""
-    compiler = _dummy_compiler()
+@pytest.mark.asyncio
+async def test_inside_out_abolishes_morning_dam_and_disables_polling_alarm_clocks() -> None:
+    """Inside-Out outreach disables alarm-clock polling and honors character-authored timing without a morning dam."""
+    from companion_daemon.world_v2.outreach_impulse_store import (
+        AUTHORED_OUTREACH_IMPULSE_OCCASION_REASON,
+        InMemoryCharacterOutreachImpulseStore,
+    )
+    from companion_daemon.world_v2.schemas import WorldEvent
+
+    policy = SocialInitiativePolicy()
+    assert policy.inside_out_outreach_only is True
+    compiler = _dummy_compiler(policy)
+    assert not hasattr(compiler, "_morning_shared_outreach_release_at")
+    assert not hasattr(compiler, "_situation_brewing_delay_seconds")
+
     tz = ZoneInfo("Asia/Shanghai")
-    proj = SimpleNamespace(world_id="world:companion-v2:qq-c2c:geoff")
+    # Late-night 23:30 character-authored urge must be honored immediately without holding behind a morning dam
+    t_late = datetime(2026, 11, 21, 23, 30, tzinfo=tz).astimezone(timezone.utc)
+    src_event = WorldEvent.from_payload(
+        schema_version="world-v2.1",
+        event_id="event:private-impression:accepted:late-urge",
+        world_id="world:test:proactive",
+        event_type="PrivateImpressionAccepted",
+        logical_time=t_late,
+        created_at=t_late,
+        actor="agent:companion",
+        source="test",
+        trace_id="trace:late",
+        causation_id="cause:late",
+        correlation_id="corr:late",
+        idempotency_key="idem:late",
+        payload={"impression_id": "imp:late"},
+    )
+    store = InMemoryCharacterOutreachImpulseStore(world_id="world:test:proactive")
+    impulse = store.record(
+        actor_ref="agent:companion",
+        source_purpose="private_impression_reflection",
+        source_event_ref=src_event.event_id,
+        source_event_hash=src_event.payload_hash,
+        thought="忽然想起刚才翻到那本书里有一段跟他聊过的话挺像的，想发一句问问他",
+        created_at=t_late,
+    )
+    ledger = SimpleNamespace(
+        world_id="world:test:proactive",
+        blocks_event_loop=False,
+        lookup_event_commit=lambda eid: (src_event, SimpleNamespace(world_revision=12))
+        if eid == src_event.event_id
+        else None,
+    )
+    compiler_with_store = SocialInitiativeCompiler(
+        ledger=ledger,
+        actor_ref="agent:companion",
+        policy=policy,
+        outreach_impulse_store=store,
+    )
+    proj = SimpleNamespace(
+        world_id="world:test:proactive",
+        logical_time=t_late + timedelta(minutes=1),
+        message_observations=(),
+        committed_world_event_refs=(
+            SimpleNamespace(
+                event_id=src_event.event_id,
+                event_type=src_event.event_type,
+                payload_hash=src_event.payload_hash,
+                world_revision=12,
+                logical_time=t_late,
+            ),
+        ),
+        actions=(),
+        trigger_processes=(),
+        relationship_states=(),
+        affect_episodes=(),
+        plans=(),
+        threads=(),
+        commitments=(),
+        expression_plan_manifests=(),
+        response_expectations=(),
+        world_occurrences=(),
+        facts=(),
+        private_impressions=(),
+    )
 
-    seen_hm: set[tuple[int, int]] = set()
-    for day in range(18, 28):
-        dt = datetime(2026, 11, day, 7, 1, tzinfo=tz).astimezone(timezone.utc)
-        release = compiler._morning_shared_outreach_release_at(proj, dt)
-        local_rel = release.astimezone(tz)
-        assert local_rel.date() == datetime(2026, 11, day, tzinfo=tz).date()
-        # Strictly after 08:00 night_rest end and within 08:23..11:35
-        total_min = local_rel.hour * 60 + local_rel.minute
-        assert 8 * 60 + 23 <= total_min <= 11 * 60 + 35
-        # Must block 07:01 sharp!
-        assert dt < release
-        seen_hm.add((local_rel.hour, local_rel.minute))
-    assert len(seen_hm) >= 7, "Morning release must vary across days rather than repeating a clockwork hour"
+    # Alarm-clock polling paths are strictly disabled in inside_out_outreach_only mode
+    assert (
+        await compiler_with_store._situation_independent_contact(  # noqa: SLF001
+            proj, t_late + timedelta(minutes=1), excluded_consideration_ids=frozenset()
+        )
+        is None
+    )
+    assert (
+        await compiler_with_store._long_silence_contact(  # noqa: SLF001
+            proj, t_late + timedelta(minutes=1), excluded_consideration_ids=frozenset()
+        )
+        is None
+    )
 
-    # Daytime situation brewing delay must be 7..41 minutes, never 0 on :00 ticks.
-    delays = {
-        compiler._situation_brewing_delay_seconds(anchor_event_id=f"ev:{i}")
-        for i in range(12)
-    }
-    assert all(7 * 60 <= d <= 41 * 60 for d in delays)
-    assert len(delays) >= 6
+    opp = await compiler_with_store.next_opportunity(proj)
+    assert opp is not None
+    assert opp.authored_impulse_id == impulse.impulse_id
+    assert opp.authored_outreach_thought == impulse.thought
+    assert AUTHORED_OUTREACH_IMPULSE_OCCASION_REASON in opp.cadence_reason_codes
 
 
-def test_progressive_unanswered_backoff_and_silent_streak_resilience() -> None:
-    """Unanswered outreach waves must back off progressively (16h -> 42h -> 84h+) and tech errors must not break silent_streak."""
-    compiler = _dummy_compiler()
+def test_inside_out_removes_artificial_84h_muzzle_and_keeps_silent_streak_resilience() -> None:
+    """Inside-Out uses only the minimal anti-double-fire cooldown (no 84h muzzle), and tech errors never erase silent_streak."""
+    from companion_daemon.world_v2.social_initiative import effective_contact_cooldown_seconds
+
+    policy = SocialInitiativePolicy()
+    compiler = _dummy_compiler(policy)
     t0 = datetime(2026, 11, 19, 10, 0, tzinfo=timezone.utc)
     obs = SimpleNamespace(observation_id="obs:1", world_revision=10)
     obs_ref = SimpleNamespace(
@@ -182,37 +259,15 @@ def test_progressive_unanswered_backoff_and_silent_streak_resilience() -> None:
             plans=(),
         )
 
-    # 1 unanswered wave -> >= 16h cooldown, NOT allowed 4h later; daily cap = 1
-    p1 = _make_proj(1)
-    last1 = compiler._last_shared_outreach_at(p1)
-    assert last1 is not None
-    cd1 = compiler._shared_outreach_cooldown_seconds(p1, last_at=last1, logical_time=last1 + timedelta(hours=4))
-    assert 16 * 3600 <= cd1 <= 22 * 3600
-    assert compiler._shared_outreach_budget_allows(p1, last1 + timedelta(hours=4)) is False
-
-    # 2 unanswered waves -> 42..60h cooldown
-    p2 = _make_proj(2)
-    last2 = compiler._last_shared_outreach_at(p2)
-    assert last2 is not None
-    cd2 = compiler._shared_outreach_cooldown_seconds(p2, last_at=last2, logical_time=last2 + timedelta(hours=24))
-    assert 42 * 3600 <= cd2 <= 60 * 3600
-    assert compiler._shared_outreach_budget_allows(p2, last2 + timedelta(hours=24)) is False
-
-    # 3 unanswered waves -> 84..120h (3.5..5 days) cooldown
+    # Even after 3 unanswered waves, Inside-Out imposes ONLY the minimal 15m anti-double-fire guard
+    # (no artificial 16h/42h/84h muzzle — she owns her own silence or urge!).
     p3 = _make_proj(3)
-    last3 = compiler._last_shared_outreach_at(p3)
-    assert last3 is not None
-    cd3 = compiler._shared_outreach_cooldown_seconds(p3, last_at=last3, logical_time=last3 + timedelta(hours=48))
-    assert 84 * 3600 <= cd3 <= 120 * 3600
-    assert compiler._shared_outreach_budget_allows(p3, last3 + timedelta(hours=48)) is False
+    assert effective_contact_cooldown_seconds(p3, policy=policy) == policy.contact_cooldown_seconds == 900
+    assert not hasattr(compiler, "_shared_outreach_cooldown_seconds")
 
-    # Technical error after silent must NOT reset silent_streak
+    # Technical error after silent must STILL NOT reset silent_streak
     p_err = _make_proj(1, silent_count=1, include_tech_err=True)
-    assert compiler._shared_outreach_silent_streak(p_err) == 1
-    last_e = compiler._last_shared_outreach_at(p_err)
-    assert last_e is not None
-    cd_e = compiler._shared_outreach_cooldown_seconds(p_err, last_at=last_e, logical_time=last_e + timedelta(hours=6))
-    assert cd_e >= 22 * 3600
+    assert compiler._shared_outreach_silent_streak(p_err) == 1  # noqa: SLF001
 
 
 def test_proactive_self_history_surfaces_recent_silent_restraint_without_corner_brackets() -> None:

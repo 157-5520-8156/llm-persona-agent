@@ -60,6 +60,11 @@ from .character_interior.contracts import (
     _InteriorCapabilityManifest,
 )
 from .character_interior.ports import _AuthorityRequest
+from .character_interior.structured_role import pop_authored_outreach_urge
+from .outreach_impulse_store import (
+    CharacterOutreachImpulseStore,
+    outreach_impulse_store_for_ledger,
+)
 from .character_interior.run_result import (
     CAUSAL_OPPORTUNITY_CONTRACT_VERSION,
     CausalOpportunityHealth,
@@ -1372,6 +1377,7 @@ class PrivateImpressionTriggerRuntime:
         source: str = "world-v2:private-impression-trigger-runtime",
         relationship_settlement: object | None = None,
         affect_settlement: AffectAcceptanceRuntime | None = None,
+        outreach_impulse_store: CharacterOutreachImpulseStore | None = None,
     ) -> None:
         if not owner_id or lease_seconds <= 0 or merge_window_seconds < 0 or expiry_seconds <= 0:
             raise ValueError("private impression runtime needs an owner and positive lease")
@@ -1406,6 +1412,7 @@ class PrivateImpressionTriggerRuntime:
         self._source = source
         self._relationship_settlement = relationship_settlement
         self._affect_settlement = affect_settlement
+        self._outreach_impulse_store = outreach_impulse_store
         self._paid_proposal_count = 0
         self._paid_unscanned_ranges: list[tuple[int, int]] = []
         self._paid_finished: set[str] = set()
@@ -1993,6 +2000,7 @@ class PrivateImpressionTriggerRuntime:
                 )
             return result(work_status="technical_failure")
         if transition.status == "model_no_change":
+            authored_outreach_thought = pop_authored_outreach_urge(transition.inner_turn_id)
             model_result_audit = recorded_character_interior_model_result(
                 transition,
                 purpose=PRIVATE_IMPRESSION_PURPOSE,
@@ -2010,6 +2018,12 @@ class PrivateImpressionTriggerRuntime:
                 outcome_ref=f"outcome:{process.trigger_id}:no-change",
                 model_result_audit=model_result_audit,
             )
+            if authored_outreach_thought:
+                await self._record_outreach_urge(
+                    source_event=source_event,
+                    thought=authored_outreach_thought,
+                    created_at=before.logical_time or source_event.logical_time,
+                )
             return result(work_status="no_change")
         if len(transition.proposal_refs) != 1:
             await self._record_technical_failure(
@@ -2025,6 +2039,31 @@ class PrivateImpressionTriggerRuntime:
             outcome_ref=f"outcome:{process.trigger_id}:accepted:{accepted_ref}",
         )
         return result(work_status="accepted")
+    async def _record_outreach_urge(
+        self,
+        *,
+        source_event: WorldEvent,
+        thought: str,
+        created_at: datetime,
+    ) -> None:
+        cleaned = thought.strip()[:240].strip()
+        if not cleaned:
+            return
+        store = self._outreach_impulse_store or outreach_impulse_store_for_ledger(
+            self._ledger
+        )
+        kwargs = dict(
+            actor_ref=self._companion_actor_ref,
+            source_purpose=PRIVATE_IMPRESSION_PURPOSE,
+            source_event_ref=source_event.event_id,
+            source_event_hash=source_event.payload_hash,
+            thought=cleaned,
+            created_at=created_at,
+        )
+        if getattr(self._ledger, "blocks_event_loop", False):
+            await asyncio.to_thread(store.record, **kwargs)
+        else:
+            store.record(**kwargs)
     async def _opportunity_batch(
         self,
         *,
@@ -3395,9 +3434,21 @@ class _PrivateImpressionInteriorAuthorityHandler:
             "confidence_bp",
             "expiry_condition",
         }
-        optional_fields = {"relationship_signal", "affect_transition"}
+        optional_fields = {"relationship_signal", "affect_transition", "outreach_urge"}
         if not (expected <= set(payload) <= (expected | optional_fields)):
             raise ValueError("private impression transition has unsupported fields")
+        raw_outreach_urge = payload.get("outreach_urge")
+        outreach_urge_thought: str | None = None
+        if raw_outreach_urge is not None:
+            if not isinstance(raw_outreach_urge, dict):
+                raise ValueError("private impression outreach_urge must be an object")
+            raw_thought = raw_outreach_urge.get("thought")
+            if not isinstance(raw_thought, str) or not raw_thought.strip():
+                raise ValueError("private impression outreach_urge.thought must be non-empty")
+            outreach_urge_thought = raw_thought.strip()[:240].strip()
+        buffered_thought = pop_authored_outreach_urge(request.inner_turn_id)
+        if outreach_urge_thought is None and buffered_thought:
+            outreach_urge_thought = buffered_thought
         raw_relationship_signal = payload.get("relationship_signal")
         relationship_signal: dict[str, object] | None = None
         if raw_relationship_signal is not None:
@@ -3566,6 +3617,7 @@ class _PrivateImpressionInteriorAuthorityHandler:
             reflection_contract="character-interior-private-impression-transition.1",
             relationship_signal=relationship_signal,
             affect_transition=affect_transition,
+            outreach_urge_thought=outreach_urge_thought,
         )
     async def submit(
         self,
@@ -3592,6 +3644,21 @@ class _PrivateImpressionInteriorAuthorityHandler:
             relationship_signal=item.relationship_signal,
             affect_transition=item.affect_transition,
         )
+        if item.outreach_urge_thought:
+            located_accepted = await _lookup(self._runtime._ledger, accepted)  # noqa: SLF001
+            binding_event = (
+                located_accepted[0] if located_accepted is not None else item.source_event
+            )
+            created_at = (
+                binding_event.logical_time
+                if located_accepted is not None
+                else (item.before.logical_time or item.source_event.logical_time)
+            )
+            await self._runtime._record_outreach_urge(  # noqa: SLF001
+                source_event=binding_event,
+                thought=item.outreach_urge_thought,
+                created_at=created_at,
+            )
         return (accepted,)
 @dataclass(frozen=True, slots=True)
 class _PreparedPrivateImpressionAuthority:
@@ -3607,6 +3674,7 @@ class _PreparedPrivateImpressionAuthority:
     reflection_contract: str
     relationship_signal: dict[str, object] | None = None
     affect_transition: InteriorAffectTransition | None = None
+    outreach_urge_thought: str | None = None
 async def _project(ledger):
     if getattr(ledger, "blocks_event_loop", False):
         return await asyncio.to_thread(ledger.project)
