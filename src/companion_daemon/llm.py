@@ -2414,7 +2414,12 @@ class OpenRouterCharacterChatModel(QwenChatModel):
         tool_choice: object | None = None,
     ) -> dict[str, object]:
         use_json_object_carrier = bool(tools and self._tool_result_carrier == "json_object")
-        effective_temp = max(0.0, min(float(temperature), 1.25))
+        is_hy4_tencent = (
+            "hy4" in self.model.lower()
+            or any(p.lower() == "tencent" for p in self._provider_only)
+        )
+        temp_ceiling = 0.80 if is_hy4_tencent else 1.25
+        effective_temp = max(0.0, min(float(temperature), temp_ceiling))
         rendered_messages: list[dict[str, object]] = messages
         if use_json_object_carrier:
             assert tools is not None
@@ -2428,7 +2433,7 @@ class OpenRouterCharacterChatModel(QwenChatModel):
             "temperature": effective_temp,
             "reasoning": {"enabled": False},
         }
-        if effective_temp > 1.05:
+        if effective_temp > 1.05 and not is_hy4_tencent:
             payload["top_p"] = 0.78
         if self._provider_only:
             payload["provider"] = {

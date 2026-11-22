@@ -166,6 +166,16 @@ DEEPSEEK_V32_OPENROUTER_BAIDU_PRICE = ModelPrice(
     cache_miss_cny_per_million=2.00,
     output_cny_per_million=3.00,
 )
+TENCENT_HY4_FLASH_OPENROUTER_PRICE = ModelPrice(
+    model="tencent/hy4-flash",
+    version="openrouter-tencent-fp8-2026-11-22",
+    cache_hit_usd_per_million=0.0015,
+    cache_miss_usd_per_million=0.035,
+    output_usd_per_million=0.1405,
+    cache_hit_cny_per_million=0.011,
+    cache_miss_cny_per_million=0.25,
+    output_cny_per_million=1.00,
+)
 QWEN_PLUS_PRICE = ModelPrice(
     model="qwen/qwen-plus",
     version="qwen-2026-07-15",
@@ -302,6 +312,8 @@ MODEL_PRICES: Mapping[str, ModelPrice] = {
     HERMES_4_405B_PRICE.model: HERMES_4_405B_PRICE,
     DEEPSEEK_V32_OPENROUTER_BAIDU_PRICE.model: DEEPSEEK_V32_OPENROUTER_BAIDU_PRICE,
     "deepseek-v3.2": DEEPSEEK_V32_OPENROUTER_BAIDU_PRICE,
+    TENCENT_HY4_FLASH_OPENROUTER_PRICE.model: TENCENT_HY4_FLASH_OPENROUTER_PRICE,
+    "hy4-flash": TENCENT_HY4_FLASH_OPENROUTER_PRICE,
     QWEN_PLUS_PRICE.model: QWEN_PLUS_PRICE,
     "qwen-plus": QWEN_PLUS_PRICE,
     QWEN_3_5_PLUS_PRICE.model: QWEN_3_5_PLUS_PRICE,

@@ -711,6 +711,30 @@ def test_slim4_lossless_dedup_and_openrouter_character_model():
     assert price.cache_hit_usd_per_million == 0.028
     assert price.cache_miss_usd_per_million == 0.28
 
+    # 3. Tencent Hy4-Flash pins temperature ceiling <= 0.80, omits top_p, resolves exact price
+    hy4 = OpenRouterCharacterChatModel(
+        api_key="test-key",
+        base_url="https://openrouter.ai/api/v1",
+        model="tencent/hy4-flash",
+        provider_only=("Tencent",),
+        allow_fallbacks=False,
+        tool_result_carrier="json_object",
+    )
+    hy4_req = hy4.request_payload(
+        [{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}],
+        temperature=1.2,
+        tools=[tool_def],
+        tool_choice={"type": "function", "function": {"name": "emit_chat_reply"}},
+    )
+    assert hy4_req["temperature"] == 0.80
+    assert "top_p" not in hy4_req
+    assert hy4_req["provider"] == {"only": ["Tencent"], "allow_fallbacks": False}
+    assert hy4_req["response_format"] == {"type": "json_object"}
+    hy4_price = resolve_model_price("tencent/hy4-flash")
+    assert hy4_price.cache_hit_usd_per_million == 0.0015
+    assert hy4_price.cache_miss_usd_per_million == 0.035
+    assert hy4_price.output_usd_per_million == 0.1405
+
 
 def test_life_development_npc_capability_caps_authority_refs_at_64():
     """Day-100+ long-horizon regression: an NPC accumulating 70+ committed events must

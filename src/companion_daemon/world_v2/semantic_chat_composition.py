@@ -827,9 +827,16 @@ def build_semantic_chat_composition(
                 if p.strip()
             )
             req_carrier = settings.world_v2_character_tool_result_carrier
+            or_model_lower = settings.world_v2_character_model.strip().lower()
             resolved_carrier = (
                 "json_object"
-                if (req_carrier == "auto" and any(p.lower() == "baidu" for p in provider_only))
+                if (
+                    req_carrier == "auto"
+                    and (
+                        any(p.lower() in {"baidu", "tencent"} for p in provider_only)
+                        or "hy4" in or_model_lower
+                    )
+                )
                 else ("native" if req_carrier == "auto" else req_carrier)
             )
             provider_flash = OpenRouterCharacterChatModel(
