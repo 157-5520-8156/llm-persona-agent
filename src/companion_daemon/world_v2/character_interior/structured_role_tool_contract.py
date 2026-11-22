@@ -1553,7 +1553,11 @@ class StructuredRoleToolContracts:
         capability_payload_json: str,
         recall_allowed: bool,
     ) -> StructuredRoleToolContract:
-        from .structured_role import _PrivateImpressionProposal, _WireRoleResult
+        from .structured_role import (
+            _CharacterOutreachUrge,
+            _PrivateImpressionProposal,
+            _WireRoleResult,
+        )
         capability_payload = json.loads(capability_payload_json)
         if not isinstance(capability_payload, dict):
             raise ValueError("private impression capability must be one object")
@@ -1688,6 +1692,7 @@ class StructuredRoleToolContracts:
             "recall_query",
             "proposals",
         ]
+        outreach_urge_schema = _nullable_provider_schema(_provider_schema(_CharacterOutreachUrge))
         transition = {
             "type": "object",
             "properties": {
@@ -1701,6 +1706,7 @@ class StructuredRoleToolContracts:
                     "maxItems": 1,
                     "items": proposal_schema,
                 },
+                "outreach_urge": deepcopy(outreach_urge_schema),
             },
             "required": required,
             "additionalProperties": False,
@@ -1713,6 +1719,7 @@ class StructuredRoleToolContracts:
                 "decision": {"type": "null"},
                 "recall_query": {"type": "null"},
                 "proposals": {"type": "array", "maxItems": 0},
+                "outreach_urge": deepcopy(outreach_urge_schema),
             },
             "required": required,
             "additionalProperties": False,
@@ -2345,9 +2352,10 @@ class StructuredRoleToolContracts:
             description=(
                 "Return zero or more source-closed external perception selections "
                 "using exact offered candidate_token, exact_signal_revision_refs, "
-                "and accessible channel_ref values. Put only selections inside "
-                "decision.payload; the schema constrains field names and candidate "
-                "tokens only and never chooses what the character notices."
+                "and accessible channel_ref values. Put selections (and optional "
+                "nullable outreach_urge, default null) inside decision.payload; "
+                "the schema constrains field names and candidate tokens only and "
+                "never chooses what the character notices."
             ),
         )
 __all__ = [

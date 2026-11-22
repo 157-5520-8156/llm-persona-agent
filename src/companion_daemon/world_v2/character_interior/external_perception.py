@@ -26,6 +26,7 @@ from ..schemas import ProjectionCursor
 from .audit import recorded_character_interior_lineage
 from .contracts import InnerDecision, InteriorOpportunity, _InteriorCapabilityManifest
 from .core import CharacterInterior
+from .structured_role import record_authored_outreach_urge
 _PURPOSE = "external_perception_attention"
 _CAPABILITY_CONTRACT = "external-perception-attention-capability.1"
 _DECISION_CONTRACT = "external-perception-attention-decision.1"
@@ -291,6 +292,17 @@ class CharacterInteriorLiveAttentionPort(_CharacterInteriorAttentionBase):
             result = LiveCharacterAttentionResult.model_validate_json(
                 _canonical({"selections": payload["selections"]})
             )
+            raw_urge = payload.get("outreach_urge")
+            if (
+                result.selections
+                and isinstance(raw_urge, dict)
+                and isinstance(raw_urge.get("thought"), str)
+                and raw_urge["thought"].strip()
+            ):
+                record_authored_outreach_urge(
+                    request.attention_attempt_id,
+                    raw_urge["thought"],
+                )
             return AuditedLiveCharacterAttentionResult(
                 decision=result,
                 model_result=_live_model_result(

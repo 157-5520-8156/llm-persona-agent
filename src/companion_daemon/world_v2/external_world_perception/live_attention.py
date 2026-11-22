@@ -5,7 +5,9 @@ import json
 import sqlite3
 import unicodedata
 from pydantic import ValidationError
+from ..character_interior.structured_role import pop_authored_outreach_urge
 from ..errors import ConcurrencyConflict
+from ..outreach_impulse_store import outreach_impulse_store_for_ledger
 from ..external_perception_acceptance import ExternalPerceptionAcceptanceReceipt
 from ..external_perception_events import (
     ExternalPerceptionChannelProof,
@@ -68,6 +70,10 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
             );
             CREATE INDEX IF NOT EXISTS external_perception_live_outbox_due
             ON external_perception_live_outbox (state, next_attempt_at);
+            CREATE TABLE IF NOT EXISTS external_perception_live_outreach_urges (
+                attention_attempt_id TEXT PRIMARY KEY,
+                thought TEXT NOT NULL
+            );
             """
         )
         columns = {
@@ -89,6 +95,15 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
             self._connection.execute(
                 """
                 DELETE FROM external_perception_live_outbox
+                WHERE attention_attempt_id NOT IN (
+                    SELECT attention_attempt_id
+                    FROM external_perception_attention_attempts
+                )
+                """
+            )
+            self._connection.execute(
+                """
+                DELETE FROM external_perception_live_outreach_urges
                 WHERE attention_attempt_id NOT IN (
                     SELECT attention_attempt_id
                     FROM external_perception_attention_attempts
@@ -625,6 +640,9 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
                 completed_at=completed_at,
             )
             if not semantic_failures and audited is not None:
+                authored_outreach_thought = pop_authored_outreach_urge(
+                    window.attention_attempt_id
+                )
                 if not audited.decision.selections:
                     recorded = self._terminal_attempt(
                         attention_attempt_id=window.attention_attempt_id,
@@ -645,7 +663,11 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
                     context=context,
                     observed_at=completed_at,
                 )
-                if not self._persist_delivery(delivery=delivery, observed_at=completed_at):
+                if not self._persist_delivery(
+                    delivery=delivery,
+                    observed_at=completed_at,
+                    outreach_urge_thought=authored_outreach_thought,
+                ):
                     return PerceptionAdvanceResult(
                         status="joined_existing",
                         progressed_units=0,
@@ -787,7 +809,11 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
             selections=tuple(selections),
         )
     def _persist_delivery(
-        self, *, delivery: ExternalPerceptionLiveDelivery, observed_at: datetime
+        self,
+        *,
+        delivery: ExternalPerceptionLiveDelivery,
+        observed_at: datetime,
+        outreach_urge_thought: str | None = None,
     ) -> bool:
         delivery_json = delivery.model_dump_json()
         delivery_hash = _sha256_bytes(delivery_json.encode("utf-8"))
@@ -812,6 +838,20 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
                     """,
                     (delivery.attention_attempt_id, delivery_json, delivery_hash),
                 )
+                cleaned_urge = (
+                    outreach_urge_thought.strip()[:240].strip()
+                    if isinstance(outreach_urge_thought, str) and outreach_urge_thought.strip()
+                    else None
+                )
+                if cleaned_urge:
+                    self._connection.execute(
+                        """
+                        INSERT OR REPLACE INTO external_perception_live_outreach_urges (
+                            attention_attempt_id, thought
+                        ) VALUES (?, ?)
+                        """,
+                        (delivery.attention_attempt_id, cleaned_urge),
+                    )
                 updated = self._connection.execute(
                     """
                     UPDATE external_perception_attention_attempts
@@ -882,6 +922,12 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
             receipt=receipt,
             observed_at=completed_at,
         )
+        if committed and receipt.perceptions:
+            await self._record_committed_outreach_urge(
+                attention_attempt_id=attention_attempt_id,
+                delivery=delivery,
+                receipt=receipt,
+            )
         return PerceptionAdvanceResult(
             status="perception_committed" if committed else "joined_existing",
             progressed_units=1 if committed else 0,
@@ -889,6 +935,63 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
             next_wake_at=self.next_wake_at(),
             more_due=self.has_due_work(observed_at),
         )
+    async def _record_committed_outreach_urge(
+        self,
+        *,
+        attention_attempt_id: str,
+        delivery: ExternalPerceptionLiveDelivery,
+        receipt: ExternalPerceptionAcceptanceReceipt,
+    ) -> None:
+        with self._lock:
+            row = self._connection.execute(
+                """
+                SELECT thought FROM external_perception_live_outreach_urges
+                WHERE attention_attempt_id = ?
+                """,
+                (attention_attempt_id,),
+            ).fetchone()
+        if row is None:
+            return
+        thought = str(row["thought"]).strip()
+        if not thought:
+            return
+        ledger = (
+            getattr(self._runtime.context_port, "_ledger", None)
+            or getattr(self._runtime.acceptance_port, "_ledger", None)
+            or getattr(self._runtime.acceptance_port, "ledger", None)
+        )
+        if ledger is None or not callable(getattr(ledger, "lookup_event_commit", None)):
+            return
+        first_event_ref = receipt.perceptions[0].perception_event_ref
+        located = (
+            await asyncio.to_thread(ledger.lookup_event_commit, first_event_ref)
+            if getattr(ledger, "blocks_event_loop", False)
+            else ledger.lookup_event_commit(first_event_ref)
+        )
+        if located is None:
+            return
+        event = located[0]
+        store = outreach_impulse_store_for_ledger(ledger)
+        kwargs = dict(
+            actor_ref=delivery.actor_ref,
+            source_purpose="external_perception_attention",
+            source_event_ref=event.event_id,
+            source_event_hash=event.payload_hash,
+            thought=thought,
+            created_at=delivery.encountered_world_time,
+        )
+        if getattr(ledger, "blocks_event_loop", False):
+            await asyncio.to_thread(store.record, **kwargs)
+        else:
+            store.record(**kwargs)
+        with self._database_write_lock, self._lock:
+            self._connection.execute(
+                """
+                DELETE FROM external_perception_live_outreach_urges
+                WHERE attention_attempt_id = ?
+                """,
+                (attention_attempt_id,),
+            )
     def _claim_delivery(
         self, *, attention_attempt_id: str, observed_at: datetime
     ) -> sqlite3.Row | None:
