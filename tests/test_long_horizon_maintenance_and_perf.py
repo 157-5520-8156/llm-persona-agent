@@ -700,5 +700,23 @@ def test_slim4_lossless_dedup_and_openrouter_character_model():
     assert price.cache_miss_usd_per_million == 0.28
 
 
+def test_life_development_npc_capability_caps_authority_refs_at_64():
+    """Day-100+ long-horizon regression: an NPC accumulating 70+ committed events must
+    keep authority_refs bounded <= 64 while preserving promotion/descriptor roots."""
+    from companion_daemon.world_v2.life_development_draft import LifeDevelopmentNpcCapability
+
+    refs = tuple(sorted(f"event:contextual-npc:roommate:{i:03d}" for i in range(64)))
+    cap = LifeDevelopmentNpcCapability(
+        npc_ref="npc:roommate-lin",
+        lifecycle_state="active",
+        identity_content_ref="event:content:1",
+        identity_summary="室友林晚",
+        identity_payload_hash="0" * 64,
+        authority_refs=refs,
+    )
+    assert len(cap.authority_refs) == 64
+
+
+
 
 

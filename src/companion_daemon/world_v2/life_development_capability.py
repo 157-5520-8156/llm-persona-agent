@@ -136,11 +136,34 @@ class ProjectionLifeCapabilityManifestCompiler:
             if isinstance(getattr(item, "event_id", None), str)
         )
         committed_ids = {item.event_id for item in committed_refs}
+        committed_rev_by_id = {
+            item.event_id: int(getattr(item, "world_revision", 0) or 0)
+            for item in committed_refs
+        }
         epoch_roots = {item.event_id for item in committed_refs if item.event_type == "WorldStarted"}
         def npc_authority_refs(view):
             refs = set(view.source_refs) & committed_ids
             if view.promotion_event_ref not in committed_ids:
                 refs.update(epoch_roots)
+            if len(refs) > 64:
+                pinned = {
+                    ref
+                    for ref in (
+                        getattr(view, "promotion_event_ref", None),
+                        getattr(view, "descriptor_content_ref", None),
+                        getattr(view, "first_occurrence_ref", None),
+                        *epoch_roots,
+                    )
+                    if isinstance(ref, str) and ref in refs
+                }
+                remaining = sorted(
+                    refs - pinned,
+                    key=lambda rid: (committed_rev_by_id.get(rid, 0), rid),
+                    reverse=True,
+                )
+                refs = set(sorted(pinned)[:64])
+                if len(refs) < 64:
+                    refs.update(remaining[: 64 - len(refs)])
             return tuple(sorted(refs))
         available_slices = tuple(
             value
