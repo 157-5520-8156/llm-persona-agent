@@ -8,6 +8,7 @@ from pydantic import Field
 from companion_daemon.conversation_cadence import derive_conversation_cadence
 from .context_capsule import InnerAdvisoryCandidate, InnerAdvisoryProjection
 from .media_conversation_window import media_cross_lane_timing_clause
+from .projection_lookup import lookup_all
 from .schema_core import FrozenModel
 RESPONSE_EXPECTATION_ADVISORY_VERSION = "response-expectation-view.4"
 OPEN_HOPE_CHASE_SECONDS = 86_400
@@ -38,9 +39,10 @@ class PendingResponseExpectationView(FrozenModel):
     importance: ExpectationTier
     declared_seconds_ago: int = Field(ge=0)
 def answerable_receipt_history(projection, *, before_world_revision=None):
-    refs = tuple(
-        item for item in projection.committed_world_event_refs
-        if item.event_type == "ExecutionReceiptRecorded"
+    refs = lookup_all(
+        projection.committed_world_event_refs,
+        "event_type",
+        "ExecutionReceiptRecorded",
     )
     if len(refs) != len(projection.execution_receipts):
         raise ValueError("execution receipt projection does not align with committed refs")
@@ -79,10 +81,10 @@ def pending_response_expectation(
     logical_time = projection.logical_time
     if logical_time is None:
         return None
-    receipt_refs = tuple(
-        item
-        for item in projection.committed_world_event_refs
-        if item.event_type == "ExecutionReceiptRecorded"
+    receipt_refs = lookup_all(
+        projection.committed_world_event_refs,
+        "event_type",
+        "ExecutionReceiptRecorded",
     )
     if len(receipt_refs) != len(projection.execution_receipts):
         raise ValueError("execution receipt projection does not align with committed refs")

@@ -151,6 +151,9 @@ class SQLiteImmutableLifeContentStore:
         self._world_id = world_id
         self._closed = False
         self._lock = RLock()
+        self._verified_rows: OrderedDict[str, tuple[StoredLifeContent, int, int]] = OrderedDict()
+        self._verified_rows_bytes = 0
+        self._verified_rewritten: int | None = None
         self._database_write_lock = sqlite_write_lock(path)
         self._connection = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
         self._path = next(row[2] for row in self._connection.execute("PRAGMA database_list")
@@ -202,6 +205,9 @@ class SQLiteImmutableLifeContentStore:
     def close(self) -> None:
         with self._lock:
             self._closed = True
+            self._verified_rows.clear()
+            self._verified_rows_bytes = 0
+            self._verified_rewritten = None
             self._connection.close()
     def put_if_absent(self, record: StoredLifeContent) -> None:
         with self._database_write_lock, self._lock:
@@ -265,14 +271,61 @@ class SQLiteImmutableLifeContentStore:
                 if gen_row is not None and len(gen_row) == 2
                 else None
             )
+            use_verified_cache = generations is not None and self._path != ":memory:"
+            snap_appended, snap_rewritten = generations if generations is not None else (0, -1)
+            if use_verified_cache:
+                with self._lock:
+                    if self._verified_rewritten != snap_rewritten:
+                        self._verified_rows.clear()
+                        self._verified_rows_bytes = 0
+                        self._verified_rewritten = snap_rewritten
             def read(ref):
+                if use_verified_cache:
+                    with self._lock:
+                        if self._verified_rewritten == snap_rewritten:
+                            cached = self._verified_rows.get(ref)
+                            if cached is not None and cached[1] <= snap_appended:
+                                self._verified_rows.move_to_end(ref)
+                                return cached[0]
                 row = connection.execute(
                     "SELECT content_kind, content_payload_hash, text FROM world_v2_life_content "
                     "WHERE world_id=? AND content_ref=?", (self._world_id, ref),
                 ).fetchone()
-                return None if row is None else StoredLifeContent(
+                if row is None:
+                    return None
+                record = StoredLifeContent(
                     content_ref=ref, content_kind=row[0], content_payload_hash=row[1], text=row[2],
                 )
+                if use_verified_cache:
+                    weight = (
+                        getsizeof(ref)
+                        + getsizeof(record.text)
+                        + getsizeof(record.content_payload_hash)
+                        + getsizeof(record.content_kind)
+                        + 128
+                    )
+                    if weight <= 8 * 1024 * 1024:
+                        with self._lock:
+                            if self._verified_rewritten == snap_rewritten:
+                                existing = self._verified_rows.get(ref)
+                                if existing is not None:
+                                    # Preserve earliest known appended generation for MVCC reuse
+                                    self._verified_rows[ref] = (
+                                        record,
+                                        min(existing[1], snap_appended),
+                                        existing[2],
+                                    )
+                                    self._verified_rows.move_to_end(ref)
+                                else:
+                                    self._verified_rows[ref] = (record, snap_appended, weight)
+                                    self._verified_rows_bytes += weight
+                                    while (
+                                        len(self._verified_rows) > 4096
+                                        or self._verified_rows_bytes > 32 * 1024 * 1024
+                                    ):
+                                        _, (_, _, old_w) = self._verified_rows.popitem(last=False)
+                                        self._verified_rows_bytes -= old_w
+                return record
             snapshot = _LifeContentSnapshot(read, generations=generations)
             yield snapshot
         finally:

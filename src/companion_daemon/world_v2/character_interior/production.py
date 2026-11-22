@@ -882,15 +882,23 @@ def _bind_production_character_interior(
     projection = interior._projection  # noqa: SLF001 - same deep Module package
     if not isinstance(projection, _DeferredProjection):
         raise RuntimeError("production CharacterInterior lacks its deferred projection")
+    shared_understanding_reader = None
+    resolver = getattr(proactive_capsules, "_resolver", None)
+    reader_factory = getattr(resolver, "understanding_reader_for", None)
+    if callable(reader_factory):
+        shared_understanding_reader = reader_factory(companion_actor_ref)
+    if shared_understanding_reader is None and life_content_store is not None:
+        shared_understanding_reader = MemoryUnderstandingReader(
+            ledger=ledger,
+            content_store=life_content_store,
+            actor_ref=companion_actor_ref,
+        )
     projection.bind(
         _LedgerCapsuleInteriorProjection(
             ledger=ledger,
             capsules=proactive_capsules,
             companion_actor_ref=companion_actor_ref,
-            memory_understanding_reader=(
-                MemoryUnderstandingReader(ledger=ledger, content_store=life_content_store, actor_ref=companion_actor_ref)
-                if life_content_store is not None else None
-            ),
+            memory_understanding_reader=shared_understanding_reader,
         )
     )
     interior._install_recall_port(  # noqa: SLF001 - same deep Module package

@@ -1204,6 +1204,7 @@ class WorldRuntime:
         observation_event: WorldEvent,
         audit_cursor: ProjectionCursor,
         proposal_id: str,
+        piggyback_episode_completion: tuple[TriggerProcess, str] | None = None,
     ) -> tuple[str, ...]:
         projection = await self._project_for_write()
         audit = next(
@@ -1222,6 +1223,16 @@ class WorldRuntime:
         if not isinstance(proposal, DecisionProposal):
             return ()
         shape = inspect_unified_inbound_decision(proposal)
+        episode_piggyback = (
+            piggyback_episode_completion
+            if (
+                piggyback_episode_completion is not None
+                and shape.relationship is None
+                and shape.life_intent is None
+                and shape.plan_response is None
+            )
+            else None
+        )
         deferred: list[str] = []
         appraisal_process = next((
             item for item in projection.trigger_processes
@@ -1242,6 +1253,7 @@ class WorldRuntime:
                 proposal_event_ref=audit.event_ref,
                 outcome_ref=f"outcome:{proposal_id}:no-appraisal",
                 rejection=None,
+                piggyback_episode_completion=episode_piggyback,
             )
         elif self._immediate_emotion_worker is None:
             deferred.append("character_interior.inbound_state_authority_unavailable")
@@ -1279,6 +1291,7 @@ class WorldRuntime:
                     proposal_event_ref=audit.event_ref,
                     outcome_ref=f"outcome:{proposal_id}:advisory-rejected",
                     rejection=(proposal_id, failure_code, exc),
+                    piggyback_episode_completion=episode_piggyback,
                 )
                 deferred.append(failure_code)
             else:
@@ -1289,6 +1302,7 @@ class WorldRuntime:
                         proposal_event_ref=audit.event_ref,
                         outcome_ref=f"outcome:{proposal_id}:no-appraisal",
                         rejection=None,
+                        piggyback_episode_completion=episode_piggyback,
                     )
         if shape.relationship is not None:
             if self._inbound_relationship_worker is None:
@@ -1488,6 +1502,7 @@ class WorldRuntime:
         proposal_event_ref: str,
         outcome_ref: str,
         rejection: tuple[str, str, Exception] | None,
+        piggyback_episode_completion: tuple[TriggerProcess, str] | None = None,
     ) -> None:
         trigger_id = interaction_appraisal_trigger_identity(
             self._world_id, observation.observation_id
@@ -1602,6 +1617,39 @@ class WorldRuntime:
                         payload=completion_payload,
                     )
                 )
+            if piggyback_episode_completion is not None and events:
+                ep_process, ep_outcome_ref = piggyback_episode_completion
+                ep_current = next(
+                    (
+                        item
+                        for item in projection.trigger_processes
+                        if item.trigger_id == ep_process.trigger_id
+                    ),
+                    None,
+                )
+                if (
+                    ep_current is not None
+                    and ep_current.state != "terminal"
+                    and ep_process.claim_lease is not None
+                    and ep_current.claim_lease is not None
+                    and ep_current.claim_lease.attempt_id == ep_process.claim_lease.attempt_id
+                ):
+                    ep_completed_at = at
+                    if (
+                        ep_completed_at > ep_current.claim_lease.expires_at
+                        and ep_current.claim_lease.expires_at >= ep_current.claim_lease.acquired_at
+                    ):
+                        ep_completed_at = ep_current.claim_lease.expires_at
+                    events.append(
+                        expression_episode_complete_event(
+                            world_id=self._world_id,
+                            process=ep_current,
+                            at=ep_completed_at,
+                            trace_id=observation.trace_id,
+                            correlation_id=observation.correlation_id,
+                            outcome_ref=ep_outcome_ref,
+                        )
+                    )
             if not events:
                 return
             try:
@@ -3676,12 +3724,28 @@ class WorldRuntime:
                                         item.action.action_id for item in material.beats
                                     )
         if inline_inbound_state is not None:
-            advisory_deferred = await self._settle_unified_inbound_state(
+            can_piggyback_episode = (
+                reply_authorized
+                and not acceptance_technical_failure
+                and not expression_superseded_by_inbound
+                and episode_process is not None
+                and episode_process.state == "claimed"
+                and not self._expression_episode_tail_is_runtime_owned(event.event_id)
+                and "_settle_unified_inbound_state" not in vars(self)
+                and "_complete_expression_episode" not in vars(self)
+            )
+            settle_kwargs: dict[str, object] = dict(
                 observation=observation,
                 observation_event=event,
                 audit_cursor=inline_inbound_state[0],
                 proposal_id=inline_inbound_state[1],
             )
+            if can_piggyback_episode:
+                settle_kwargs["piggyback_episode_completion"] = (
+                    episode_process,
+                    "expression-episode:action_authorized",
+                )
+            advisory_deferred = await self._settle_unified_inbound_state(**settle_kwargs)
             reply_deferred_refs = (*reply_deferred_refs, *advisory_deferred)
         if reply_authorized:
             status = "action_authorized"

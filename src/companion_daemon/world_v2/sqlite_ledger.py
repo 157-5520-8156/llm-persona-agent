@@ -195,15 +195,21 @@ def _split_array_fragment_items(fragment: str) -> tuple[str, ...]:
     if not isinstance(parsed, list):
         raise LedgerIntegrityError("head state array fragment is not a JSON array")
     return tuple(_canonical_fragment(item) for item in parsed)
-def _assemble_state_json_from_fragments(fragments: dict[str, str]) -> str:
-    return (
-        "{"
-        + ",".join(
-            json.dumps(field_name, ensure_ascii=False) + ":" + fragments[field_name]
-            for field_name in sorted(fragments)
-        )
-        + "}"
-    )
+def _assemble_state_json_from_fragments(
+    fragments: dict[str, str],
+    item_fragments: dict[str, tuple[str, ...]] | None = None,
+) -> str:
+    parts: list[str] = []
+    for field_name in sorted(fragments):
+        fragment = fragments[field_name]
+        if (
+            fragment == "[...]"
+            and item_fragments is not None
+            and field_name in item_fragments
+        ):
+            fragment = "[" + ",".join(item_fragments[field_name]) + "]"
+        parts.append(json.dumps(field_name, ensure_ascii=False) + ":" + fragment)
+    return "{" + ",".join(parts) + "}"
 def _canonical_state_json_bytes_from_fragment_bytes(
     fragment_bytes: dict[str, bytes | bytearray],
 ) -> bytes:
@@ -622,6 +628,7 @@ class SQLiteWorldLedger:
         ) = None
         self._pending_head_state_ops: _HeadStateWriteOps | None = None
         self._verified_event_commit_cache: dict[str, tuple[WorldEvent, CommitResult]] = {}
+        self._verified_committed_ref_cache: dict[str, CommittedWorldEventRef] = {}
         self._source_event_parse_cache: OrderedDict[str, tuple[str, WorldEvent, int]] = OrderedDict()
         self._source_event_parse_cache_bytes = 0
         self._verified_observation_event_cache: dict[
@@ -674,6 +681,7 @@ class SQLiteWorldLedger:
             self._database_write_lock.release()
     def close(self) -> None:
         with self._historical_replay_lock, self._database_write_lock, self._thread_lock:
+            self._verified_committed_ref_cache.clear()
             self._source_event_parse_cache.clear()
             self._source_event_parse_cache_bytes = 0
             self._connection.close()
@@ -881,6 +889,7 @@ class SQLiteWorldLedger:
             return
         started = time.perf_counter()
         self._verified_observation_event_cache.clear()
+        self._verified_committed_ref_cache.clear()
         self._head_projection_cache = None
         self._head_projection_cache_row_identity = None
         self._head_state_cache = None
@@ -1395,15 +1404,13 @@ class SQLiteWorldLedger:
                 fragments=fragments,
                 item_fragments=item_fragments,
             )
-        canonical_state = _assemble_state_json_from_fragments(fragments)
+        canonical_state = _assemble_state_json_from_fragments(fragments, item_fragments)
         state_hash = hashlib.sha256(
             self._state_hash_material(canonical_state=canonical_state, cursor=cursor)
         ).hexdigest()
         self._state_fragment_cache = (state_hash, fragments, item_fragments)
-        self._state_fragment_bytes = (
-            state_hash,
-            {name: fragment.encode("utf-8") for name, fragment in fragments.items()},
-        )
+        self._state_fragment_bytes = None
+        self._state_bytes_map_for(state_hash, fragments, item_fragments)
         self._pending_head_state_ops = ops
         return canonical_state, state_hash
     def _state_bytes_map_for(
@@ -1425,8 +1432,15 @@ class SQLiteWorldLedger:
                 and name in item_fragments
             ):
                 fragment = "[" + ",".join(item_fragments[name]) + "]"
-                fragments[name] = fragment
             bytes_map[name] = bytearray(fragment.encode("utf-8"))
+            # Drop multi-MB duplicate full-array str once encoded into bytearray
+            # (reconstructible from item_fragments if ever needed).
+            if (
+                item_fragments is not None
+                and name in item_fragments
+                and len(fragment) > 1_048_576
+            ):
+                fragments[name] = "[...]"
         self._state_fragment_bytes = (state_hash, bytes_map)
         return bytes_map
     def _state_hash_from_fragment_bytes(
@@ -5591,24 +5605,49 @@ class SQLiteWorldLedger:
             raise ValueError("committed event source identities must be unique")
         if not identities:
             return {}
-        placeholders = ",".join("?" for _ in identities)
         with self._thread_lock:
-            rows = tuple(
-                self._connection.execute(
-                    f"""SELECT event_id, world_revision, event_json, event_hash
-                        FROM world_v2_events
-                        WHERE world_id = ? AND event_id IN ({placeholders})""",
-                    (self._world_id, *identities),
-                )
-            )
-            if len(rows) != len(identities):
-                raise ValueError("one or more committed Situation sources are unavailable")
-            resolved = {
-                str(row["event_id"]): self._committed_ref_from_row(
-                    row, at_world_revision=at_world_revision
-                )
-                for row in rows
-            }
+            self._refresh_verified_external_history_locked()
+            current_epoch = self._ledger_mutation_epoch_locked()
+            epoch_matches = current_epoch == self._verified_ledger_epoch
+            if not epoch_matches:
+                self._verified_committed_ref_cache.clear()
+            resolved: dict[str, CommittedWorldEventRef] = {}
+            missing: list[str] = []
+            for event_id in identities:
+                cached = self._verified_committed_ref_cache.get(event_id) if epoch_matches else None
+                if cached is not None:
+                    if cached.world_revision > at_world_revision:
+                        raise ValueError(
+                            "committed event source is newer than the pinned projection"
+                        )
+                    resolved[event_id] = cached
+                else:
+                    missing.append(event_id)
+            if missing:
+                rows: list[sqlite3.Row] = []
+                for offset in range(0, len(missing), 450):
+                    chunk = missing[offset : offset + 450]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows.extend(
+                        self._connection.execute(
+                            f"""SELECT event_id, world_revision, event_json, event_hash
+                                FROM world_v2_events
+                                WHERE world_id = ? AND event_id IN ({placeholders})""",
+                            (self._world_id, *chunk),
+                        )
+                    )
+                if len(rows) != len(missing):
+                    raise ValueError("one or more committed Situation sources are unavailable")
+                for row in rows:
+                    event_id = str(row["event_id"])
+                    ref = self._committed_ref_from_row(
+                        row, at_world_revision=at_world_revision
+                    )
+                    resolved[event_id] = ref
+                    if epoch_matches:
+                        if len(self._verified_committed_ref_cache) >= 65_536:
+                            self._verified_committed_ref_cache.clear()
+                        self._verified_committed_ref_cache[event_id] = ref
             if set(resolved) != set(identities):
                 raise LedgerIntegrityError("event source query returned the wrong identities")
             return resolved

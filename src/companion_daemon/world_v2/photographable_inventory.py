@@ -14,6 +14,7 @@ from .plugins.media_embodiment.performance_language import (
     shot_perspective_for_candidate,
     shot_perspective_label_zh,
 )
+from .projection_lookup import lookup_last
 from .schema_core import FrozenModel, PrivacyClass
 ShareableHoldReason = Literal[
     "expired",
@@ -52,12 +53,71 @@ class PhotographableInventory(FrozenModel):
     already_sent_count: int
     moments: tuple[PhotographableMomentFact, ...]
     source_refs: tuple[str, ...]
+def _delivered_candidate_ids(projection: object) -> frozenset[str]:
+    delivered_plan_ids = {
+        getattr(item, "plan_id", None)
+        for item in getattr(projection, "media_deliveries", ()) or ()
+    }
+    if not delivered_plan_ids:
+        return frozenset()
+    delivered_opp_ids = {
+        getattr(item, "opportunity_id", None)
+        for item in getattr(projection, "media_plans", ()) or ()
+        if getattr(item, "plan_id", None) in delivered_plan_ids
+    }
+    if not delivered_opp_ids:
+        return frozenset()
+    return frozenset(
+        cid
+        for item in getattr(projection, "media_opportunities", ()) or ()
+        if getattr(item, "opportunity_id", None) in delivered_opp_ids
+        and isinstance((cid := getattr(item, "candidate_id", None)), str)
+        and cid
+    )
+def _occurrences_by_settlement(projection: object) -> dict[str, object]:
+    index: dict[str, object] = {}
+    for occurrence in getattr(projection, "world_occurrences", ()) or ():
+        settlement = getattr(occurrence, "settlement_event_ref", None)
+        if isinstance(settlement, str) and settlement and settlement not in index:
+            index[settlement] = occurrence
+    return index
+def _declared_evidence_by_ref(projection: object) -> dict[str, object]:
+    index: dict[str, object] = {}
+    for declared in getattr(projection, "declared_image_evidence", ()) or ():
+        event_ref = getattr(declared, "declaration_event_ref", None)
+        if isinstance(event_ref, str) and event_ref and event_ref not in index:
+            index[event_ref] = declared
+    return index
 def available_photo_source_refs(
     projection: object, *, logical_time: datetime | None
 ) -> frozenset[str]:
     refs: set[str] = set()
+    delivered_ids = _delivered_candidate_ids(projection)
+    declined: set[tuple[str, int]] | None = None
     for item in getattr(projection, "photo_candidates", ()) or ():
-        if _candidate_hold_reason(projection, item, logical_time) is not None:
+        if declined is None:
+            candidate_id = getattr(item, "candidate_id", None)
+            expires_at = getattr(item, "expires_at", None)
+            already_shared = isinstance(candidate_id, str) and candidate_id in delivered_ids
+            expired = (
+                isinstance(logical_time, datetime)
+                and isinstance(expires_at, datetime)
+                and expires_at <= logical_time
+            )
+            if not already_shared and not expired:
+                declined = active_declined_candidate_revisions(
+                    projection, logical_time=logical_time
+                )
+        if (
+            _candidate_hold_reason(
+                projection,
+                item,
+                logical_time,
+                delivered_ids=delivered_ids,
+                declined=declined,
+            )
+            is not None
+        ):
             continue
         for ref in getattr(item, "source_event_refs", ()) or ():
             if isinstance(ref, str) and ref:
@@ -83,7 +143,12 @@ def _candidate_source_ref(candidate: object) -> str | None:
         if isinstance(ref, str) and ref:
             return ref
     return None
-def _bound_location_ref(projection: object, candidate: object) -> str | None:
+def _bound_location_ref(
+    projection: object,
+    candidate: object,
+    *,
+    occurrences_by_settlement: Mapping[str, object] | None = None,
+) -> str | None:
     bound = {
         ref
         for ref in getattr(candidate, "source_event_refs", ()) or ()
@@ -94,6 +159,15 @@ def _bound_location_ref(projection: object, candidate: object) -> str | None:
         for source in getattr(candidate, "source_events", ()) or ()
         if isinstance(getattr(source, "event_ref", None), str)
     )
+    if occurrences_by_settlement is not None:
+        for ref in bound:
+            occurrence = occurrences_by_settlement.get(ref)
+            if occurrence is None:
+                continue
+            location = getattr(occurrence, "location_ref", None)
+            if isinstance(location, str) and location:
+                return location
+        return None
     for occurrence in getattr(projection, "world_occurrences", ()) or ():
         settlement = getattr(occurrence, "settlement_event_ref", None)
         if not isinstance(settlement, str) or settlement not in bound:
@@ -103,7 +177,11 @@ def _bound_location_ref(projection: object, candidate: object) -> str | None:
             return location
     return None
 def _bound_grounded_evidence(
-    projection: object, candidate: object, *, ledger: object | None = None
+    projection: object,
+    candidate: object,
+    *,
+    ledger: object | None = None,
+    declared_by_ref: Mapping[str, object] | None = None,
 ):  # type: ignore[no-untyped-def]
     bound = {
         ref
@@ -115,10 +193,21 @@ def _bound_grounded_evidence(
         for source in getattr(candidate, "source_events", ()) or ()
         if isinstance(getattr(source, "event_ref", None), str)
     )
-    for declared in getattr(projection, "declared_image_evidence", ()) or ():
-        event_ref = getattr(declared, "declaration_event_ref", None)
-        if not isinstance(event_ref, str) or event_ref not in bound:
-            continue
+    declared_candidates = (
+        tuple(
+            declared
+            for ref in bound
+            if (declared := declared_by_ref.get(ref)) is not None
+        )
+        if declared_by_ref is not None
+        else (
+            declared
+            for declared in getattr(projection, "declared_image_evidence", ()) or ()
+            if isinstance(getattr(declared, "declaration_event_ref", None), str)
+            and getattr(declared, "declaration_event_ref", None) in bound
+        )
+    )
+    for declared in declared_candidates:
         evidence = getattr(declared, "image_evidence", None)
         if evidence is None:
             continue
@@ -156,7 +245,12 @@ def _bound_grounded_evidence(
                 )
     return None
 def _bound_what_happened(
-    projection: object, candidate: object, *, ledger: object | None = None
+    projection: object,
+    candidate: object,
+    *,
+    ledger: object | None = None,
+    occurrences_by_settlement: Mapping[str, object] | None = None,
+    declared_by_ref: Mapping[str, object] | None = None,
 ) -> str | None:
     from .media_selection_occasion import clip_fact_text
     bound = {
@@ -169,10 +263,21 @@ def _bound_what_happened(
         for source in getattr(candidate, "source_events", ()) or ()
         if isinstance(getattr(source, "event_ref", None), str)
     )
-    for declared in getattr(projection, "declared_image_evidence", ()) or ():
-        event_ref = getattr(declared, "declaration_event_ref", None)
-        if not isinstance(event_ref, str) or event_ref not in bound:
-            continue
+    declared_candidates = (
+        tuple(
+            declared
+            for ref in bound
+            if (declared := declared_by_ref.get(ref)) is not None
+        )
+        if declared_by_ref is not None
+        else (
+            declared
+            for declared in getattr(projection, "declared_image_evidence", ()) or ()
+            if isinstance(getattr(declared, "declaration_event_ref", None), str)
+            and getattr(declared, "declaration_event_ref", None) in bound
+        )
+    )
+    for declared in declared_candidates:
         evidence = getattr(declared, "image_evidence", None)
         activity = getattr(evidence, "activity", None)
         act_desc = (
@@ -213,6 +318,15 @@ def _bound_what_happened(
             summary = clip_fact_text(evidence.get("summary"), limit=200)
             if summary:
                 return summary
+    if occurrences_by_settlement is not None:
+        for ref in bound:
+            occurrence = occurrences_by_settlement.get(ref)
+            if occurrence is None:
+                continue
+            summary = clip_fact_text(getattr(occurrence, "settled_summary", None), limit=200)
+            if summary:
+                return summary
+        return None
     for occurrence in getattr(projection, "world_occurrences", ()) or ():
         settlement = getattr(occurrence, "settlement_event_ref", None)
         if not isinstance(settlement, str) or settlement not in bound:
@@ -227,10 +341,14 @@ def _candidate_hold_reason(
     logical_time: datetime | None,
     *,
     ledger: object | None = None,
+    delivered_ids: frozenset[str] | None = None,
+    declined: set[tuple[str, int]] | None = None,
 ) -> ShareableHoldReason | None:
     candidate_id = getattr(candidate, "candidate_id", None)
-    if isinstance(candidate_id, str) and candidate_id and candidate_has_delivery(
-        projection, candidate_id=candidate_id
+    if isinstance(candidate_id, str) and candidate_id and (
+        candidate_id in delivered_ids
+        if delivered_ids is not None
+        else candidate_has_delivery(projection, candidate_id=candidate_id)
     ):
         return "already_shared"
     expires_at = getattr(candidate, "expires_at", None)
@@ -240,15 +358,19 @@ def _candidate_hold_reason(
         and expires_at <= logical_time
     ):
         return "expired"
-    declined = active_declined_candidate_revisions(
-        projection,
-        logical_time=logical_time,
-        ledger=ledger,
+    active_declined = (
+        declined
+        if declined is not None
+        else active_declined_candidate_revisions(
+            projection,
+            logical_time=logical_time,
+            ledger=ledger,
+        )
     )
     if (
         isinstance(candidate_id, str)
         and candidate_id
-        and (candidate_id, getattr(candidate, "entity_revision", None)) in declined
+        and (candidate_id, getattr(candidate, "entity_revision", None)) in active_declined
     ):
         return "skipped"
     status = getattr(candidate, "status", None)
@@ -271,16 +393,57 @@ def shareable_photo_facts(
     logical_time: datetime | None,
     ledger: object | None = None,
 ) -> tuple[PhotographableMomentFact, ...]:
-    facts: list[PhotographableMomentFact] = []
+    delivered_ids = _delivered_candidate_ids(projection)
+    declared_by_ref = _declared_evidence_by_ref(projection)
+    occurrences_by_settlement = _occurrences_by_settlement(projection)
+    declined: set[tuple[str, int]] | None = None
+    # Pass 1: classify hold reasons first so evicted held candidates skip
+    # expensive ledger lookups and occurrence scans (295 -> ~10 candidates).
+    staged: list[tuple[object, str, PrivacyClass, ShareableHoldReason | None, object | None]] = []
     for item in getattr(projection, "photo_candidates", ()) or ():
         source_ref = _candidate_source_ref(item)
         privacy = getattr(item, "privacy_ceiling", None)
         if not isinstance(source_ref, str) or privacy not in _PRIVACY:
             continue
-        hold = _candidate_hold_reason(projection, item, logical_time, ledger=ledger)
-        grounded = _bound_grounded_evidence(projection, item, ledger=ledger)
-        if hold is None and grounded is not None and not grounded.photographable:
-            hold = "not_available"
+        if declined is None:
+            candidate_id = getattr(item, "candidate_id", None)
+            expires_at = getattr(item, "expires_at", None)
+            already_shared = isinstance(candidate_id, str) and candidate_id in delivered_ids
+            expired = (
+                isinstance(logical_time, datetime)
+                and isinstance(expires_at, datetime)
+                and expires_at <= logical_time
+            )
+            if not already_shared and not expired:
+                declined = active_declined_candidate_revisions(
+                    projection, logical_time=logical_time, ledger=ledger
+                )
+        hold = _candidate_hold_reason(
+            projection,
+            item,
+            logical_time,
+            ledger=ledger,
+            delivered_ids=delivered_ids,
+            declined=declined,
+        )
+        grounded = None
+        if hold is None:
+            grounded = _bound_grounded_evidence(
+                projection, item, ledger=ledger, declared_by_ref=declared_by_ref
+            )
+            if grounded is not None and not grounded.photographable:
+                hold = "not_available"
+        staged.append((item, source_ref, privacy, hold, grounded))
+    held_indices = [idx for idx, entry in enumerate(staged) if entry[3] is not None]
+    if len(held_indices) > MAX_HELD_PHOTO_MOMENTS:
+        evict = set(held_indices[:-MAX_HELD_PHOTO_MOMENTS])
+        staged = [entry for idx, entry in enumerate(staged) if idx not in evict]
+    facts: list[PhotographableMomentFact] = []
+    for item, source_ref, privacy, hold, grounded in staged:
+        if hold is not None and grounded is None:
+            grounded = _bound_grounded_evidence(
+                projection, item, ledger=ledger, declared_by_ref=declared_by_ref
+            )
         taxonomy = getattr(item, "ecology_category", None)
         family = getattr(item, "family", None)
         candidate_id = getattr(item, "candidate_id", None)
@@ -293,8 +456,16 @@ def shareable_photo_facts(
                 photo_in_hand=hold is None,
                 privacy_class=privacy,
                 expires_at=expires_at if isinstance(expires_at, datetime) else None,
-                location_ref=_bound_location_ref(projection, item),
-                what_happened=_bound_what_happened(projection, item, ledger=ledger),
+                location_ref=_bound_location_ref(
+                    projection, item, occurrences_by_settlement=occurrences_by_settlement
+                ),
+                what_happened=_bound_what_happened(
+                    projection,
+                    item,
+                    ledger=ledger,
+                    occurrences_by_settlement=occurrences_by_settlement,
+                    declared_by_ref=declared_by_ref,
+                ),
                 hold_reason=hold,
                 family=family if isinstance(family, str) else None,
                 candidate_id=candidate_id if isinstance(candidate_id, str) else None,
@@ -304,31 +475,34 @@ def shareable_photo_facts(
                 visible_cues=(grounded.visual_cues if grounded is not None else ()),
             )
         )
-    held_indices = [idx for idx, fact in enumerate(facts) if not fact.photo_in_hand]
-    if len(held_indices) > MAX_HELD_PHOTO_MOMENTS:
-        evict = set(held_indices[:-MAX_HELD_PHOTO_MOMENTS])
-        facts = [fact for idx, fact in enumerate(facts) if idx not in evict]
     return tuple(facts)
 def _event_source_binding(projection: object, event_id: str) -> dict[str, object] | None:
-    for item in getattr(projection, "committed_world_event_refs", ()) or ():
-        if getattr(item, "event_id", None) != event_id:
-            continue
-        payload_hash = getattr(item, "payload_hash", None)
-        revision = getattr(item, "world_revision", None)
-        event_type = getattr(item, "event_type", None)
-        if not isinstance(payload_hash, str) or not isinstance(revision, int):
-            return None
-        digest = payload_hash.removeprefix("sha256:")
-        if len(digest) != 64:
-            return None
-        return {
-            "ref": event_id,
-            "source_kind": "committed_event",
-            "authority_type": event_type if isinstance(event_type, str) else "PhotoCandidateOpened",
-            "source_world_revision": revision,
-            "immutable_hash": digest,
-        }
-    return None
+    committed_refs = getattr(projection, "committed_world_event_refs", ()) or ()
+    item = (
+        lookup_last(committed_refs, "event_id", event_id)
+        if isinstance(committed_refs, tuple)
+        else next(
+            (ref for ref in committed_refs if getattr(ref, "event_id", None) == event_id),
+            None,
+        )
+    )
+    if item is None:
+        return None
+    payload_hash = getattr(item, "payload_hash", None)
+    revision = getattr(item, "world_revision", None)
+    event_type = getattr(item, "event_type", None)
+    if not isinstance(payload_hash, str) or not isinstance(revision, int):
+        return None
+    digest = payload_hash.removeprefix("sha256:")
+    if len(digest) != 64:
+        return None
+    return {
+        "ref": event_id,
+        "source_kind": "committed_event",
+        "authority_type": event_type if isinstance(event_type, str) else "PhotoCandidateOpened",
+        "source_world_revision": revision,
+        "immutable_hash": digest,
+    }
 def shareable_photo_slice_items(
     projection: object,
     *,

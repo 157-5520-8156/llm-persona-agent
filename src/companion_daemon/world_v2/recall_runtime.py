@@ -1142,14 +1142,80 @@ class RecallCoordinator:
             sub_snap = snapshot.restrict_document_ids(candidate_doc_ids)
             query_vec_norm: tuple[float, ...] | None = None
             sub_snap_prepared = False
+            emb_ver = str(getattr(self._semantic_embedding, "version", "default"))
+            clean_pairs: list[tuple[object, str]] = []
+            cp_clean_pairs: list[tuple[object, str]] = []
+            missing_doc_texts: list[str] = []
+            seen_missing_doc_texts: set[str] = set()
             if self._semantic_embedding is not None:
+                if prehistory_doc_ids:
+                    for doc in snapshot.documents:
+                        if doc.document_id not in prehistory_doc_ids:
+                            continue
+                        clean_txt = re.sub(
+                            r"^(?:\[(?:该经历或信息|记录时段|事件发生时间)[^\]]*\]\s*)+",
+                            "",
+                            str(doc.text or ""),
+                        ).strip()
+                        if not clean_txt:
+                            continue
+                        clean_pairs.append((doc, clean_txt))
+                        if (
+                            (emb_ver, clean_txt) not in self._clean_prehistory_vectors
+                            and clean_txt not in seen_missing_doc_texts
+                        ):
+                            seen_missing_doc_texts.add(clean_txt)
+                            missing_doc_texts.append(clean_txt)
+                if older_counterpart_doc_ids:
+                    for doc in snapshot.documents:
+                        if doc.document_id not in older_counterpart_doc_ids:
+                            continue
+                        raw_doc_txt = str(doc.text or "").strip()
+                        candidate_txts: list[str] = []
+                        if doc.source_item_ref.startswith("dialogue-episode:"):
+                            cp_lines = [
+                                line.split("他：", 1)[1].strip()
+                                for line in raw_doc_txt.splitlines()
+                                if "他：" in line and line.split("他：", 1)[1].strip()
+                            ]
+                            joined_cp = " ".join(cp_lines).strip()
+                            if joined_cp:
+                                candidate_txts.append(joined_cp)
+                            for cp_ln in cp_lines:
+                                if len(cp_ln) >= 8 and cp_ln not in candidate_txts:
+                                    candidate_txts.append(cp_ln)
+                        elif raw_doc_txt:
+                            candidate_txts.append(raw_doc_txt)
+                        for clean_cp_txt in candidate_txts:
+                            cp_clean_pairs.append((doc, clean_cp_txt))
+                            if (
+                                (emb_ver, clean_cp_txt) not in self._clean_prehistory_vectors
+                                and clean_cp_txt not in seen_missing_doc_texts
+                            ):
+                                seen_missing_doc_texts.add(clean_cp_txt)
+                                missing_doc_texts.append(clean_cp_txt)
                 try:
-                    batch_vectors = self._semantic_embedding.embed((cleaned_query,))
-                    if batch_vectors:
-                        q_raw = batch_vectors[0]
-                        q_norm = math.sqrt(sum(float(x) * float(x) for x in q_raw))
-                        if q_norm > 0.0:
-                            query_vec_norm = tuple(float(x) / q_norm for x in q_raw)
+                    # Batch cleaned_query + any uncached prehistory/counterpart texts into
+                    # a single embedding pass (eliminating 1-2 extra foreground HTTP roundtrips).
+                    to_embed = [cleaned_query]
+                    for txt in missing_doc_texts:
+                        if txt != cleaned_query:
+                            to_embed.append(txt)
+                    embedded_by_text: dict[str, tuple[float, ...]] = {}
+                    for idx in range(0, len(to_embed), 16):
+                        chunk = tuple(to_embed[idx : idx + 16])
+                        vecs = self._semantic_embedding.embed(chunk)
+                        for c_txt, c_vec in zip(chunk, vecs, strict=True):
+                            v_norm = math.sqrt(sum(float(x) * float(x) for x in c_vec))
+                            if v_norm > 0.0:
+                                embedded_by_text[c_txt] = tuple(
+                                    float(x) / v_norm for x in c_vec
+                                )
+                    query_vec_norm = embedded_by_text.get(cleaned_query)
+                    for txt in missing_doc_texts:
+                        vec = embedded_by_text.get(txt)
+                        if vec is not None:
+                            self._clean_prehistory_vectors[(emb_ver, txt)] = vec
                 except (RecallEmbeddingUnavailable, ValueError) as exc:
                     logger.warning("semantic association seeds degraded to local index: %s", exc)
             def _ensure_sub_snap_prepared():
@@ -1182,37 +1248,6 @@ class RecallCoordinator:
                 used_clean_dense = False
                 if query_vec_norm is not None and self._semantic_embedding is not None:
                     try:
-                        emb_ver = str(getattr(self._semantic_embedding, "version", "default"))
-                        pre_docs = [
-                            doc
-                            for doc in snapshot.documents
-                            if doc.document_id in prehistory_doc_ids
-                        ]
-                        clean_pairs: list[tuple[object, str]] = []
-                        missing_clean: list[str] = []
-                        seen_missing: set[str] = set()
-                        for doc in pre_docs:
-                            clean_txt = re.sub(
-                                r"^(?:\[(?:该经历或信息|记录时段|事件发生时间)[^\]]*\]\s*)+",
-                                "",
-                                str(doc.text or ""),
-                            ).strip()
-                            if not clean_txt:
-                                continue
-                            clean_pairs.append((doc, clean_txt))
-                            cache_key = (emb_ver, clean_txt)
-                            if cache_key not in self._clean_prehistory_vectors and clean_txt not in seen_missing:
-                                seen_missing.add(clean_txt)
-                                missing_clean.append(clean_txt)
-                        for idx in range(0, len(missing_clean), 16):
-                            chunk = tuple(missing_clean[idx : idx + 16])
-                            vecs = self._semantic_embedding.embed(chunk)
-                            for c_txt, c_vec in zip(chunk, vecs, strict=True):
-                                v_norm = math.sqrt(sum(float(x) * float(x) for x in c_vec))
-                                if v_norm > 0.0:
-                                    self._clean_prehistory_vectors[(emb_ver, c_txt)] = tuple(
-                                        float(x) / v_norm for x in c_vec
-                                    )
                         _dot = getattr(math, "sumprod", None)
                         dense_ranked: list[tuple[int, str, object]] = []
                         for doc, clean_txt in clean_pairs:
@@ -1267,47 +1302,6 @@ class RecallCoordinator:
                 used_clean_cp_dense = False
                 if query_vec_norm is not None and self._semantic_embedding is not None:
                     try:
-                        emb_ver = str(getattr(self._semantic_embedding, "version", "default"))
-                        cp_docs = [
-                            doc
-                            for doc in snapshot.documents
-                            if doc.document_id in older_counterpart_doc_ids
-                        ]
-                        cp_clean_pairs: list[tuple[object, str]] = []
-                        cp_missing: list[str] = []
-                        cp_seen_missing: set[str] = set()
-                        for doc in cp_docs:
-                            raw_doc_txt = str(doc.text or "").strip()
-                            candidate_txts: list[str] = []
-                            if doc.source_item_ref.startswith("dialogue-episode:"):
-                                cp_lines = [
-                                    line.split("他：", 1)[1].strip()
-                                    for line in raw_doc_txt.splitlines()
-                                    if "他：" in line and line.split("他：", 1)[1].strip()
-                                ]
-                                joined_cp = " ".join(cp_lines).strip()
-                                if joined_cp:
-                                    candidate_txts.append(joined_cp)
-                                for cp_ln in cp_lines:
-                                    if len(cp_ln) >= 8 and cp_ln not in candidate_txts:
-                                        candidate_txts.append(cp_ln)
-                            elif raw_doc_txt:
-                                candidate_txts.append(raw_doc_txt)
-                            for clean_cp_txt in candidate_txts:
-                                cp_clean_pairs.append((doc, clean_cp_txt))
-                                ck = (emb_ver, clean_cp_txt)
-                                if ck not in self._clean_prehistory_vectors and clean_cp_txt not in cp_seen_missing:
-                                    cp_seen_missing.add(clean_cp_txt)
-                                    cp_missing.append(clean_cp_txt)
-                        for idx in range(0, len(cp_missing), 16):
-                            chunk = tuple(cp_missing[idx : idx + 16])
-                            vecs = self._semantic_embedding.embed(chunk)
-                            for c_txt, c_vec in zip(chunk, vecs, strict=True):
-                                v_norm = math.sqrt(sum(float(x) * float(x) for x in c_vec))
-                                if v_norm > 0.0:
-                                    self._clean_prehistory_vectors[(emb_ver, c_txt)] = tuple(
-                                        float(x) / v_norm for x in c_vec
-                                    )
                         _dot_cp = getattr(math, "sumprod", None)
                         best_cp_by_doc: dict[str, tuple[int, int, str, object]] = {}
                         for doc, clean_cp_txt in cp_clean_pairs:
@@ -1322,8 +1316,11 @@ class RecallCoordinator:
                                 )
                                 * 10_000
                             )
-                            rerank = evaluate_chinese_rerank_eligibility(cleaned_query, clean_cp_txt)
-                            rerank_bonus = (rerank.boost_bp // 2) if rerank.eligible and raw_sim_bp >= 4200 else 0
+                            if raw_sim_bp >= 4200:
+                                rerank = evaluate_chinese_rerank_eligibility(cleaned_query, clean_cp_txt)
+                                rerank_bonus = (rerank.boost_bp // 2) if rerank.eligible else 0
+                            else:
+                                rerank_bonus = 0
                             recency_bonus = 0
                             doc_ts = doc.occurred_to or doc.occurred_from or doc.valid_from
                             if raw_sim_bp >= 4600 and doc_ts is not None and context.logical_time is not None:

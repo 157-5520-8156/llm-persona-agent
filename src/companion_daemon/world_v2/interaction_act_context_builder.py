@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Mapping
 from .interaction_act_events import InteractionActAcceptedPayload
 from .interaction_act_runtime import interaction_act_context_items
+from .projection_lookup import lookup_last
 from .schemas import LedgerProjection, ProjectionCursor
 @dataclass(frozen=True, slots=True)
 class InteractionActContextJoin:
@@ -44,9 +45,7 @@ class InteractionActContextBuilder:
         )
         items: list[dict[str, object]] = []
         envelopes: dict[str, Mapping[str, object]] = {}
-        committed_by_ref = {
-            item.event_id: item for item in projection.committed_world_event_refs
-        }
+        committed_refs = projection.committed_world_event_refs
         for current in candidates:
             context_items = interaction_act_context_items(
                 (current,),
@@ -68,7 +67,7 @@ class InteractionActContextBuilder:
                 raise ValueError("interaction act latest transition is not exact")
             transition = transitions[0]
             located = await _lookup(self._ledger, item.accepted_event_ref)
-            committed = committed_by_ref.get(item.accepted_event_ref)
+            committed = lookup_last(committed_refs, "event_id", item.accepted_event_ref)
             if located is None or committed is None:
                 raise ValueError("interaction act context authority is not committed")
             event, commit = located

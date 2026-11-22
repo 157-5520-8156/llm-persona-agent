@@ -2358,6 +2358,17 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
         if len(slice_refs) > MAX_SOURCE_REFS_PER_ITEM:
             return {account_id: None for account_id in accounts}
         return result
+    def understanding_reader_for(self, actor_ref: str) -> MemoryUnderstandingReader | None:
+        if self._life_content_store is None:
+            return None
+        return self._understanding_readers.setdefault(
+            actor_ref,
+            MemoryUnderstandingReader(
+                ledger=self._ledger,
+                content_store=self._life_content_store,
+                actor_ref=actor_ref,
+            ),
+        )
     def prepare_recall_index(self, *, actor_ref: str) -> dict[str, object]:
         if self._recall is None:
             return {"status": "disabled"}

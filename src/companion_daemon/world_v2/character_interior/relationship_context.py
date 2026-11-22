@@ -3,6 +3,7 @@ import asyncio
 from dataclasses import dataclass
 from typing import Mapping
 from ..life_events import WorldOccurrenceSettledPayload
+from ..projection_lookup import lookup_last
 from ..present_prompt import (
     PRESENT_ACCEPTED_RELATIONSHIP_COMMITMENT_LIMIT,
     PRESENT_AUTHORED_RELATIONSHIP_SIGNAL_LIMIT,
@@ -32,9 +33,8 @@ async def _pinned_event(
     event_ref: str,
 ):
     located = await _lookup(ledger, event_ref)
-    committed = next(
-        (item for item in projection.committed_world_event_refs if item.event_id == event_ref),
-        None,
+    committed = lookup_last(
+        projection.committed_world_event_refs, "event_id", event_ref
     )
     if located is None or committed is None:
         raise ValueError("relationship context authority is not committed")

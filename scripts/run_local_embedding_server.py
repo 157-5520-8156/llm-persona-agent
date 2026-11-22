@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections import OrderedDict
 import threading
 import time
 from typing import Any
@@ -23,6 +24,7 @@ import numpy as np
 from fastapi import FastAPI
 from pydantic import BaseModel, Field
 
+import mlx.core as mx
 import mlx_embeddings as me
 
 app = FastAPI(title="girl-agent-local-embeddings")
@@ -31,7 +33,12 @@ _TOKENIZER: Any = None
 _MODEL_NAME = ""
 _DIM = 0
 _INFER_LOCK = threading.Lock()
-_VECTOR_CACHE: dict[str, list[float]] = {}
+_VECTOR_CACHE: OrderedDict[str, list[float]] = OrderedDict()
+_MAX_CACHE_ENTRIES = 8_192
+# Fixed sequence-length buckets prevent MLX from recompiling Metal kernels for
+# every distinct prompt length (~35ms vs ~500-1000ms), while attention_mask=0
+# preserves exact [CLS] vector identity (verified cos=1.0000000 on bge-m3).
+_LENGTH_BUCKETS = (64, 128, 256, 512)
 # n * max_length kept low enough that a cold 40–64 doc batch finishes
 # inside the client's 10s ReadTimeout (measured 41×512 ≈ 14s).
 _COMPUTE_BUDGET = 10_000
@@ -63,21 +70,42 @@ def _vectors_from_hidden(out: Any) -> list[list[float]]:
     return [row.tolist() for row in arr]
 
 
+def _bucket_length(chars: int) -> int:
+    target = chars + 8
+    for bucket in _LENGTH_BUCKETS:
+        if target <= bucket:
+            return bucket
+    return _MAX_LENGTH_CAP
+
+
 def _max_length_for(texts: list[str]) -> int:
     longest = max((len(text) for text in texts), default=1)
-    budgeted = max(32, _COMPUTE_BUDGET // max(len(texts), 1))
-    return int(min(_MAX_LENGTH_CAP, max(32, longest + 8), budgeted))
+    desired = _bucket_length(longest)
+    budgeted = _COMPUTE_BUDGET // max(len(texts), 1)
+    chosen = _LENGTH_BUCKETS[0]
+    for bucket in _LENGTH_BUCKETS:
+        if bucket <= desired and bucket <= budgeted:
+            chosen = bucket
+    return int(min(_MAX_LENGTH_CAP, chosen))
+
+
+def _cache_put(text: str, vector: list[float]) -> None:
+    _VECTOR_CACHE[text] = vector
+    _VECTOR_CACHE.move_to_end(text)
+    while len(_VECTOR_CACHE) > _MAX_CACHE_ENTRIES:
+        _VECTOR_CACHE.popitem(last=False)
 
 
 def _infer_uncached(texts: list[str]) -> list[list[float]]:
     """Run MLX for texts that are not yet in ``_VECTOR_CACHE``. Caller holds lock."""
     if not texts:
         return []
-    # Bucket by coarse length so a single long document cannot pad a short
-    # batch out to 512 tokens.
+    # Group by fixed length bucket so MLX reuses compiled Metal kernels and a
+    # single long document never pads a short batch out to 512 tokens.
     indexed = sorted(enumerate(texts), key=lambda item: len(item[1]))
     pending: list[list[float] | None] = [None] * len(texts)
     bucket: list[tuple[int, str]] = []
+    bucket_cap = _LENGTH_BUCKETS[0]
 
     def flush() -> None:
         nonlocal bucket
@@ -90,21 +118,25 @@ def _infer_uncached(texts: list[str]) -> list[list[float]]:
             _TOKENIZER,
             group,
             max_length=max_length,
-            padding=True,
+            padding="max_length",
             truncation=True,
         )
         vectors = _vectors_from_hidden(out)
         for (idx, text), vector in zip(bucket, vectors, strict=True):
-            _VECTOR_CACHE[text] = vector
+            _cache_put(text, vector)
             pending[idx] = vector
         bucket = []
 
     for idx, text in indexed:
+        item_bucket = _bucket_length(len(text))
         if bucket and (
-            len(bucket) >= 16
-            or len(text) > 4 * max(len(bucket[0][1]), 1)
+            item_bucket != bucket_cap
+            or len(bucket) >= 16
+            or (len(bucket) + 1) * bucket_cap > _COMPUTE_BUDGET
         ):
             flush()
+        if not bucket:
+            bucket_cap = item_bucket
         bucket.append((idx, text))
     flush()
     return [item for item in pending if item is not None]
@@ -113,8 +145,14 @@ def _infer_uncached(texts: list[str]) -> list[list[float]]:
 def _embed_texts(texts: list[str]) -> tuple[list[list[float]], dict[str, int]]:
     t0 = time.perf_counter()
     with _INFER_LOCK:
-        hits = sum(1 for text in texts if text in _VECTOR_CACHE)
-        missing = [text for text in texts if text not in _VECTOR_CACHE]
+        hits = 0
+        missing: list[str] = []
+        for text in texts:
+            if text in _VECTOR_CACHE:
+                _VECTOR_CACHE.move_to_end(text)
+                hits += 1
+            else:
+                missing.append(text)
         # Unique while preserving order — identical docs share one forward pass.
         unique_missing = list(dict.fromkeys(missing))
         if unique_missing:
@@ -177,10 +215,24 @@ def main() -> None:
     import uvicorn
 
     global _MODEL, _TOKENIZER, _MODEL_NAME, _DIM
+    set_cache_limit = getattr(mx, "set_cache_limit", None)
+    if callable(set_cache_limit):
+        set_cache_limit(256 * 1024 * 1024)
     print(f"loading {args.model} ...", flush=True)
     _MODEL, _TOKENIZER = me.load(args.model)
     _MODEL_NAME = args.model
-    probe = me.generate(_MODEL, _TOKENIZER, ["ping"])
+    probe = None
+    for bucket in _LENGTH_BUCKETS:
+        probe = me.generate(
+            _MODEL,
+            _TOKENIZER,
+            ["ping"],
+            max_length=bucket,
+            padding="max_length",
+            truncation=True,
+        )
+        mx.eval(probe.last_hidden_state)
+    assert probe is not None
     _DIM = int(probe.last_hidden_state.shape[-1])
     print(
         f"READY model={args.model} dim={_DIM} on "

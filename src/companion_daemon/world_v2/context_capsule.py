@@ -1235,6 +1235,131 @@ def _typed_source_hashes(item: BaseModel) -> tuple[tuple[str, str, str], ...]:
         if ref is not None and immutable_hash is not None:
             hashes.add(("execution_receipt", ref, immutable_hash))
     return tuple(sorted(hashes))
+def _slice_model_item_dict(
+    *,
+    slice_name: SliceName,
+    item: CapsuleItem,
+    model_content_profile: Literal["general", "proactive_decision"] = "general",
+) -> dict[str, object]:
+    value = json.loads(item.payload_json)
+    material: dict[str, object] = {
+        "item_ref": item.item_ref,
+        "rank_score_bp": item.rank_score_bp,
+        "privacy_class": item.privacy_class,
+        "source_bindings": tuple(
+            binding.model_dump(mode="json") for binding in item.source_bindings
+        ),
+        "source_hash": item.source_hash,
+        "value_hash": item.value_hash,
+        "value": value,
+    }
+    if slice_name == "recent_dialogue":
+        primary_refs = tuple(
+            dict.fromkeys(
+                (
+                    item.item_ref,
+                    *(
+                        binding.ref
+                        for binding in item.source_bindings
+                        if isinstance(binding.ref, str) and binding.ref
+                    ),
+                )
+            )
+        )[:4]
+        material["source_ref"] = item.item_ref
+        material.pop("source_bindings")
+        if isinstance(value, dict):
+            slim_value = {
+                key: field_value
+                for key, field_value in value.items()
+                if key not in {"source_claims", "sidecar_ref", "sidecar_hash"}
+            }
+            existing = slim_value.get("source_refs")
+            if isinstance(existing, list):
+                merged = tuple(
+                    dict.fromkeys(
+                        (
+                            *(ref for ref in existing if isinstance(ref, str) and ref),
+                            *primary_refs,
+                        )
+                    )
+                )[:6]
+            else:
+                merged = primary_refs
+            slim_value["source_refs"] = list(merged)
+            material["value"] = slim_value
+    if slice_name == "media_deliveries":
+        material.pop("source_bindings")
+        if isinstance(value, dict):
+            material["value"] = {
+                key: field_value
+                for key, field_value in value.items()
+                if key
+                not in {
+                    "authority_event_ref",
+                    "authority_world_revision",
+                    "authority_payload_hash",
+                }
+            }
+    if slice_name == "pending_outbound":
+        material.pop("source_bindings")
+        if isinstance(value, dict):
+            material["value"] = {
+                key: field_value
+                for key, field_value in value.items()
+                if key
+                not in {
+                    "authority_event_ref",
+                    "authority_world_revision",
+                    "authority_payload_hash",
+                }
+            }
+    if slice_name == "relevant_facts":
+        material.pop("source_bindings")
+        material["source_ref"] = item.item_ref
+        if isinstance(value, dict):
+            material["value"] = {
+                key: field_value
+                for key, field_value in value.items()
+                if key
+                in {
+                    "fact_id",
+                    "subject_ref",
+                    "predicate_code",
+                    "source_excerpt",
+                    "confidence_bp",
+                    "privacy_class",
+                    "occurred_at",
+                    "updated_at",
+                    "status",
+                    "valid_from",
+                    "valid_to",
+                }
+            }
+    if model_content_profile == "proactive_decision" and slice_name in {
+        "character_core",
+        "current_situation",
+    }:
+        material.pop("source_bindings")
+        material.pop("source_hash")
+        material.pop("value_hash")
+        if slice_name == "current_situation" and isinstance(value, dict):
+            material["value"] = {
+                key: field_value
+                for key, field_value in value.items()
+                if key
+                not in {
+                    "world_id",
+                    "authority_snapshot_hash",
+                    "situation_policy_input_hash",
+                    "compiled_at_world_revision",
+                    "actor_ref",
+                    "source_revisions",
+                    "policy_versions",
+                    "internal_semantic_hash",
+                }
+            }
+    return material
 def _slice_model_content(
     *,
     slice_name: SliceName,
@@ -1244,132 +1369,19 @@ def _slice_model_content(
     items: tuple[CapsuleItem, ...],
     model_content_profile: Literal["general", "proactive_decision"] = "general",
 ) -> str:
-    def model_item(item: CapsuleItem) -> dict[str, object]:
-        value = json.loads(item.payload_json)
-        material: dict[str, object] = {
-            "item_ref": item.item_ref,
-            "rank_score_bp": item.rank_score_bp,
-            "privacy_class": item.privacy_class,
-            "source_bindings": tuple(
-                binding.model_dump(mode="json") for binding in item.source_bindings
-            ),
-            "source_hash": item.source_hash,
-            "value_hash": item.value_hash,
-            "value": value,
-        }
-        if slice_name == "recent_dialogue":
-            primary_refs = tuple(
-                dict.fromkeys(
-                    (
-                        item.item_ref,
-                        *(
-                            binding.ref
-                            for binding in item.source_bindings
-                            if isinstance(binding.ref, str) and binding.ref
-                        ),
-                    )
-                )
-            )[:4]
-            material["source_ref"] = item.item_ref
-            material.pop("source_bindings")
-            if isinstance(value, dict):
-                slim_value = {
-                    key: field_value
-                    for key, field_value in value.items()
-                    if key not in {"source_claims", "sidecar_ref", "sidecar_hash"}
-                }
-                existing = slim_value.get("source_refs")
-                if isinstance(existing, list):
-                    merged = tuple(
-                        dict.fromkeys(
-                            (
-                                *(ref for ref in existing if isinstance(ref, str) and ref),
-                                *primary_refs,
-                            )
-                        )
-                    )[:6]
-                else:
-                    merged = primary_refs
-                slim_value["source_refs"] = list(merged)
-                material["value"] = slim_value
-        if slice_name == "media_deliveries":
-            material.pop("source_bindings")
-            if isinstance(value, dict):
-                material["value"] = {
-                    key: field_value
-                    for key, field_value in value.items()
-                    if key
-                    not in {
-                        "authority_event_ref",
-                        "authority_world_revision",
-                        "authority_payload_hash",
-                    }
-                }
-        if slice_name == "pending_outbound":
-            material.pop("source_bindings")
-            if isinstance(value, dict):
-                material["value"] = {
-                    key: field_value
-                    for key, field_value in value.items()
-                    if key
-                    not in {
-                        "authority_event_ref",
-                        "authority_world_revision",
-                        "authority_payload_hash",
-                    }
-                }
-        if slice_name == "relevant_facts":
-            material.pop("source_bindings")
-            material["source_ref"] = item.item_ref
-            if isinstance(value, dict):
-                material["value"] = {
-                    key: field_value
-                    for key, field_value in value.items()
-                    if key
-                    in {
-                        "fact_id",
-                        "subject_ref",
-                        "predicate_code",
-                        "source_excerpt",
-                        "confidence_bp",
-                        "privacy_class",
-                        "occurred_at",
-                        "updated_at",
-                        "status",
-                        "valid_from",
-                        "valid_to",
-                    }
-                }
-        if model_content_profile == "proactive_decision" and slice_name in {
-            "character_core",
-            "current_situation",
-        }:
-            material.pop("source_bindings")
-            material.pop("source_hash")
-            material.pop("value_hash")
-            if slice_name == "current_situation" and isinstance(value, dict):
-                material["value"] = {
-                    key: field_value
-                    for key, field_value in value.items()
-                    if key
-                    not in {
-                        "world_id",
-                        "authority_snapshot_hash",
-                        "situation_policy_input_hash",
-                        "compiled_at_world_revision",
-                        "actor_ref",
-                        "source_revisions",
-                        "policy_versions",
-                        "internal_semantic_hash",
-                    }
-                }
-        return material
     content: dict[str, object] = {
         "availability": "available",
         "source_refs": source_refs,
         "source_hash": source_hash,
         "resolver_proof": resolver_proof.model_dump(mode="json"),
-        "items": tuple(model_item(item) for item in items),
+        "items": tuple(
+            _slice_model_item_dict(
+                slice_name=slice_name,
+                item=item,
+                model_content_profile=model_content_profile,
+            )
+            for item in items
+        ),
     }
     if slice_name in {"recent_dialogue", "media_deliveries", "pending_outbound"}:
         content["source_ref_count"] = len(source_refs)
@@ -1444,6 +1456,7 @@ def _compile_slice(
     if len(metadata_by_id) != len(bound.item_metadata) or set(metadata_by_id) != set(identities):
         raise ValueError(f"{slice_name} metadata identities do not match typed values")
     resolved: list[tuple[BaseModel, ResolvedItemMetadata]] = []
+    material_by_id: dict[str, tuple[dict[str, object], str]] = {}
     input_characters = 0
     for item_ref, item in values_by_id.items():
         metadata = metadata_by_id[item_ref]
@@ -1454,7 +1467,7 @@ def _compile_slice(
         input_characters += len(encoded)
         if input_characters > MAX_INPUT_SERIALIZED_CHARACTERS_PER_SLICE:
             raise ValueError(f"{slice_name} exceeds the serialized input limit")
-        if metadata.value_hash != _hash(material):
+        if metadata.value_hash != hashlib.sha256(encoded.encode("utf-8")).hexdigest():
             raise ValueError(f"{slice_name} value hash does not match typed authority")
         if any(
             binding.source_world_revision > bound.pinned_world_revision
@@ -1472,6 +1485,7 @@ def _compile_slice(
             _PRIVACY_RANK[metadata.privacy_class] < _PRIVACY_RANK[effective_floor]
         ):
             raise ValueError(f"{slice_name} metadata privacy downgrades typed authority")
+        material_by_id[item_ref] = (material, encoded)
         resolved.append((item, metadata))
     if slice_name == "pending_outbound":
         resolved.sort(
@@ -1544,9 +1558,23 @@ def _compile_slice(
     omitted_fields = 0
     omitted_characters = 0
     required_kept_over_character_budget = False
+    count_only_refs = slice_name in {"recent_dialogue", "media_deliveries", "pending_outbound"}
+    empty_content_len = len(
+        _slice_model_content(
+            slice_name=slice_name,
+            source_refs=(),
+            source_hash="0" * 64,
+            resolver_proof=bound.resolver_proof,
+            items=(),
+            model_content_profile=model_content_profile,
+        )
+    )
+    items_json_len = 0
+    seen_refs: set[str] = set()
+    refs_json_len = 0
     for item, metadata in eligible:
         item_ref = metadata.item_ref
-        material = item.model_dump(mode="json")
+        material, encoded = material_by_id[item_ref]
         if len(material) > remaining_fields:
             omitted_fields += 1
             continue
@@ -1558,37 +1586,55 @@ def _compile_slice(
             source_hash=metadata.source_hash,
             value_hash=metadata.value_hash,
             included_fields=tuple(sorted(material)),
-            payload_json=_canonical_json(material),
-            character_count=len(_canonical_json(material)),
+            payload_json=encoded,
+            character_count=len(encoded),
         )
-        selected_metadata = tuple(metadata_by_id[item.item_ref] for item in (*output, candidate))
-        selected_refs = tuple(
-            sorted({binding.ref for meta in selected_metadata for binding in meta.source_bindings})
+        item_model_len = len(
+            _canonical_json(
+                _slice_model_item_dict(
+                    slice_name=slice_name,
+                    item=candidate,
+                    model_content_profile=model_content_profile,
+                )
+            )
         )
-        selected_hash = _hash(
-            {
-                "snapshot_hash": bound.snapshot_hash,
-                "resolver_proof": bound.resolver_proof.model_dump(mode="json"),
-                "item_source_hashes": tuple(meta.source_hash for meta in selected_metadata),
-            }
+        next_items_json_len = items_json_len + item_model_len + (1 if output else 0)
+        new_refs = tuple(
+            dict.fromkeys(
+                binding.ref
+                for binding in metadata.source_bindings
+                if binding.ref not in seen_refs
+            )
         )
-        candidate_content = _slice_model_content(
-            slice_name=slice_name,
-            source_refs=selected_refs,
-            source_hash=selected_hash,
-            resolver_proof=bound.resolver_proof,
-            items=(*output, candidate),
-            model_content_profile=model_content_profile,
-        )
-        if len(candidate_content) > limit.max_characters:
+        if count_only_refs:
+            next_ref_count = len(seen_refs) + len(new_refs)
+            next_refs_delta = len(str(next_ref_count)) - 1
+            added_refs_json_len = 0
+        else:
+            added_refs_json_len = sum(
+                len(json.dumps(ref, ensure_ascii=False)) for ref in new_refs
+            ) + (
+                len(new_refs)
+                if seen_refs
+                else max(0, len(new_refs) - 1)
+            )
+            next_refs_delta = refs_json_len + added_refs_json_len
+        projected_len = empty_content_len + next_items_json_len + next_refs_delta
+        if projected_len > limit.max_characters:
             if slice_name in _REQUIRED_WHOLE_ITEM_SLICES:
                 output.append(candidate)
+                items_json_len = next_items_json_len
+                seen_refs.update(new_refs)
+                refs_json_len += added_refs_json_len
                 remaining_fields -= len(material)
                 required_kept_over_character_budget = True
                 continue
             omitted_characters += 1
             continue
         output.append(candidate)
+        items_json_len = next_items_json_len
+        seen_refs.update(new_refs)
+        refs_json_len += added_refs_json_len
         remaining_fields -= len(material)
     if omitted_fields:
         log.append(
@@ -1743,7 +1789,8 @@ def _validate_input_contract(request: ContextCapsuleRequest) -> None:
         if len(bound.item_metadata) > MAX_INPUT_ITEMS_PER_SLICE:
             raise ValueError("resolved slice exceeds the metadata item limit")
         for metadata in bound.item_metadata:
-            ResolvedItemMetadata.model_validate(metadata.model_dump())
+            if type(metadata) is not ResolvedItemMetadata:
+                ResolvedItemMetadata.model_validate(metadata.model_dump())
             if slice_name != "current_situation" and any(
                 binding.source_kind == "projection_snapshot" for binding in metadata.source_bindings
             ):
@@ -2065,22 +2112,42 @@ def _context_model_content(
     slices: dict[str, CapsuleSlice],
     relationship_evaluation: RelationshipEvaluationContext | None,
 ) -> str:
-    material: dict[str, object] = {
-        "world_id": request.world_id,
-        "snapshot_id": request.snapshot_id,
-        "snapshot_hash": request.snapshot_hash,
-        "actor_ref": request.actor_ref,
-        "consumer_scope": request.consumer_scope,
-        "trigger_ref": request.trigger_ref,
-        "world_revision": request.world_revision,
-        "deliberation_revision": request.deliberation_revision,
-        "ledger_sequence": request.ledger_sequence,
-        "logical_time": request.logical_time.isoformat() if request.logical_time else None,
-        "slices": {name: json.loads(slice_.model_content_json) for name, slice_ in slices.items()},
-    }
+    slices_json = (
+        "{"
+        + ",".join(
+            json.dumps(name, ensure_ascii=False) + ":" + slices[name].model_content_json
+            for name in sorted(slices)
+        )
+        + "}"
+    )
+    entries: list[tuple[str, str]] = [
+        ("actor_ref", _canonical_json(request.actor_ref)),
+        ("consumer_scope", _canonical_json(request.consumer_scope)),
+        ("deliberation_revision", _canonical_json(request.deliberation_revision)),
+        ("ledger_sequence", _canonical_json(request.ledger_sequence)),
+        (
+            "logical_time",
+            _canonical_json(request.logical_time.isoformat() if request.logical_time else None),
+        ),
+    ]
     if relationship_evaluation is not None:
-        material["relationship_evaluation"] = relationship_evaluation.model_dump(mode="json")
-    return _canonical_json(material)
+        entries.append(
+            (
+                "relationship_evaluation",
+                _canonical_json(relationship_evaluation.model_dump(mode="json")),
+            )
+        )
+    entries.extend(
+        (
+            ("slices", slices_json),
+            ("snapshot_hash", _canonical_json(request.snapshot_hash)),
+            ("snapshot_id", _canonical_json(request.snapshot_id)),
+            ("trigger_ref", _canonical_json(request.trigger_ref)),
+            ("world_id", _canonical_json(request.world_id)),
+            ("world_revision", _canonical_json(request.world_revision)),
+        )
+    )
+    return "{" + ",".join(f'"{key}":{value}' for key, value in entries) + "}"
 def _replace_model_content(compiled: CapsuleSlice, content: str) -> CapsuleSlice:
     return compiled.model_copy(
         update={
@@ -2250,13 +2317,18 @@ def _compile_resolved_context(
     _authority: object | None = None,
     model_content_profile: Literal["general", "proactive_decision"] = "general",
 ) -> ContextCapsule:
-    request = ContextCapsuleRequest.model_validate(
-        request.model_dump(mode="python", warnings="error")
-    )
+    if type(request) is not ContextCapsuleRequest:
+        request = ContextCapsuleRequest.model_validate(
+            request.model_dump(mode="python", warnings="error")
+        )
     _validate_input_contract(request)
     supplied_policy = policy or ContextCapsuleBudgetPolicy()
-    active_policy = ContextCapsuleBudgetPolicy.model_validate(
-        supplied_policy.model_dump(mode="python", warnings="error")
+    active_policy = (
+        supplied_policy
+        if type(supplied_policy) is ContextCapsuleBudgetPolicy
+        else ContextCapsuleBudgetPolicy.model_validate(
+            supplied_policy.model_dump(mode="python", warnings="error")
+        )
     )
     inputs: tuple[tuple[SliceName, ResolvedSlice[object] | None], ...] = (
         ("character_core", request.character_core),
@@ -2455,37 +2527,46 @@ def _compile_resolved_context(
         if last_candidates:
             return min(last_candidates)[2]
         return None
-    def _evict(selected_name: SliceName) -> None:
+    def _evict(selected_name: SliceName) -> int:
         selected_bound = bounds[selected_name]
         if selected_bound is None:  # pragma: no cover - guarded by available items
             raise RuntimeError("available Capsule slice lost its resolved authority")
-        slices[selected_name] = _evict_last_item(
+        old_len = len(slices[selected_name].model_content_json)
+        new_slice = _evict_last_item(
             slice_name=selected_name,
             compiled=slices[selected_name],
             bound=selected_bound,
             limit=getattr(active_policy, selected_name),
             model_content_profile=model_content_profile,
         )
+        slices[selected_name] = new_slice
         global_omissions[selected_name] = global_omissions.get(selected_name, 0) + 1
-    while len(model_content) > active_policy.hard_max_characters:
+        return len(new_slice.model_content_json) - old_len
+    model_content_len = len(model_content)
+    evicted_any = False
+    while model_content_len > active_policy.hard_max_characters:
         selected_name = _floor_eviction_candidate()
         if selected_name is not None:
-            _evict(selected_name)
-            model_content = _context_model_content(request, slices, relationship_evaluation)
+            model_content_len += _evict(selected_name)
+            evicted_any = True
             continue
         collapse_name = _collapse_candidate()
         if collapse_name is not None:
             collapse_attempted.add(collapse_name)
-            collapsed = _collapsed_slice_view(slices[collapse_name])
-            if collapsed.budget.used_characters < slices[collapse_name].budget.used_characters:
+            old_slice = slices[collapse_name]
+            collapsed = _collapsed_slice_view(old_slice)
+            if collapsed.budget.used_characters < old_slice.budget.used_characters:
                 slices[collapse_name] = collapsed
                 global_omissions[collapse_name] = global_omissions.get(collapse_name, 0) + 1
-                model_content = _context_model_content(request, slices, relationship_evaluation)
+                model_content_len += len(collapsed.model_content_json) - len(
+                    old_slice.model_content_json
+                )
+                evicted_any = True
             continue
         selected_name = _deep_eviction_candidate()
         if selected_name is not None:
-            _evict(selected_name)
-            model_content = _context_model_content(request, slices, relationship_evaluation)
+            model_content_len += _evict(selected_name)
+            evicted_any = True
             continue
         truncatable = [
             (slices[name].budget.used_characters, name)
@@ -2504,10 +2585,15 @@ def _compile_resolved_context(
         else:
             next_preview = current_preview // 2
         head_preview_characters[head_name] = next_preview
-        slices[head_name] = _character_truncated_head_view(
-            slices[head_name], preview_characters=next_preview
+        old_head = slices[head_name]
+        new_head = _character_truncated_head_view(
+            old_head, preview_characters=next_preview
         )
+        slices[head_name] = new_head
         global_omissions[head_name] = global_omissions.get(head_name, 0) + 1
+        model_content_len += len(new_head.model_content_json) - len(old_head.model_content_json)
+        evicted_any = True
+    if evicted_any:
         model_content = _context_model_content(request, slices, relationship_evaluation)
     truncation_log.extend(
         TruncationEntry(
@@ -2789,10 +2875,43 @@ class ContextCapsuleCompiler:
         *,
         model_content_profile: Literal["general", "proactive_decision"] = "general",
     ) -> TrustedContextCapsuleHandle:
-        prepared = self.prepare_for_deliberation(query)
-        return self.compile_prepared_with_advisories(
-            prepared, advisories, model_content_profile=model_content_profile
+        pinned_query, resolved = self._resolve(query)
+        build_slice = getattr(self._resolver, "resolve_advisory_slice", None)
+        if not callable(build_slice):
+            raise ValueError("Context resolver does not support advisory overlays")
+        advisory_slice = build_slice(pinned_query, advisories)
+        if not isinstance(advisory_slice, ResolvedSlice):
+            raise TypeError("Context resolver returned an unsupported advisory slice")
+        if (
+            advisory_slice == resolved.advisories
+            and model_content_profile == "general"
+            and not resolved.relationship_evaluation_requested
+        ):
+            query_hash = context_query_hash(pinned_query)
+            cached = self._compiled_context_cache.get(query_hash)
+            if cached is not None:
+                self._compile_cache_hits += 1
+                self._compiled_context_cache.pop(query_hash)
+                self._compiled_context_cache[query_hash] = cached
+                capsule = cached
+            else:
+                self._compile_cache_misses += 1
+                capsule = _compile_resolved_context(
+                    resolved, policy=self._policy, _authority=_COMPILER_AUTHORITY
+                )
+                self._compiled_context_cache[query_hash] = capsule
+                while len(self._compiled_context_cache) > 16:
+                    self._compiled_context_cache.pop(next(iter(self._compiled_context_cache)))
+            return TrustedContextCapsuleHandle(capsule, _authority=_COMPILER_AUTHORITY)
+        self._compile_cache_misses += 1
+        enriched = resolved.model_copy(update={"advisories": advisory_slice})
+        capsule = _compile_resolved_context(
+            enriched,
+            policy=self._policy,
+            _authority=_COMPILER_AUTHORITY,
+            model_content_profile=model_content_profile,
         )
+        return TrustedContextCapsuleHandle(capsule, _authority=_COMPILER_AUTHORITY)
     def compile_prepared_with_advisories(
         self,
         prepared: PreparedContextCapsuleHandle,

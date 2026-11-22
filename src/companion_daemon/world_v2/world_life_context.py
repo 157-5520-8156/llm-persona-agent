@@ -8,6 +8,7 @@ from pydantic import Field, model_validator
 from .biographical_lifecycle import BiographicalLifecycleCatalog
 from .life_content import LifeContentCompiler, LifeContentExcerpt
 from .photographable_inventory import available_photo_source_refs, settlement_has_available_photo
+from .projection_lookup import lookup_all, lookup_last
 from .schema_core import FrozenModel, PrivacyClass
 from .schemas import DueWindow, LedgerProjection, ProjectionCursor
 class WorldLifeSourceBinding(FrozenModel):
@@ -316,9 +317,7 @@ class WorldLifeContextCompiler:
             user_channel_limited_content_refs=user_channel_limited_content_refs,
         ) if self._life_content is not None and cursor is not None else {}
         excerpts.update({ref: value[1] for ref, value in planning.items()})
-        committed = {
-            event.event_id: event for event in projection.committed_world_event_refs
-        }
+        committed_refs = projection.committed_world_event_refs
         available_photos = available_photo_source_refs(
             projection, logical_time=projection.logical_time
         )
@@ -366,7 +365,9 @@ class WorldLifeContextCompiler:
                 or occurrence.settled_at is None
             ):
                 continue
-            settlement = committed.get(occurrence.settlement_event_ref)
+            settlement = lookup_last(
+                committed_refs, "event_id", occurrence.settlement_event_ref
+            )
             if settlement is None or (
                 settlement.event_type != "WorldOccurrenceSettled"
                 or settlement.world_revision != occurrence.settlement_world_revision
@@ -566,11 +567,11 @@ class WorldLifeContextCompiler:
             or timeline_source is None
         ):
             return None
+        committed_refs = projection.committed_world_event_refs
         clocks = tuple(
             item
-            for item in projection.committed_world_event_refs
-            if item.event_type == "ClockAdvanced"
-            and item.logical_time <= projection.logical_time
+            for item in lookup_all(committed_refs, "event_type", "ClockAdvanced")
+            if item.logical_time <= projection.logical_time
         )
         if not clocks:
             return None
@@ -593,24 +594,23 @@ class WorldLifeContextCompiler:
         active_arcs = tuple(
             item for item in projection.life_arcs if item.arc_id in active_ids
         )
-        committed = {
-            item.event_id: item for item in projection.committed_world_event_refs
-        }
+        timeline_committed = lookup_last(
+            committed_refs, "event_id", timeline_source.authority_event_ref
+        )
         if (
-            timeline_source.authority_event_ref not in committed
-            or committed[timeline_source.authority_event_ref].event_type
-            != "BiographicalTimelineConfigured"
-            or committed[timeline_source.authority_event_ref].world_revision
-            != timeline_source.authority_world_revision
-            or committed[timeline_source.authority_event_ref].payload_hash
-            != timeline_source.authority_payload_hash
+            timeline_committed is None
+            or timeline_committed.event_type != "BiographicalTimelineConfigured"
+            or timeline_committed.world_revision != timeline_source.authority_world_revision
+            or timeline_committed.payload_hash != timeline_source.authority_payload_hash
         ):
             return None
         arc_refs = {item.source_event_ref for item in active_arcs}
+        arc_committed = {
+            ref: lookup_last(committed_refs, "event_id", ref) for ref in arc_refs
+        }
         if any(
-            ref not in committed
-            or committed[ref].event_type != "WorldOccurrenceSettled"
-            for ref in arc_refs
+            committed_ref is None or committed_ref.event_type != "WorldOccurrenceSettled"
+            for committed_ref in arc_committed.values()
         ):
             return None
         accepted_arc_refs = {
@@ -618,17 +618,19 @@ class WorldLifeContextCompiler:
             for item in active_arcs
             if item.accepted_event_ref is not None
         }
+        accepted_arc_committed = {
+            ref: lookup_last(committed_refs, "event_id", ref) for ref in accepted_arc_refs
+        }
         if (
             len(accepted_arc_refs) != len(active_arcs)
             or any(
-                ref not in committed
-                or committed[ref].event_type != "LifeArcChanged"
-                for ref in accepted_arc_refs
+                committed_ref is None or committed_ref.event_type != "LifeArcChanged"
+                for committed_ref in accepted_arc_committed.values()
             )
             or any(
                 item.accepted_event_ref is None
-                or committed[item.accepted_event_ref].world_revision
-                <= committed[item.source_event_ref].world_revision
+                or accepted_arc_committed[item.accepted_event_ref].world_revision
+                <= arc_committed[item.source_event_ref].world_revision
                 for item in active_arcs
             )
         ):
@@ -637,10 +639,12 @@ class WorldLifeContextCompiler:
             item.settlement_event_ref
             for item in getattr(projection, "biographical_coordinates", ())
         }
+        coordinate_committed = {
+            ref: lookup_last(committed_refs, "event_id", ref) for ref in coordinate_refs
+        }
         if any(
-            ref not in committed
-            or committed[ref].event_type != "WorldOccurrenceSettled"
-            for ref in coordinate_refs
+            coord_ref is None or coord_ref.event_type != "WorldOccurrenceSettled"
+            for coord_ref in coordinate_committed.values()
         ):
             return None
         source_refs = {
@@ -649,11 +653,17 @@ class WorldLifeContextCompiler:
             *accepted_arc_refs,
             *coordinate_refs,
         }
+        resolved_by_ref = {
+            clock.event_id: clock,
+            **arc_committed,
+            **accepted_arc_committed,
+            **coordinate_committed,
+        }
         bindings = (timeline_source,) + tuple(
             WorldLifeSourceBinding(
-                authority_event_ref=committed[ref].event_id,
-                authority_world_revision=committed[ref].world_revision,
-                authority_payload_hash=committed[ref].payload_hash,
+                authority_event_ref=resolved_by_ref[ref].event_id,
+                authority_world_revision=resolved_by_ref[ref].world_revision,
+                authority_payload_hash=resolved_by_ref[ref].payload_hash,
             )
             for ref in sorted(source_refs)
         )

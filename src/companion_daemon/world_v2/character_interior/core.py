@@ -1541,6 +1541,9 @@ class CharacterInterior:
                     turn_id=turn_id,
                     error=_InteriorTechnicalError("invalid_role_result"),
                 )
+            except asyncio.CancelledError:
+                self._release_turn(durable)
+                raise
             except Exception:
                 transition = self._failed_transition(
                     stimulus,
@@ -1735,6 +1738,9 @@ class CharacterInterior:
                     turn_id=turn_id,
                     error=_InteriorTechnicalError("invalid_role_result"),
                 )
+            except asyncio.CancelledError:
+                self._release_turn(durable)
+                raise
             except Exception:
                 decision = self._failed_decision(
                     opportunity,

@@ -753,6 +753,279 @@ def test_life_development_npc_capability_caps_authority_refs_at_64():
     assert len(cap.authority_refs) == 64
 
 
+def test_sqlite_life_content_store_mvcc_verified_cache_and_rewrite_invalidation(tmp_path):
+    """MVCC verified cache in SQLiteImmutableLifeContentStore must reuse rows across
+    snapshots, preserve snapshot isolation for concurrent appends, and invalidate on rewrite."""
+    import sqlite3
+    from companion_daemon.world_v2.life_content_store import (
+        SQLiteImmutableLifeContentStore,
+        StoredLifeContent,
+        life_content_payload_hash,
+    )
+
+    db = tmp_path / "life.sqlite"
+    store = SQLiteImmutableLifeContentStore(path=str(db), world_id="w:test")
+    try:
+        r1 = StoredLifeContent(
+            content_ref="life:1",
+            content_kind="occurrence_result",
+            content_payload_hash=life_content_payload_hash("hello world"),
+            text="hello world",
+        )
+        store.put_if_absent(r1)
+        with store.read_snapshot() as snap1:
+            assert snap1.read_exact(content_ref="life:1") == r1
+            # Append a newer row while snap1 is still open.
+            r2 = StoredLifeContent(
+                content_ref="life:2",
+                content_kind="occurrence_result",
+                content_payload_hash=life_content_payload_hash("second row"),
+                text="second row",
+            )
+            store.put_if_absent(r2)
+            # Newer snapshot caches life:2 at appended=2.
+            with store.read_snapshot() as snap2:
+                assert snap2.read_exact(content_ref="life:1") == r1
+                assert snap2.read_exact(content_ref="life:2") == r2
+            # Earlier snapshot snap1 (appended=1) must NOT see life:2 via cache!
+            assert snap1.read_exact(content_ref="life:2") is None
+
+        # Simulate external rewrite tampering: must invalidate verified cache immediately.
+        ext = sqlite3.connect(str(db))
+        try:
+            ext.execute(
+                "UPDATE world_v2_life_content SET text = ? WHERE content_ref = ?",
+                ("tampered!", "life:1"),
+            )
+            ext.commit()
+        finally:
+            ext.close()
+        with store.read_snapshot() as snap3:
+            with pytest.raises(ValueError, match="hash does not match"):
+                snap3.read_exact(content_ref="life:1")
+    finally:
+        store.close()
+
+
+def test_sqlite_ledger_resolve_committed_event_refs_caches_and_detects_tamper(tmp_path):
+    """resolve_committed_event_refs must hit verified cache on repeated calls,
+    enforce at_world_revision on hits, and detect direct SQLite tampering."""
+    from datetime import datetime, timezone
+    from companion_daemon.world_v2.schemas import WorldEvent
+    from companion_daemon.world_v2.sqlite_ledger import SQLiteWorldLedger
+    from companion_daemon.world_v2.errors import LedgerIntegrityError
+
+    db = tmp_path / "ledger.sqlite"
+    ledger = SQLiteWorldLedger(world_id="w:refcache", path=str(db))
+    try:
+        now = datetime(2026, 11, 22, 12, 0, tzinfo=timezone.utc)
+        ev1 = WorldEvent.from_payload(
+            schema_version="world-v2.1",
+            event_id="event:world-started:1",
+            world_id="w:refcache",
+            event_type="WorldStarted",
+            logical_time=now,
+            created_at=now,
+            actor="system:test",
+            source="test",
+            trace_id="trace:1",
+            causation_id="cause:1",
+            correlation_id="corr:1",
+            idempotency_key="start:1",
+            payload={},
+        )
+        c1 = ledger.commit(
+            [ev1],
+            expected_world_revision=0,
+            expected_deliberation_revision=0,
+            commit_id="commit:start",
+        )
+        # First call populates cache; second call serves from cache.
+        r1 = ledger.resolve_committed_event_refs(("event:world-started:1",), at_world_revision=c1.world_revision)
+        assert "event:world-started:1" in ledger._verified_committed_ref_cache
+        r2 = ledger.resolve_committed_event_refs(("event:world-started:1",), at_world_revision=c1.world_revision)
+        assert r1 == r2
+        # Cache hit still enforces at_world_revision < event.world_revision.
+        with pytest.raises(ValueError, match="newer than the pinned projection"):
+            ledger.resolve_committed_event_refs(("event:world-started:1",), at_world_revision=0)
+        # Same-connection tamper must invalidate cache via mutation_epoch and fail hash check.
+        ledger._connection.execute(
+            "UPDATE world_v2_events SET event_hash = ? WHERE event_id = ?",
+            ("0" * 64, "event:world-started:1"),
+        )
+        with pytest.raises(LedgerIntegrityError):
+            ledger.resolve_committed_event_refs(("event:world-started:1",), at_world_revision=c1.world_revision)
+    finally:
+        ledger.close()
+
+
+def test_visible_review_evidence_compresses_above_128kb_and_roundtrips():
+    """Payloads > 128KB for supported protocols compress via deflate.1 and round-trip identically;
+    small payloads stay uncompressed for backwards-compatible tooling."""
+    import json
+    from companion_daemon.world_v2.visible_review_evidence_storage import (
+        STORAGE_CONTRACT,
+        read_review_evidence,
+        store_review_evidence,
+    )
+    from companion_daemon.world_v2.visible_review_protocols import CONTENT_FIELD_PROTOCOLS
+
+    proto = next(iter(sorted(CONTENT_FIELD_PROTOCOLS)))
+    small_req = json.dumps({"review_protocol": proto, "padding": "x" * 100}, separators=(",", ":"), sort_keys=True)
+    small_raw = json.dumps(
+        {"contract": "visible-source-runtime-evidence.3", "requirement_json": small_req},
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    assert store_review_evidence(small_raw) == small_raw
+
+    big_req = json.dumps(
+        {"review_protocol": proto, "source_table": [{"id": f"r{i}", "text": "今天下雨啦" * 20} for i in range(1200)]},
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    big_raw = json.dumps(
+        {"contract": "visible-source-runtime-evidence.3", "requirement_json": big_req},
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    assert len(big_raw.encode("utf-8")) > 131_072
+    stored = store_review_evidence(big_raw)
+    assert json.loads(stored)["contract"] == STORAGE_CONTRACT
+    assert len(stored.encode("utf-8")) < len(big_raw.encode("utf-8")) // 3
+    assert read_review_evidence(stored) == json.loads(big_raw)
+
+
+def test_shareable_photo_facts_skips_evicted_held_ledger_lookups():
+    """Evicted expired photo candidates must not trigger redundant ledger.lookup_event_commit calls."""
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    from companion_daemon.world_v2.photographable_inventory import (
+        MAX_HELD_PHOTO_MOMENTS,
+        shareable_photo_facts,
+    )
+
+    now = datetime(2026, 11, 22, 12, 0, tzinfo=timezone.utc)
+    candidates = tuple(
+        SimpleNamespace(
+            candidate_id=f"cand:{i}",
+            opened_event_ref=f"event:open:{i}",
+            source_event_refs=(f"event:src:{i}",),
+            source_events=(),
+            privacy_ceiling="shareable",
+            status="available",
+            expires_at=now - timedelta(hours=100 - i) if i < 20 else now + timedelta(hours=2),
+            entity_revision=1,
+            ecology_category=None,
+            family=None,
+            capture_modes=(),
+            shot_perspective=None,
+        )
+        for i in range(22)
+    )
+    proj = SimpleNamespace(
+        photo_candidates=candidates,
+        media_deliveries=(),
+        media_plans=(),
+        media_opportunities=(),
+        media_declined_candidate_revisions=(),
+        world_occurrences=(),
+        declared_image_evidence=(),
+        committed_world_event_refs=(),
+        logical_time=now,
+    )
+    calls: list[str] = []
+    ledger = SimpleNamespace(lookup_event_commit=lambda ref: calls.append(ref) or None)
+    facts = shareable_photo_facts(proj, logical_time=now, ledger=ledger)
+    # 2 active + MAX_HELD_PHOTO_MOMENTS (2) held = 4 surviving facts
+    assert len(facts) == 2 + MAX_HELD_PHOTO_MOMENTS
+    # Must NOT have looked up the 18 evicted expired candidates!
+    assert len(calls) <= 4 * 2
+    assert all(ref in {f"event:src:{i}" for i in (18, 19, 20, 21)} for ref in calls)
+
+
+def test_context_model_content_matches_canonical_json_byte_for_byte():
+    """Direct string assembly in _context_model_content must produce the exact
+    byte-for-byte canonical JSON string as json.dumps(..., sort_keys=True)."""
+    from datetime import datetime, timezone
+    import json
+    from types import SimpleNamespace
+    from companion_daemon.world_v2.context_capsule import (
+        _canonical_json,
+        _context_model_content,
+    )
+
+    now = datetime(2026, 11, 22, 12, 0, tzinfo=timezone.utc)
+    request = SimpleNamespace(
+        actor_ref="agent:companion",
+        consumer_scope="chat",
+        deliberation_revision=5,
+        ledger_sequence=42,
+        logical_time=now,
+        snapshot_hash="a" * 64,
+        snapshot_id="snap:1",
+        trigger_ref="event:obs:1",
+        world_id="world:test",
+        world_revision=12,
+    )
+    slices = {
+        "world_life": SimpleNamespace(
+            model_content_json=_canonical_json({"availability": "available", "items": [{"text": "刚吃完面"}]})
+        ),
+        "advisories": SimpleNamespace(
+            model_content_json=_canonical_json({"availability": "unavailable", "items": []})
+        ),
+        "recent_dialogue": SimpleNamespace(
+            model_content_json=_canonical_json({"availability": "available", "items": [{"text": "你好\n世界"}]})
+        ),
+    }
+
+    # Case 1: without relationship_evaluation
+    assembled_no_rel = _context_model_content(request, slices, None)
+    expected_no_rel = _canonical_json(
+        {
+            "world_id": request.world_id,
+            "actor_ref": request.actor_ref,
+            "consumer_scope": request.consumer_scope,
+            "trigger_ref": request.trigger_ref,
+            "world_revision": request.world_revision,
+            "deliberation_revision": request.deliberation_revision,
+            "ledger_sequence": request.ledger_sequence,
+            "snapshot_id": request.snapshot_id,
+            "snapshot_hash": request.snapshot_hash,
+            "logical_time": request.logical_time.isoformat(),
+            "slices": {k: json.loads(v.model_content_json) for k, v in slices.items()},
+        }
+    )
+    assert assembled_no_rel == expected_no_rel
+
+    # Case 2: with relationship_evaluation
+    rel_payload = {"stage": "warm", "trust_bp": 7200, "note": "关系稳定"}
+    rel_obj = SimpleNamespace(model_dump=lambda mode="json": rel_payload)
+    assembled_with_rel = _context_model_content(request, slices, rel_obj)
+    expected_with_rel = _canonical_json(
+        {
+            "world_id": request.world_id,
+            "actor_ref": request.actor_ref,
+            "consumer_scope": request.consumer_scope,
+            "trigger_ref": request.trigger_ref,
+            "world_revision": request.world_revision,
+            "deliberation_revision": request.deliberation_revision,
+            "ledger_sequence": request.ledger_sequence,
+            "snapshot_id": request.snapshot_id,
+            "snapshot_hash": request.snapshot_hash,
+            "logical_time": request.logical_time.isoformat(),
+            "relationship_evaluation": rel_payload,
+            "slices": {k: json.loads(v.model_content_json) for k, v in slices.items()},
+        }
+    )
+    assert assembled_with_rel == expected_with_rel
+
+
+
+
 
 
 
