@@ -17,7 +17,7 @@ _JSON_BLOCK_RE = re.compile(r"\{.*\}", re.S)
 _PASS1_UNIFIED_FLASH_SUFFIX = (
     "[开口前的瞬时念头]\n"
     "此刻刚看到消息，尚未进入正式回复函数。请站在当下真实处境与心情里，直接冒出 4 个彼此不同的第一瞬间念头"
-    "（覆盖不同自然走向：1. 极短的本能反应、单个表情或贴表情；2. 顺着眼下话题随口接一句、打趣或自然带一点手边日常；3. 顾及分寸与面子的含蓄回应、留台阶或轻试探；4. 先简短应一声，或手头正忙/隔会儿再用 come_back 接着聊），"
+    "（覆盖不同自然走向：1. 极短的本能反应、单个表情或贴表情；2. 顺着对方话里的笑点、热梗或小细节随口接一句、反将一军或吐槽；3. 带着自己的脾气、犯懒或微妙心情淡淡应一声，不当操心保姆；4. 先简短应一声，或手头正忙/隔会儿再用 come_back 接着聊），"
     "每条 4 到 16 字第一人称大白话，标出直觉概率 p（总和约 1.0）与当下说话篇幅感 shape（选 \"极短\" / \"随口\" / \"展开\"）。\n"
     '只输出一个合法 JSON 对象：{"flashes":[{"thought":"...","p":0.45,"shape":"极短"},{"thought":"...","p":0.27,"shape":"随口"},{"thought":"...","p":0.18,"shape":"随口"},{"thought":"...","p":0.10,"shape":"展开"}]}\n'
     "不编造未发生的新经历，不写点评或解释，绝对不要调用任何函数或工具。"
@@ -125,7 +125,12 @@ def sample_tail_weighted_flash(
 
 def format_pass2_flash_cue(thought: str, *, shape: str = "") -> str:
     clean = str(thought or "").strip().replace("\n", " ")[:72]
-    shape_tag = f"（篇幅感：{shape}）" if shape in _VALID_FLASH_SHAPES else ""
+    if shape == "极短":
+        shape_tag = "（篇幅感：极短），顺手一两句短话或单个表情就行"
+    elif shape in _VALID_FLASH_SHAPES:
+        shape_tag = f"（篇幅感：{shape}）"
+    else:
+        shape_tag = ""
     return (
         "此刻脑海里最先掠过的一闪念（只是你刚冒出的一个瞬时念头，"
         f"你可以顺着它开口，也可以转弯、反驳或完全不管）：{clean}{shape_tag}"

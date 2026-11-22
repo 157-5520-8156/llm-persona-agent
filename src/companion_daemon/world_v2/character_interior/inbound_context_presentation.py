@@ -918,7 +918,9 @@ def _project_slim4_materials_to_chinese(
     if isinstance(apref, dict) and "how_this_came_to_mind" in apref:
         mats["automatic_prefetch"] = {
             **apref,
-            "how_this_came_to_mind": "此刻被勾起的旧记忆（非现在发生，按原时间看，提不提由你）",
+            "how_this_came_to_mind": (
+                "此刻被勾起的旧记忆（仅作大意底色，聊起时用自己大白话随口带过，勿照搬书面描写；标有 already_mentioned_just_now 的刚才已经提过，不必反复重讲）"
+            ),
         }
 
 
@@ -1171,6 +1173,65 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
                 if has_live_win and len(rd_list) > 10:
                     rd_list = rd_list[-10:]
                 mats["recent_dialogue"] = rd_list
+            # Annotate automatic_prefetch items already recounted in recent companion turns
+            apref_post = mats.get("automatic_prefetch")
+            if isinstance(apref_post, dict) and isinstance(apref_post.get("items"), list):
+                import re as _re
+                recent_self_chunks: list[str] = []
+                cur_msg_box = result.get("current_trigger_message")
+                if isinstance(cur_msg_box, Mapping):
+                    lw = cur_msg_box.get("live_chat_window")
+                    if isinstance(lw, list):
+                        for line in lw[-14:]:
+                            if isinstance(line, str) and line.startswith("我："):
+                                recent_self_chunks.append(line[2:])
+                if not recent_self_chunks:
+                    rd_now = mats.get("recent_dialogue")
+                    rd_entries = (
+                        rd_now
+                        if isinstance(rd_now, list)
+                        else list(rd_now.get("stable_turns") or [])
+                        if isinstance(rd_now, Mapping)
+                        else []
+                    )
+                    for entry in rd_entries[-10:]:
+                        if isinstance(entry, Mapping) and entry.get("speaker") == "companion":
+                            txt = str(entry.get("text") or "").strip()
+                            if txt:
+                                recent_self_chunks.append(txt)
+                if recent_self_chunks:
+                    self_han = "".join(_re.findall(r"[\u4e00-\u9fff]+", "".join(recent_self_chunks)))
+                    self_2grams = (
+                        {self_han[i : i + 2] for i in range(max(0, len(self_han) - 1))}
+                        if len(self_han) >= 2
+                        else set()
+                    )
+                    self_3grams = (
+                        {self_han[i : i + 3] for i in range(max(0, len(self_han) - 2))}
+                        if len(self_han) >= 3
+                        else set()
+                    )
+                    annotated_items = []
+                    for item in apref_post["items"]:
+                        if isinstance(item, Mapping):
+                            item_han = "".join(_re.findall(r"[\u4e00-\u9fff]+", str(item.get("text") or "")))
+                            item_3grams = (
+                                {item_han[i : i + 3] for i in range(max(0, len(item_han) - 2))}
+                                if len(item_han) >= 3
+                                else set()
+                            )
+                            item_2grams = (
+                                {item_han[i : i + 2] for i in range(max(0, len(item_han) - 1))}
+                                if len(item_han) >= 2
+                                else set()
+                            )
+                            if len(item_3grams & self_3grams) >= 2 or len(item_2grams & self_2grams) >= 6:
+                                annotated_items.append({**dict(item), "already_mentioned_just_now": True})
+                            else:
+                                annotated_items.append(item)
+                        else:
+                            annotated_items.append(item)
+                    mats["automatic_prefetch"] = {**apref_post, "items": annotated_items}
             snap_copy["materials"] = mats
         result["inner_life_snapshot"] = snap_copy
     from .fuzzy_trace_hygiene import enforce_single_place_slim4_hygiene
