@@ -3063,7 +3063,7 @@ class StructuredCharacterRoleFaculty:
                     "contract": "role-owned-reflection-depth.1",
                     "instruction": "以 capability_manifest.payload.stimulus 当前发生的具体事件或刺激为切入点（若这件小事本身没触动你，直接选 no_change）；"
                     "若眼前经历、身边见闻或刷到的闲事自然勾起了你对自己处境的感慨、或让你顺带联想到与对方的未解好奇、观点对照和心事，也可以顺着这份真实走神一并记下。"
-                    "感受和想法用平实自然的第一人称日常口语写，像平时心里闪过的念头一样简单真切，可以只是一句，也可以没有变化（no_change）。"
+                    "感受和想法用平实自然的第一人称日常口语写，像平时心里闪过的念头或记给自己的短条一样简单真切，每条 meaning 一两句大白话说清事由和当下看法即可（不铺陈书面独白或剧本感描写），也可以没有变化（no_change）。"
                     "由你决定是否值得深入想。brief允许行为倾向、态度和表达策略写null，表示这次没有形成这些说明；"
                     "若选 elaborated，可在 behavior_tendency 记下心底最真实的直觉冲动或好奇，在 stance 与 display_strategy 记下结合你自己性格与当前关系分寸后的真实边界与表达拿捏（例如坦率直说、收在心里不露怯，或留着借这件闲事旁敲侧击）。"
                     "真正在意或牵动你的事（包括手头拮据、室友或社团冷战摩擦、兼职奔波、学业与材料受阻等现实生活小事带来的委屈、烦闷、焦虑或松一口气）"
@@ -3106,7 +3106,7 @@ class StructuredCharacterRoleFaculty:
             user_payload["purpose_instruction"] = (
                 "对 private_impression_reflection：这是你过自己日常间隙独处放空、思绪自然漫游的时刻。"
                 "你的世界以自己的日子和当下心绪为主（生活安排、兴趣审美、学业工作、身边朋友与日常小事、心里搁着的松快或烦闷）；"
-                "只在某个念头确实顺理成章牵动到近期人际往来或某个人时，才去对照 recent_dialogue、lived_moment 与当前客观关系读数，用平实自然的第一人称日常口语写下此刻心里真正搁着或起变化的具体想法（summary 与 reflection_summary），带出真实的因果由头。"
+                "只在某个念头确实顺理成章牵动到近期人际往来或某个人时，才去对照 recent_dialogue、lived_moment 与当前客观关系读数，用平实自然的第一人称日常口语写下此刻心里真正搁着或起变化的具体想法（summary 与 reflection_summary 各用一两句简短大白话记清事由和此刻想法就行，像随手写给自己看的备忘，不必铺陈抒情或写成独白长段落），带出真实的因果由头。"
                 "独处回味允许随时间与累积相处真实演进——不仅会评估对方靠不靠谱、安不安全，也会真实觉察更微妙的成人情感质地：比如自尊心与面子权衡（想靠近又怕显得太主动、被敷衍后收起热情）、对某人悄然滋生的特别心动与想在他面前好看的私心、真实互动激起的排他在意/微妙吃醋与占有欲，也可能冷静后淡化释怀、发现只是普通熟人或决定保持距离；"
                 "若旧印记已过时（尤其已过十几天以上、早已翻篇的小事，见 reflection_sources 中的 age_days）、失真、与真实相处对不上或只是原地打转，果断选 release（放下作废）或用 supersede/consolidate 按真实处境更新，切勿重复抄写旧话。"
                 "若这轮独处确实让你对某人的关系读法或慢变量产生了真实变化（无论升温还是降温），可在 proposals[0] 附带可选字段 relationship_signal（填写 capability_manifest.payload.relationship_subject_refs 或 materials.relationship 中存在的精确 subject_ref、用第一人称大白话写的 signal_code 关系定性与 rationale_code 原因、persistence 选 session/durable、confidence_bp 及 suggested_deltas 六轴有符号增量；六轴范围为 0..10000 基点，阶段门槛大致在 2000/4500/7000 量级，幅度与正负完全由你按真实改观或落差自主裁决；同一段对方未回复的空窗期若此前已经扣过分且期间没有新对话，无需反复叠加扣分；无实质变化请省略或写 null）；"
@@ -3139,7 +3139,7 @@ class StructuredCharacterRoleFaculty:
                 "思考与权衡时，以第一人称“我”从当下处境（inner_continuity_narrative、core_life_atlas）和 recent_dialogue 出发："
                 "外层 summary、brief_rationale、impulse_summary、payload.stance 都用简短平实的第一人称大白话各写一两句即可（只写此刻最直接的念头和心里留着的分寸，不写长篇心理剖析、提纲或宣言金句），再顺着这份心气决定行动；"
                 "注意你的外层 summary、payload.stance、timing_choice（'now'|'later'|'silent'）与 beats 必须表里一致——如果此刻心里觉得没必要再发、不想打扰或只想忙自己的事，就直接选 timing_choice='silent'（beats=[]）；如果真心想开口，就顺着眼下的具体念头说点新的，不要机械重复 recent_dialogue 里刚说过的话或已经提过的内容；"
-                "注意：lived_moment、inner_continuity_narrative 与 memory_understandings 里的近况是你脑海里的背景处境，不等同于要向对方逐条播报的台词；主动发消息时只顺着眼下真正想跟他说的一点具体小事、半句话或念头自然开口，平时随手发消息以短气泡、半句话居多，认真倾诉或讲故事时再自然展开；"
+                "注意：lived_moment、inner_continuity_narrative 与 memory_understandings 里的近况是你脑海里的背景处境，不等同于要向对方逐条播报的台词；主动发消息时只顺着眼下真正想跟他说的一点具体小事、半句话或念头自然开口，平时手机打字随手发以三五个字到十来字的短气泡、半句话或丢个表情包居多，两截意思习惯直接回车拆泡、常省掉逗号句号，认真倾诉或讲故事时再自然展开；"
                 "① 若这次唤醒是因为你几秒到几十秒前刚发了前半截故事或委屈、留了 revisit（Leftover she asked to return to）准备接着把下半截经过说完（此时距离上一条刚过去很短时间，对方还没来得及回属自然现象，且 lived_moment 中 `[前因已聊过：...] ➔ 紧接着后续[...]` 标出了哪半截已聊过、哪半截后续尚未展开），你可以顺着刚才的话头继续往下发（若还意犹未尽可继续留 revisit，讲完想等他反应则可配 response_expectation）；"
                 "② 若这次唤醒是因为你之前发完消息等他回应（expired_expectation 或间隔较久的 revisit / spontaneous_contact）而他还没回，按你此刻的真实心情与关系亲疏自由决定是顺口接着聊、换个新话头、问一句，还是先不管直接选 silent；"
                 "③ 若这次唤醒来自日常闲暇、隔了一阵安静，或想起他之前提过的近况、将近的日程安排、悬着的话头与约定（见 citeable_sources 中的 facts / threads / commitments 及 lived_moment），不必每次都端出完整生活汇报——既可以纯粹零负担随手分享一件手头新鲜小事、刷到的内容或表情包，也可以遇到大小事时先丢半句引子起个头（配 response_expectation 或 revisit 等他接茬再讲下半截，不必一口气全倒完），顺口问半句他之前提过的事进展如何，或觉得没必要打扰直接选 silent，都是同等自然的选择。"

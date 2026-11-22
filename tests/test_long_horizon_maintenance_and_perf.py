@@ -568,3 +568,21 @@ def test_slim4_automatic_prefetch_marks_recently_mentioned_prehistory():
     assert "already_mentioned_just_now" not in by_ref["prehistory:unrelated"]
 
 
+def test_zero_example_im_medium_and_plain_memo_cold_writer_invariants():
+    from companion_daemon.world_v2.memory_consolidation_runtime import (
+        UNDERSTANDING_INSTRUCTION,
+    )
+
+    cfg = yaml.safe_load(Path("configs/character.yaml").read_text(encoding="utf-8"))
+    # Strict AGENTS.md & scars red line: never introduce static speech_examples / style_rules
+    assert cfg.get("speech_examples") == []
+    assert cfg.get("style_rules") == []
+    speech = str(cfg.get("speech") or "")
+    assert "回车拆成两条短泡" in speech
+    assert "随当下心情和精力" in speech
+    # Cold-Writer memory consolidation must guide plain concise memos, not 3-act essays
+    assert "像给自己记备忘" in UNDERSTANDING_INSTRUCTION
+    assert "因果心境弧线" not in UNDERSTANDING_INSTRUCTION
+
+
+
