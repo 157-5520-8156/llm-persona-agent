@@ -1051,6 +1051,114 @@ def test_context_model_content_matches_canonical_json_byte_for_byte():
     assert assembled_with_rel == expected_with_rel
 
 
+def test_expand_atomic_slim_payload_accepts_dict_payload_and_outer_slim_photo():
+    """hy4-flash occasionally places `photo: false` beside `payload_json` and emits
+    `payload_json` as an object dict instead of an escaped string; accept valid slim
+    decision siblings while still rejecting foreign/unknown/conflicting keys."""
+    from companion_daemon.world_v2.character_interior.inbound_tool_contract import (
+        expand_atomic_slim_payload,
+    )
+
+    sample = {
+        "result_kind": "decision",
+        "payload_json": {
+            "my_state": "半夜牙疼还挺可怜的",
+            "my_stance": "提醒到位就行，别碎碎念。",
+            "messages": ["微微也是疼啊", "明天真去看看"],
+            "world_claims": [],
+        },
+        "photo": False,
+    }
+    compiled = expand_atomic_slim_payload(
+        sample,
+        recall_allowed=True,
+        allow_nontext=True,
+        require_media_choice=True,
+    )
+    assert compiled["result_kind"] == "decision"
+    assert [b["text"] for b in compiled["expression_draft"]["beats"]] == [
+        "微微也是疼啊",
+        "明天真去看看",
+    ]
+
+    # Foreign / unknown outer keys must still raise ambiguous error
+    bad_unknown = {**sample, "unexpected_key": 123}
+    with pytest.raises(ValueError, match="atomic slim transport envelope is ambiguous"):
+        expand_atomic_slim_payload(bad_unknown, recall_allowed=True)
+
+    # Conflicting outer vs inner slim key must still raise ambiguous error
+    bad_conflict = {
+        "result_kind": "decision",
+        "payload_json": {**sample["payload_json"], "photo": True},
+        "photo": False,
+    }
+    with pytest.raises(ValueError, match="atomic slim transport envelope is ambiguous"):
+        expand_atomic_slim_payload(bad_conflict, recall_allowed=True)
+
+
+@pytest.mark.asyncio
+async def test_preempted_expression_episode_held_from_immediate_background_retry(tmp_path):
+    """When an in-flight expression attempt is preempted by qq-inbound-attention during the
+    newer inbound's coalescing window, background _drain_expression_retry_once must not
+    immediately re-launch the superseded episode."""
+    from datetime import UTC, datetime, timedelta
+    from companion_daemon.config import Settings
+    from companion_daemon.llm import FakeCompanionModel
+    from companion_daemon.world_v2.qq_c2c_host import build_qq_c2c_host
+    from companion_daemon.world_v2.schemas import ClaimLease, TriggerProcess
+
+    class _DummyDelivery:
+        async def send_text(self, *args, **kwargs):
+            return {"message_id": "1"}
+
+    now = datetime(2026, 11, 22, 12, 0, tzinfo=UTC)
+    host = build_qq_c2c_host(
+        settings=Settings(
+            database_path=tmp_path / "preempt-hold.sqlite",
+            PRIMARY_USER_ID="geoff",
+            WORLD_V2_EXPRESSION_EPISODE_MODE="off",
+        ),
+        recipient_id="10001",
+        bootstrap_at=now,
+        model=FakeCompanionModel(),
+        world_support_model=FakeCompanionModel(),
+        delivery=_DummyDelivery(),
+        use_configured_recall_embedding=False,
+    )
+    try:
+        runtime = host._host._application._turns._runtime  # noqa: SLF001
+        fake_proc = TriggerProcess(
+            trigger_id="trigger:expression-episode:preempted-test",
+            trigger_ref="expression-episode:obs:1",
+            process_kind="expression_episode",
+            source_evidence_ref="obs:1",
+            state="claimed",
+            claim_lease=ClaimLease(
+                owner_id=runtime._expression_episode_owner,  # noqa: SLF001
+                attempt_id="attempt:expression-episode:preempted-test",
+                acquired_at=now,
+                expires_at=now + timedelta(seconds=120),
+            ),
+            attempt_ids=("attempt:expression-episode:preempted-test",),
+        )
+        runtime._hold_preempted_expression_episode(fake_proc, hold_seconds=10.0)  # noqa: SLF001
+        assert fake_proc.trigger_id in runtime._preempted_expression_episode_until  # noqa: SLF001
+        # Simulate due list containing only the preempted trigger: drain must skip it.
+        import companion_daemon.world_v2.runtime as runtime_mod
+        orig_due = runtime_mod.due_expression_retry_processes
+        try:
+            runtime_mod.due_expression_retry_processes = lambda *a, **k: (fake_proc,)
+            assert await runtime._drain_expression_retry_once() is None  # noqa: SLF001
+        finally:
+            runtime_mod.due_expression_retry_processes = orig_due
+        # Expired hold cleans up cleanly
+        runtime._hold_preempted_expression_episode(fake_proc, hold_seconds=-1.0)  # noqa: SLF001
+        assert await runtime._drain_expression_retry_once() is None  # noqa: SLF001
+    finally:
+        await host.aclose()
+
+
+
 
 
 

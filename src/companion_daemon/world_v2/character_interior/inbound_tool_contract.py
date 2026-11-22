@@ -737,20 +737,37 @@ def expand_atomic_slim_payload(
     allow_nontext: bool = False,
     require_media_choice: bool = False,
 ) -> dict[str, object]:
-    if set(value) != _ATOMIC_SLIM_TRANSPORT_KEYS:
+    if not (_ATOMIC_SLIM_TRANSPORT_KEYS <= set(value)):
         raise ValueError("atomic slim transport envelope is ambiguous")
     kind = value.get("result_kind")
     kinds = {"decision", "recall"} if recall_allowed else {"decision"}
     if kind not in kinds:
         raise ValueError("atomic slim result_kind is missing or unavailable")
+    extras = set(value) - _ATOMIC_SLIM_TRANSPORT_KEYS
+    if extras:
+        allowed_outer_slim = SLIM_CONSIDER_KEYS | {"collect_sticker", "collect_stickers"}
+        if kind != "decision" or not (extras <= allowed_outer_slim):
+            raise ValueError("atomic slim transport envelope is ambiguous")
     payload_json = value.get("payload_json")
-    if not isinstance(payload_json, str) or not payload_json:
+    if isinstance(payload_json, dict):
+        encoded = json.dumps(payload_json, ensure_ascii=False, separators=(",", ":"))
+        if len(encoded.encode("utf-8")) > 131_072:
+            raise ValueError("atomic slim payload_json exceeds its byte limit")
+        payload = dict(payload_json)
+    elif isinstance(payload_json, str) and payload_json:
+        if len(payload_json.encode("utf-8")) > 131_072:
+            raise ValueError("atomic slim payload_json exceeds its byte limit")
+        payload = _loads_compact_gate_payload_object(payload_json)
+    else:
         raise ValueError("atomic slim payload_json must be one JSON object string")
-    if len(payload_json.encode("utf-8")) > 131_072:
-        raise ValueError("atomic slim payload_json exceeds its byte limit")
-    payload = _loads_compact_gate_payload_object(payload_json)
     if _ATOMIC_SLIM_TRANSPORT_KEYS & set(payload):
         raise ValueError("atomic slim inner payload cannot own transport authority")
+    if extras:
+        payload = dict(payload)
+        for key in extras:
+            if key in payload and payload[key] != value[key]:
+                raise ValueError("atomic slim transport envelope is ambiguous")
+            payload.setdefault(key, value[key])
     if kind == "recall":
         if set(payload) != {"private_turn_state", "recall_request"}:
             raise ValueError("atomic slim recall carrier requires the exact Recall envelope")

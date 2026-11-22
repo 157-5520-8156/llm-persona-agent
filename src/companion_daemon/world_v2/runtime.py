@@ -403,6 +403,25 @@ class WorldRuntime:
         ] = {}
         self._background_lock = asyncio.Lock()
         self._background_worker_failures: dict[str, tuple[int, float]] = {}
+        self._preempted_expression_episode_until: dict[str, float] = {}
+    def _hold_preempted_expression_episode(
+        self,
+        process: TriggerProcess | None,
+        *,
+        hold_seconds: float = 15.0,
+    ) -> None:
+        if process is None:
+            return
+        now_mono = time.monotonic()
+        self._preempted_expression_episode_until[process.trigger_id] = (
+            now_mono + hold_seconds
+        )
+        if len(self._preempted_expression_episode_until) > 128:
+            self._preempted_expression_episode_until = {
+                key: until
+                for key, until in self._preempted_expression_episode_until.items()
+                if until > now_mono
+            }
     @property
     def world_id(self) -> str:
         return self._world_id
@@ -2039,6 +2058,22 @@ class WorldRuntime:
         )
         if not due:
             return None
+        if self._preempted_expression_episode_until:
+            now_mono = time.monotonic()
+            expired = [
+                key
+                for key, until in self._preempted_expression_episode_until.items()
+                if until <= now_mono
+            ]
+            for key in expired:
+                self._preempted_expression_episode_until.pop(key, None)
+            due = tuple(
+                item
+                for item in due
+                if now_mono >= self._preempted_expression_episode_until.get(item.trigger_id, 0.0)
+            )
+            if not due:
+                return None
         process = due[0]
         if (
             process.claim_lease is not None
@@ -2382,6 +2417,7 @@ class WorldRuntime:
                     expression_attempt_id=expression_attempt_id,
                 )
             except InflightExpressionSuperseded:
+                self._hold_preempted_expression_episode(process)
                 return None
             except asyncio.CancelledError:
                 if await self._cancelled_expression_attempt_was_superseded(process):
@@ -2436,6 +2472,7 @@ class WorldRuntime:
                     expression_attempt_id=expression_attempt_id,
                 )
             except InflightExpressionSuperseded:
+                self._hold_preempted_expression_episode(process)
                 return None
             except asyncio.CancelledError:
                 if await self._cancelled_expression_attempt_was_superseded(process):
@@ -3382,6 +3419,7 @@ class WorldRuntime:
                             expression_attempt_id=expression_attempt_id,
                         )
                 except InflightExpressionSuperseded:
+                    self._hold_preempted_expression_episode(episode_process)
                     expression_superseded_by_inbound = True
                 except asyncio.CancelledError:
                     if await self._cancelled_expression_attempt_was_superseded(
@@ -3449,6 +3487,7 @@ class WorldRuntime:
                                     )
                                 break
                             except InflightExpressionSuperseded:
+                                self._hold_preempted_expression_episode(episode_process)
                                 expression_superseded_by_inbound = True
                                 break
                             except ConcurrencyConflict:
