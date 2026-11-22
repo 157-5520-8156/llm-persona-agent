@@ -280,9 +280,9 @@ def cache_ordered_inbound_material(material: dict[str, object]) -> dict[str, obj
                         "perception",
                         "capability_evidence",
                         "recent_self_experiences",
-                        "moments_i_can_share",
                         "relevant_facts",
                         "private_impressions",
+                        "appraisals",
                     ),
                 )
                 bio = ordered_mats.get("biographical_context")
@@ -298,7 +298,7 @@ def cache_ordered_inbound_material(material: dict[str, object]) -> dict[str, obj
                     ordered_mats,
                     (
                         "photos_i_shared",
-                        "appraisals",
+                        "moments_i_can_share",
                         "affect",
                         "pending_world_occurrences",
                         "recently_ended_activities",
@@ -350,6 +350,8 @@ def cache_ordered_inbound_material(material: dict[str, object]) -> dict[str, obj
         (
             "lived_evidence_scope",
             "expression_capabilities",
+            "plan_management",
+            "personal_action_evidence",
             "inner_life_snapshot",
         ),
     )
@@ -358,8 +360,6 @@ def cache_ordered_inbound_material(material: dict[str, object]) -> dict[str, obj
         (
             "activity_source_rule",
             "context_reading",
-            "plan_management",
-            "personal_action_evidence",
             "context_window",
             "appraisal_affect_hard_boundaries",
             "expression_hard_boundaries",
@@ -367,6 +367,7 @@ def cache_ordered_inbound_material(material: dict[str, object]) -> dict[str, obj
             "reference_dictionary",
             "request",
             "current_trigger_message",
+            "momentary_flash",
             "role_result_correction",
         ),
     )
@@ -422,8 +423,6 @@ def dialogue_tail_inbound_material(material: dict[str, object]) -> dict[str, obj
             "inner_life_snapshot",
             "activity_source_rule",
             "context_reading",
-            "plan_management",
-            "personal_action_evidence",
             "context_window",
             "appraisal_affect_hard_boundaries",
             "expression_hard_boundaries",
@@ -431,6 +430,7 @@ def dialogue_tail_inbound_material(material: dict[str, object]) -> dict[str, obj
             "reference_dictionary",
             "request",
             "current_trigger_message",
+            "momentary_flash",
             "role_result_correction",
         ),
     )
@@ -948,8 +948,9 @@ def _project_slim4_materials_to_chinese(
                     entry_m["what_happened"] = (wh[:120].rstrip("，、 ") + "…") if len(wh) > 120 else wh
                 compact_moms.append(entry_m if entry_m else item)
             mats["moments_i_can_share"] = {
-                **{k: v for k, v in moms_val.items() if k != "items"},
                 "items": compact_moms,
+                **{k: v for k, v in moms_val.items() if k not in ("items", "now")},
+                **({"now": moms_val["now"]} if "now" in moms_val else {}),
             }
 
     # 12b. affect: keep all episode_id / component_id / dimension / intensity_bp arteries, drop empty plumbing

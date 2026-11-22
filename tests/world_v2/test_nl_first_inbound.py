@@ -278,6 +278,8 @@ def test_nl_first_correction_preserves_two_message_audit_contract() -> None:
 
 def test_prefix_cache_ordering_tails_snapshot_hash_and_volatile_material_keys() -> None:
     raw = {
+        "plan_management": {"allowed": True},
+        "personal_action_evidence": {"items": []},
         "inner_life_snapshot": {
             "contract": "inner-life-snapshot.1",
             "snapshot_hash": "abc123",
@@ -286,17 +288,29 @@ def test_prefix_cache_ordering_tails_snapshot_hash_and_volatile_material_keys() 
                 "since_he_last_spoke": {"seconds": 10},
                 "day_sheet": "22:55",
                 "我最近留下的": {"最近我说话的回合": 3},
+                "moments_i_can_share": {"now": {"source_refs": ["event:trigger:clock:tick:1"]}},
+                "photos_i_shared": ["刚发过一张图"],
                 "stable_self": [{"trait": "calm"}],
                 "relationship": [{"trust": 5000}],
                 "relevant_facts": [{"text": "成都理工"}],
+                "private_impressions": [{"stuck": "温和"}],
+                "affect": [{"episode_id": "ep:1"}],
+                "biographical_context": [{"age": 21}],
                 "recent_dialogue": {"stable_turns": []},
             },
-        }
+        },
     }
     ordered = dialogue_tail_inbound_material(cache_ordered_inbound_material(raw))
+    top_keys = list(ordered.keys())
+    assert top_keys.index("plan_management") < top_keys.index("inner_life_snapshot")
+    assert top_keys.index("personal_action_evidence") < top_keys.index("inner_life_snapshot")
     snap_keys = list(ordered["inner_life_snapshot"].keys())
     assert snap_keys.index("materials") < snap_keys.index("snapshot_hash")
     mat_keys = list(ordered["inner_life_snapshot"]["materials"].keys())
+    assert mat_keys.index("relevant_facts") < mat_keys.index("moments_i_can_share")
+    assert mat_keys.index("private_impressions") < mat_keys.index("moments_i_can_share")
+    assert mat_keys.index("photos_i_shared") < mat_keys.index("affect")
+    assert mat_keys.index("moments_i_can_share") < mat_keys.index("biographical_context")
     assert mat_keys.index("relevant_facts") < mat_keys.index("day_sheet")
     assert mat_keys.index("relevant_facts") < mat_keys.index("since_he_last_spoke")
     assert mat_keys.index("relevant_facts") < mat_keys.index("我最近留下的")

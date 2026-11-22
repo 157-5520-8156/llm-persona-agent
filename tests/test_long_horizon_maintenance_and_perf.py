@@ -588,8 +588,10 @@ def test_zero_example_im_medium_and_plain_memo_cold_writer_invariants():
     assert cfg.get("speech_examples") == []
     assert cfg.get("style_rules") == []
     speech = str(cfg.get("speech") or "")
-    assert "回车拆成两条短泡" in speech
-    assert "随当下心情和精力" in speech
+    assert "回车拆成几条气泡" in speech
+    assert "三五个字" not in speech
+    assert "懒得展开时丢个表情包" not in speech
+    assert "随当下心情、关系和兴致" in speech
     # Cold-Writer memory consolidation must guide plain concise memos, not 3-act essays
     assert "像给自己记备忘" in UNDERSTANDING_INSTRUCTION
     assert "因果心境弧线" not in UNDERSTANDING_INSTRUCTION

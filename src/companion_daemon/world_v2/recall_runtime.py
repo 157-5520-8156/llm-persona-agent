@@ -1213,13 +1213,19 @@ class RecallCoordinator:
                                     self._clean_prehistory_vectors[(emb_ver, c_txt)] = tuple(
                                         float(x) / v_norm for x in c_vec
                                     )
+                        _dot = getattr(math, "sumprod", None)
                         dense_ranked: list[tuple[int, str, object]] = []
                         for doc, clean_txt in clean_pairs:
                             d_vec = self._clean_prehistory_vectors.get((emb_ver, clean_txt))
                             if d_vec is None or len(d_vec) != len(query_vec_norm):
                                 continue
                             sim_bp = round(
-                                sum(a * b for a, b in zip(query_vec_norm, d_vec)) * 10_000
+                                (
+                                    _dot(query_vec_norm, d_vec)
+                                    if _dot is not None
+                                    else sum(a * b for a, b in zip(query_vec_norm, d_vec))
+                                )
+                                * 10_000
                             )
                             dense_ranked.append((sim_bp, doc.document_id, doc))
                         dense_ranked.sort(key=lambda item: (-item[0], item[1]))
@@ -1302,13 +1308,19 @@ class RecallCoordinator:
                                     self._clean_prehistory_vectors[(emb_ver, c_txt)] = tuple(
                                         float(x) / v_norm for x in c_vec
                                     )
+                        _dot_cp = getattr(math, "sumprod", None)
                         best_cp_by_doc: dict[str, tuple[int, int, str, object]] = {}
                         for doc, clean_cp_txt in cp_clean_pairs:
                             d_vec = self._clean_prehistory_vectors.get((emb_ver, clean_cp_txt))
                             if d_vec is None or len(d_vec) != len(query_vec_norm):
                                 continue
                             raw_sim_bp = round(
-                                sum(a * b for a, b in zip(query_vec_norm, d_vec)) * 10_000
+                                (
+                                    _dot_cp(query_vec_norm, d_vec)
+                                    if _dot_cp is not None
+                                    else sum(a * b for a, b in zip(query_vec_norm, d_vec))
+                                )
+                                * 10_000
                             )
                             rerank = evaluate_chinese_rerank_eligibility(cleaned_query, clean_cp_txt)
                             rerank_bonus = (rerank.boost_bp // 2) if rerank.eligible and raw_sim_bp >= 4200 else 0

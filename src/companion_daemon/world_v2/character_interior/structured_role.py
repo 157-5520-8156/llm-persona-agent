@@ -3139,7 +3139,7 @@ class StructuredCharacterRoleFaculty:
                 "思考与权衡时，以第一人称“我”从当下处境（inner_continuity_narrative、core_life_atlas）和 recent_dialogue 出发："
                 "外层 summary、brief_rationale、impulse_summary、payload.stance 都用简短平实的第一人称大白话各写一两句即可（只写此刻最直接的念头和心里留着的分寸，不写长篇心理剖析、提纲或宣言金句），再顺着这份心气决定行动；"
                 "注意你的外层 summary、payload.stance、timing_choice（'now'|'later'|'silent'）与 beats 必须表里一致——如果此刻心里觉得没必要再发、不想打扰或只想忙自己的事，就直接选 timing_choice='silent'（beats=[]）；如果真心想开口，就顺着眼下的具体念头说点新的，不要机械重复 recent_dialogue 里刚说过的话或已经提过的内容；"
-                "注意：lived_moment、inner_continuity_narrative 与 memory_understandings 里的近况是你脑海里的背景处境，不等同于要向对方逐条播报的台词；主动发消息时只顺着眼下真正想跟他说的一点具体小事、半句话或念头自然开口，平时手机打字随手发以三五个字到十来字的短气泡、半句话或丢个表情包居多，两截意思习惯直接回车拆泡、常省掉逗号句号，认真倾诉或讲故事时再自然展开；"
+                "注意：lived_moment、inner_continuity_narrative 与 memory_understandings 里的近况是你脑海里的背景处境，不等同于要向对方逐条播报的台词；主动发消息时只顺着眼下真正想跟他说的一点具体小事或念头自然开口，手机打字习惯顺手回车拆泡、常省掉逗号句号，话多话少、展不展开、配不配语音或表情全随当下心情和兴致；"
                 "① 若这次唤醒是因为你几秒到几十秒前刚发了前半截故事或委屈、留了 revisit（Leftover she asked to return to）准备接着把下半截经过说完（此时距离上一条刚过去很短时间，对方还没来得及回属自然现象，且 lived_moment 中 `[前因已聊过：...] ➔ 紧接着后续[...]` 标出了哪半截已聊过、哪半截后续尚未展开），你可以顺着刚才的话头继续往下发（若还意犹未尽可继续留 revisit，讲完想等他反应则可配 response_expectation）；"
                 "② 若这次唤醒是因为你之前发完消息等他回应（expired_expectation 或间隔较久的 revisit / spontaneous_contact）而他还没回，按你此刻的真实心情与关系亲疏自由决定是顺口接着聊、换个新话头、问一句，还是先不管直接选 silent；"
                 "③ 若这次唤醒来自日常闲暇、隔了一阵安静，或想起他之前提过的近况、将近的日程安排、悬着的话头与约定（见 citeable_sources 中的 facts / threads / commitments 及 lived_moment），不必每次都端出完整生活汇报——既可以纯粹零负担随手分享一件手头新鲜小事、刷到的内容或表情包，也可以遇到大小事时先丢半句引子起个头（配 response_expectation 或 revisit 等他接茬再讲下半截，不必一口气全倒完），顺口问半句他之前提过的事进展如何，或觉得没必要打扰直接选 silent，都是同等自然的选择。"

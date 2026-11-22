@@ -370,7 +370,7 @@ class InboundTurnFaculty:
     name = "inbound-turn-faculty"
     purposes = (_PURPOSE,)
     requires_author_lineage = True
-    automatic_prefetch_join_seconds = 1.8
+    automatic_prefetch_join_seconds = 0.65
     def __init__(
         self,
         *,

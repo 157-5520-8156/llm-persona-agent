@@ -2079,9 +2079,12 @@ def _corpus_lexical_scores(
                 coverage = max(coverage, morph_cov * 0.65)
         scores.append(min(10_000, round(10_000 * max(coverage, evidence / (evidence + 1.0)))))
     return tuple(scores)
+_SUMPROD = getattr(math, "sumprod", None)
 def _cosine(left: tuple[float, ...], right: tuple[float, ...]) -> float:
     if len(left) != len(right):
         raise ValueError("recall vectors use different dimensions")
+    if _SUMPROD is not None:
+        return float(_SUMPROD(left, right))
     return sum(map(mul, left, right))
 def _structured_score(query_refs: tuple[str, ...], document_refs: tuple[str, ...]) -> int:
     if not query_refs or not document_refs:
