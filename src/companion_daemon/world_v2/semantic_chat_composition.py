@@ -17,6 +17,7 @@ from companion_daemon.llm import (
     OpenRouterCharacterChatModel,
     ProviderCapacityGate,
     QwenChatModel,
+    TokenHubCharacterChatModel,
     text_endpoint_capacity_marker_path,
 )
 from companion_daemon.spend_account import resolve_deepseek_api_key
@@ -732,9 +733,13 @@ def build_semantic_chat_composition(
     )
     use_qwen_character = settings.world_v2_character_provider == "qwen"
     use_openrouter_character = settings.world_v2_character_provider == "openrouter"
+    use_tokenhub_character = settings.world_v2_character_provider == "tokenhub"
     effective_qwen_key = (settings.qwen_api_key or "").strip() if use_qwen_character else ""
     effective_openrouter_key = (
         (settings.openrouter_api_key or "").strip() if use_openrouter_character else ""
+    )
+    effective_tokenhub_key = (
+        (settings.tokenhub_api_key or "").strip() if use_tokenhub_character else ""
     )
     if flash_model is None:
         if use_qwen_character:
@@ -765,6 +770,20 @@ def build_semantic_chat_composition(
                 raise ValueError("configured openrouter character provider requires an HTTP endpoint")
             if or_ep.username or or_ep.password or or_ep.query or or_ep.fragment:
                 raise ValueError("configured openrouter endpoint cannot embed credentials or query")
+        elif use_tokenhub_character:
+            if not effective_tokenhub_key:
+                raise ValueError(
+                    "configured tokenhub character provider requires TOKENHUB_API_KEY"
+                )
+            if not settings.world_v2_character_model.strip():
+                raise ValueError(
+                    "configured tokenhub character provider requires WORLD_V2_CHARACTER_MODEL"
+                )
+            th_ep = urlsplit(settings.tokenhub_base_url)
+            if th_ep.scheme not in {"http", "https"} or not th_ep.hostname:
+                raise ValueError("configured tokenhub character provider requires an HTTP endpoint")
+            if th_ep.username or th_ep.password or th_ep.query or th_ep.fragment:
+                raise ValueError("configured tokenhub endpoint cannot embed credentials or query")
         elif not effective_deepseek_key:
             raise ValueError(
                 "production CharacterInterior requires an explicit character model "
@@ -851,6 +870,24 @@ def build_semantic_chat_composition(
             )
             flash_model = provider_flash
             owned.append(provider_flash)
+        elif use_tokenhub_character:
+            req_carrier = settings.world_v2_character_tool_result_carrier
+            th_model_lower = settings.world_v2_character_model.strip().lower()
+            resolved_carrier = (
+                "json_object"
+                if (req_carrier == "auto" and "hy4" in th_model_lower)
+                else ("native" if req_carrier == "auto" else req_carrier)
+            )
+            provider_flash = TokenHubCharacterChatModel(
+                api_key=effective_tokenhub_key,
+                base_url=settings.tokenhub_base_url,
+                model=settings.world_v2_character_model.strip(),
+                tool_result_carrier=resolved_carrier,
+                max_completion_tokens=4_096,
+                usage_observer=usage_observer,
+            )
+            flash_model = provider_flash
+            owned.append(provider_flash)
         elif effective_deepseek_key:
             provider_flash = DeepSeekChatModel(
                 api_key=effective_deepseek_key,
@@ -869,6 +906,7 @@ def build_semantic_chat_composition(
         and auto_flash
         and not use_qwen_character
         and not use_openrouter_character
+        and not use_tokenhub_character
         and effective_deepseek_key
         and settings.deepseek_character_thinking_enabled
     ):

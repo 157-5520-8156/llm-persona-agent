@@ -1851,7 +1851,7 @@ class _InboundCharacterAuthor:
             )
             _impulse_timeout = (
                 15.0
-                if getattr(provider, "provider", "") in {"openrouter", "qwen"}
+                if getattr(provider, "provider", "") in {"openrouter", "qwen", "tokenhub"}
                 else 8.5
             )
             impulse_res = await sample_unified_pre_impulse(

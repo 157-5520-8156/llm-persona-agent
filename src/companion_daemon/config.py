@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     deepseek_debug_api_key: str | None = Field(default=None, alias="DEEPSEEK_DEBUG_API_KEY")
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-v4-flash"
-    world_v2_character_provider: Literal["deepseek", "qwen", "openrouter"] = Field(
+    world_v2_character_provider: Literal["deepseek", "qwen", "openrouter", "tokenhub"] = Field(
         default="deepseek",
         alias="WORLD_V2_CHARACTER_PROVIDER",
     )
@@ -546,6 +546,14 @@ class Settings(BaseSettings):
     )
     openrouter_base_url: str = Field(
         default="https://openrouter.ai/api/v1", alias="OPENROUTER_BASE_URL"
+    )
+    tokenhub_api_key: str | None = Field(
+        default_factory=lambda: _macos_launchctl_env("TOKENHUB_API_KEY"),
+        alias="TOKENHUB_API_KEY",
+        repr=False,
+    )
+    tokenhub_base_url: str = Field(
+        default="https://tokenhub.tencentmaas.com/v1", alias="TOKENHUB_BASE_URL"
     )
     hermes_private_prompt_enabled: bool = Field(
         default=True, alias="HERMES_PRIVATE_PROMPT_ENABLED"

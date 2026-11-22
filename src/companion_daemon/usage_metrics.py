@@ -176,6 +176,16 @@ TENCENT_HY4_FLASH_OPENROUTER_PRICE = ModelPrice(
     cache_miss_cny_per_million=0.25,
     output_cny_per_million=1.00,
 )
+TENCENT_HY4_FLASH_TOKENHUB_PRICE = ModelPrice(
+    model="hy4-flash",
+    version="tokenhub-hy4-flash-2026-11-22",
+    cache_hit_usd_per_million=0.003,
+    cache_miss_usd_per_million=0.07,
+    output_usd_per_million=0.281,
+    cache_hit_cny_per_million=0.02,
+    cache_miss_cny_per_million=0.50,
+    output_cny_per_million=2.00,
+)
 QWEN_PLUS_PRICE = ModelPrice(
     model="qwen/qwen-plus",
     version="qwen-2026-07-15",
@@ -313,7 +323,7 @@ MODEL_PRICES: Mapping[str, ModelPrice] = {
     DEEPSEEK_V32_OPENROUTER_BAIDU_PRICE.model: DEEPSEEK_V32_OPENROUTER_BAIDU_PRICE,
     "deepseek-v3.2": DEEPSEEK_V32_OPENROUTER_BAIDU_PRICE,
     TENCENT_HY4_FLASH_OPENROUTER_PRICE.model: TENCENT_HY4_FLASH_OPENROUTER_PRICE,
-    "hy4-flash": TENCENT_HY4_FLASH_OPENROUTER_PRICE,
+    TENCENT_HY4_FLASH_TOKENHUB_PRICE.model: TENCENT_HY4_FLASH_TOKENHUB_PRICE,
     QWEN_PLUS_PRICE.model: QWEN_PLUS_PRICE,
     "qwen-plus": QWEN_PLUS_PRICE,
     QWEN_3_5_PLUS_PRICE.model: QWEN_3_5_PLUS_PRICE,

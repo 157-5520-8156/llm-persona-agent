@@ -735,6 +735,33 @@ def test_slim4_lossless_dedup_and_openrouter_character_model():
     assert hy4_price.cache_miss_usd_per_million == 0.035
     assert hy4_price.output_usd_per_million == 0.1405
 
+    # 4. Tencent TokenHub direct Hy4-Flash sends thinking.type=disabled, caps T<=0.80, omits top_p
+    from companion_daemon.llm import TokenHubCharacterChatModel
+
+    th_hy4 = TokenHubCharacterChatModel(
+        api_key="test-key",
+        base_url="https://tokenhub.tencentmaas.com/v1",
+        model="hy4-flash",
+        tool_result_carrier="json_object",
+    )
+    th_req = th_hy4.request_payload(
+        [{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}],
+        temperature=1.2,
+        tools=[tool_def],
+        tool_choice={"type": "function", "function": {"name": "emit_chat_reply"}},
+    )
+    assert th_req["temperature"] == 0.80
+    assert "top_p" not in th_req
+    assert th_req["thinking"] == {"type": "disabled"}
+    assert "reasoning" not in th_req
+    assert "provider" not in th_req
+    assert th_req["response_format"] == {"type": "json_object"}
+    assert "tools" not in th_req
+    th_price = resolve_model_price("hy4-flash")
+    assert th_price.cache_hit_cny_per_million == 0.02
+    assert th_price.cache_miss_cny_per_million == 0.50
+    assert th_price.output_cny_per_million == 2.00
+
 
 def test_life_development_npc_capability_caps_authority_refs_at_64():
     """Day-100+ long-horizon regression: an NPC accumulating 70+ committed events must

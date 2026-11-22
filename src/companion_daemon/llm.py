@@ -908,6 +908,8 @@ _SHARED_QWEN_CIRCUIT: ProviderCircuitBreaker | None = None
 _SHARED_QWEN_CIRCUIT_LOCK = Lock()
 _SHARED_OPENROUTER_CIRCUIT: ProviderCircuitBreaker | None = None
 _SHARED_OPENROUTER_CIRCUIT_LOCK = Lock()
+_SHARED_TOKENHUB_CIRCUIT: ProviderCircuitBreaker | None = None
+_SHARED_TOKENHUB_CIRCUIT_LOCK = Lock()
 def shared_deepseek_circuit_breaker() -> ProviderCircuitBreaker:
     global _SHARED_DEEPSEEK_CIRCUIT
     with _SHARED_DEEPSEEK_CIRCUIT_LOCK:
@@ -926,6 +928,12 @@ def shared_openrouter_circuit_breaker() -> ProviderCircuitBreaker:
         if _SHARED_OPENROUTER_CIRCUIT is None:
             _SHARED_OPENROUTER_CIRCUIT = ProviderCircuitBreaker()
         return _SHARED_OPENROUTER_CIRCUIT
+def shared_tokenhub_circuit_breaker() -> ProviderCircuitBreaker:
+    global _SHARED_TOKENHUB_CIRCUIT
+    with _SHARED_TOKENHUB_CIRCUIT_LOCK:
+        if _SHARED_TOKENHUB_CIRCUIT is None:
+            _SHARED_TOKENHUB_CIRCUIT = ProviderCircuitBreaker()
+        return _SHARED_TOKENHUB_CIRCUIT
 async def complete_with_timeout(
     awaitable: Awaitable[_T],
     *,
@@ -1197,7 +1205,7 @@ class DeepSeekChatModel:
         tools: list[dict[str, object]] | None = None,
         on_text_delta: Callable[[str], object] | None = None,
     ) -> tuple[str, dict[str, object], dict[str, object]] | None:
-        if self.provider not in {"deepseek", "qwen"}:
+        if self.provider not in {"deepseek", "qwen", "tokenhub"}:
             return None
         explicit_key = getattr(self, "content_filter_fallback_api_key", None)
         if not explicit_key and urlsplit(self.base_url).hostname == "127.0.0.1":
@@ -2440,6 +2448,84 @@ class OpenRouterCharacterChatModel(QwenChatModel):
                 "only": list(self._provider_only),
                 "allow_fallbacks": self._allow_fallbacks,
             }
+        if use_json_object_carrier:
+            payload["response_format"] = {"type": "json_object"}
+        elif tools:
+            payload["tools"] = tools
+            if tool_choice is not None:
+                payload["tool_choice"] = tool_choice
+        elif json_object:
+            payload["response_format"] = {"type": "json_object"}
+        return payload
+
+
+class TokenHubCharacterChatModel(QwenChatModel):
+    """Tencent Cloud TokenHub direct character model (e.g. `hy4-flash` at
+    `https://tokenhub.tencentmaas.com/v1`) with explicit `thinking={"type":"disabled"}`
+    (verified 0 reasoning tokens + implicit prefix cache hits), hy4 temperature safety cap
+    `<= 0.80` (omitting `top_p`), and `json_object` single-tool carrier."""
+
+    provider = "tokenhub"
+    supports_strict_tool_choice = False
+
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str,
+        model: str,
+        *,
+        tool_result_carrier: str = "json_object",
+        max_completion_tokens: int = 4_096,
+        transport: httpx.AsyncBaseTransport | None = None,
+        usage_observer: Callable[[ModelCallUsage], None] | None = None,
+        circuit_breaker: ProviderCircuitBreaker | None = None,
+        capacity_gate: ProviderCapacityGate | None = None,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        if circuit_breaker is None and usage_observer is not None:
+            circuit_breaker = shared_tokenhub_circuit_breaker()
+        super().__init__(
+            api_key,
+            base_url,
+            model,
+            max_completion_tokens=max_completion_tokens,
+            tool_result_carrier=tool_result_carrier,
+            presence_penalty=None,
+            transport=transport,
+            usage_observer=usage_observer,
+            circuit_breaker=circuit_breaker,
+            capacity_gate=capacity_gate,
+            client=client,
+        )
+
+    def request_payload(
+        self,
+        messages: list[dict[str, object]],
+        *,
+        temperature: float,
+        json_object: bool = False,
+        tools: list[dict[str, object]] | None = None,
+        tool_choice: object | None = None,
+    ) -> dict[str, object]:
+        use_json_object_carrier = bool(tools and self._tool_result_carrier == "json_object")
+        is_hy4 = "hy4" in self.model.lower()
+        temp_ceiling = 0.80 if is_hy4 else 1.25
+        effective_temp = max(0.0, min(float(temperature), temp_ceiling))
+        rendered_messages: list[dict[str, object]] = messages
+        if use_json_object_carrier:
+            assert tools is not None
+            if len(tools) != 1 or self._expected_response_tool(tools, tool_choice) is None:
+                raise ValueError("TokenHub JSON-object tool carrier requires one exact declared schema")
+            rendered_messages = render_qwen_json_tool_messages(messages, tools[0])
+        payload: dict[str, object] = {
+            "model": self.model,
+            "messages": rendered_messages,
+            "max_tokens": self.max_completion_tokens,
+            "temperature": effective_temp,
+            "thinking": {"type": "disabled"},
+        }
+        if effective_temp > 1.05 and not is_hy4:
+            payload["top_p"] = 0.78
         if use_json_object_carrier:
             payload["response_format"] = {"type": "json_object"}
         elif tools:
