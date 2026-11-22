@@ -66,7 +66,13 @@ def latest_completion_source(state, *, actor_ref, include_abandoned=False, allow
     plan = max(candidates, key=lambda x: x.authority_origin.accepted_world_revision)
     origin = plan.authority_origin
     if not allow_existing_plans and any(
-        x.owner_actor_ref == actor_ref and x.status in {"planned", "active", "paused"}
+        x.owner_actor_ref == actor_ref
+        and x.status in {"planned", "active", "paused"}
+        and (
+            x.scheduled_window is None
+            or state.logical_time is None
+            or x.scheduled_window.closes_at > state.logical_time
+        )
         for x in state.plans
     ):
         return None

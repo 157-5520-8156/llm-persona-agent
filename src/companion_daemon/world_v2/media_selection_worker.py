@@ -845,9 +845,14 @@ class MediaSelectionWorker:
         ).context
         if context is None:
             return None
+        charge_ceiling = (
+            "charged"
+            if context.audience.relationship_stage in {"ambiguous", "lover"}
+            else "subtle"
+        )
         return MediaSelection(
             candidate_id=candidate.candidate_id, family="character_media", media_privacy_ceiling="intimate",
-            expression_charge_ceiling="subtle", recipient_ref=recipient_ref,
+            expression_charge_ceiling=charge_ceiling, recipient_ref=recipient_ref,
             private_expression_basis_ref=context.private_expression_basis.basis_id,
         )
     def _recipient_scoped_private_candidate(self, *, candidate) -> bool:  # type: ignore[no-untyped-def]

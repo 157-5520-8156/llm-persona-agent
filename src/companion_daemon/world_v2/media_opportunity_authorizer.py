@@ -175,6 +175,7 @@ class MediaOpportunityAuthorizer:
             declared_intent=(
                 declared_display.media_intent if declared_display is not None else None
             ),
+            requested_charge=selection.expression_charge_ceiling,
         )
         ranks = {"subtle": 1, "charged": 2, "veiled": 3}
         if ranks[selection.expression_charge_ceiling] > ranks[maximum]:
@@ -221,13 +222,24 @@ class MediaOpportunityAuthorizer:
         ), compiled
     @staticmethod
     def _p3_lane_for_stage(
-        stage: str, *, adult_eligible: bool, declared_intent: str | None = None,
+        stage: str,
+        *,
+        adult_eligible: bool,
+        declared_intent: str | None = None,
+        requested_charge: str | None = None,
     ) -> tuple[str, str]:
         if stage not in P3_RELATIONSHIP_STAGE_FLOOR:
             raise ValueError("media_authorizer.p3_relationship_stage_not_eligible")
         if adult_eligible and declared_intent == "explicit_adult":
             return "explicit_private", "veiled"
         if adult_eligible and declared_intent == "sexual_suggestive":
+            return "suggestive_private", "charged"
+        if (
+            adult_eligible
+            and declared_intent is None
+            and stage in {"ambiguous", "lover"}
+            and requested_charge in {"charged", "veiled"}
+        ):
             return "suggestive_private", "charged"
         if stage not in {"ambiguous", "lover"}:
             return "alluring_life", "subtle"

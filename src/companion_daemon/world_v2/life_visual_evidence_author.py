@@ -1481,8 +1481,17 @@ class LifeVisualEvidenceAuthor:
             logical_time=getattr(occurrence, "settled_at"),
             privacy_ceiling=visibility,
         )
+        organic_private_self_moment = bool(
+            visibility == "private"
+            and isinstance(location, dict)
+            and location.get("mirror_available") is True
+            and (
+                getattr(visual, "appearance_attributes", ())
+                or getattr(visual, "visible_physical_cues", ())
+            )
+        )
         if (
-            prefer_private
+            (prefer_private or organic_private_self_moment)
             and visibility in {"personal", "private"}
             and self._recipient_ref is not None
             and character_media is not None

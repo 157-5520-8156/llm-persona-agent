@@ -158,8 +158,8 @@ class DayOpenLifeWorker:
                 ("You asked to reconsider now. " if reconsideration_ref else
                  "One owned activity has ended. " if completion_source else
                  "Decide how to spend your own time. ")
-                + ("Use plan_management to continue, revise or end an exact offered Plan, or choose new intentions, no_op or reconsider. An ending does not require recreating your agenda. "
-                   if payload.get("plan_management") else "Choose an agenda of 1..8 own intentions, no_op or reconsider. ")
+                + ("Use plan_management to continue, revise or end an exact offered Plan, or choose new intentions (1..8 across the coming stretch of your day), no_op or reconsider. An ending does not require recreating your agenda. "
+                   if payload.get("plan_management") else "Choose an agenda of 1..8 own intentions across the coming stretch of your day (whether errands, going out, personal hobbies/self-care, social time, or quiet downtime), no_op or reconsider. ")
                 + "New intentions leave other Plans unchanged. Plans do not establish execution, presence, success or a message. Routine does not establish an appointment or outcome. "
                 + ("The previous activity was abandoned, not completed. "
                    if completion_source and completion_source.terminal_kind == "abandoned" else "")
@@ -259,7 +259,7 @@ class DayOpenLifeWorker:
                 and last_attempt_at is not None
                 and projection.logical_time is not None
                 and projection.logical_time
-                < last_attempt_at + timedelta(seconds=max(min_interval, 14_400))
+                < last_attempt_at + timedelta(seconds=min_interval)
             )
             completion = (
                 None
@@ -271,12 +271,6 @@ class DayOpenLifeWorker:
                     allow_existing_plans=(min_interval <= 0),
                 )
             )
-            if (
-                min_interval > 0
-                and completion is not None
-                and completion.event_ref.startswith("event:world-plan-response:")
-            ):
-                completion = None
             if completion is not None and any(
                 x.completion_source is not None and x.completion_source.event_ref == completion.event_ref
                 for x in records

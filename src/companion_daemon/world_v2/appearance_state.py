@@ -1,7 +1,8 @@
 from __future__ import annotations
-from datetime import datetime
+from datetime import datetime, timedelta
 from pydantic import Field, model_validator
 from .schema_core import FrozenModel, PrivacyClass
+DEFAULT_APPEARANCE_STATE_LIFETIME = timedelta(hours=8)
 APPEARANCE_SOURCE_EVENT_TYPES = frozenset(
     {
         "ActivityStarted",
@@ -53,13 +54,23 @@ def appearance_state_at(
     *,
     subject_ref: str,
     at_logical_time: datetime,
+    max_unbounded_age: timedelta | None = None,
 ) -> AppearanceStateProjection | None:
     matches = tuple(
         state
         for state in states
         if state.subject_ref == subject_ref
         and state.valid_from <= at_logical_time
-        and (state.valid_until is None or at_logical_time < state.valid_until)
+        and (
+            (state.valid_until is not None and at_logical_time < state.valid_until)
+            or (
+                state.valid_until is None
+                and (
+                    max_unbounded_age is None
+                    or (at_logical_time - state.valid_from) < max_unbounded_age
+                )
+            )
+        )
     )
     if not matches:
         return None
@@ -77,6 +88,7 @@ __all__ = [
     "AppearanceStateProjection",
     "AppearanceStateRecordCommand",
     "AppearanceStateRecordedPayload",
+    "DEFAULT_APPEARANCE_STATE_LIFETIME",
     "VisibleAppearanceAttribute",
     "appearance_state_at",
     "privacy_is_no_broader_than",

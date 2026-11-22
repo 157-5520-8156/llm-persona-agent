@@ -1369,8 +1369,14 @@ class StructuredRoleToolContracts:
             response_schema["minItems"] = len(refs)
             response_schema["maxItems"] = len(refs)
             response_item_props = _required_object_properties(response_schema["items"])
-            response_item_props.pop("appearance_attributes", None)
-            response_item_props.pop("visible_physical_cues", None)
+            if "appearance_attributes" in response_item_props:
+                response_item_props["appearance_attributes"] = _nullable_provider_schema(
+                    response_item_props["appearance_attributes"]
+                )
+            if "visible_physical_cues" in response_item_props:
+                response_item_props["visible_physical_cues"] = _nullable_provider_schema(
+                    response_item_props["visible_physical_cues"]
+                )
             if isinstance(response_schema["items"].get("required"), list):
                 response_schema["items"]["required"] = [
                     key

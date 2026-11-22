@@ -179,7 +179,7 @@ def pending_activity_continuation_source(ledger, *, actor_ref, projection):
             default=None,
         )
         if last_attempt_at is not None and projection.logical_time < last_attempt_at + timedelta(
-            seconds=max(min_interval, 14_400)
+            seconds=min_interval
         ):
             return None
     source = latest_completion_source(
@@ -188,8 +188,6 @@ def pending_activity_continuation_source(ledger, *, actor_ref, projection):
         include_abandoned=True,
         allow_existing_plans=(min_interval <= 0),
     )
-    if min_interval > 0 and source is not None and source.event_ref.startswith("event:world-plan-response:"):
-        return None
     if source is None or any(
         row.completion_source is not None and row.completion_source.event_ref == source.event_ref
         for row in records

@@ -185,9 +185,9 @@ Organize persistent, intersecting life storylines and high-stakes external oppor
 1. 语言风格（平实白话，写实见人见事）：所有中文字段（situation、open_question、developments[*].possibility、external_possibility、execution.text 等）必须用平实、直接、贴近当代现实生活的现代日常白话书写，一眼看清人物来往、处境变化与利害得失，聚焦真正影响生活走向的具体人际互动与现实事态。
 2. 严禁拿背景日程或临时路人凑故事线（核心边界）：
    • `rolling_preparation.published` 中的周期性安排（如常规课程表、场馆开放时间、常规巡检或季节日历）只是底层日历背景，绝不是故事线（`threads`）！严禁把常规日历安排直接列为 `threads`，更严禁把已发布的周期性 slot 重复写成独立的 `opportunities`！
-   • `npc_capabilities` 中的 `npc:open-life-npc:*` 只是过往一次性场景留下的临时路人或背景角色坐标，不要围绕这类一次性路人编造长期主线或核心机会节点，长线故事应优先依托主角真实的人生处境、核心人际关系与具名常驻角色展开！
+   • 区分“一次性背景路人”与“真正进入她生活的新人物”：`npc_capabilities` 中若某个 `npc:open-life-npc:*` 只是擦肩而过的无名路人，不必硬凑主线；但如果该人物已经在近期经历或关系里形成真实反复交集、共同事务或阶段性纽带（如新结识的朋友、社团搭子、实习导师、同事、合租室友等），**完全允许且鼓励**将其自然纳入长期故事线与机会节点，让角色的人际世界能随求学、实习、求职与搬家真实生长，绝不把她一辈子锁死在最初的一两位初始熟人身上！
    • 当某条故事线是从当前人生阶段自然展开的新切面、与 `history_offer` 里的旧背景日程无直接因果继承时，该 `thread` 的 `history_anchors` 应设为空列表 `[]`，不要为了凑锚点而把故事线强行绑在旧日程上；一旦线程绑定了 `history_anchors` 或机会关联了 NPC，对应 `opportunity.execution.privacy_class` 必须至少为 `"personal"`（若锚点或 NPC 为 `"private"` 则用 `"private"`），切勿因写成 `"shareable"` 触发校验失败。
-   • 未被本轮变化影响的既有故事线请直接输出 `{"retain_thread_id":"<thread_id>"}` 原样保留，切勿凭记忆重复重写或微调措辞；若某个 `world_changes` 连锁推进了多条相关故事线，务必把所有实际修改的 `thread_id` 一并写入对应 `change_responses[*].thread_refs`！
+   • 未被本轮变化影响的既有故事线可使用 `{"retain_thread_id":"<thread_id>"}` 保留；但当某条旧故事线已经连续多轮原地打转或拖延过久没有实质进展时，**不要机械永久 `retain`**——在 `revise` 时果断推进关键节点、转入 `paused` 沉淀或体面 `closed` 收尾，并自然孵化 1–2 条全新切面的生活线、个人兴趣/审美体验线、新人际线或下一阶段探索线（如实习/求职/城市探索等），让世界保持真实的新陈代谢！若某个 `world_changes` 连锁推进了多条相关故事线，务必把所有实际修改的 `thread_id` 一并写入对应 `change_responses[*].thread_refs`！
 3. 从真实人生坐标、个人心愿与既有经历中自然推演多维长线（拒绝套路化模板）：根据 `biographical_context`、`configured_companion_identity`、`active_aspirations`、`counterpart_world_leads`（若存在）与 `realized_story_history` 中真实的身份处境、个人兴趣心愿、身边熟人网络与在途事务，自然生长出相互交织的长期故事线（`threads`）：
    • `counterpart_world_leads`（若存在）仅提供对方聊起过的书/影/去处/建议与共同畅想等低干扰客观线索，不构成事实证明或行动指令——是否让这些线索自然融入她离线世界的偶发情境，完全视生活脉络而定，且绝不预设她是否去看、去逛、采纳、婉拒或忘了。
    • 冷暖色调大致一比一均衡（拒绝全苦瓜局，但也不写死固定配额）：命运机负责把控她人生阶段的大事件与中长期脉络。活跃故事线（`threads`）整体应保持冷暖相济、大致约 1:1 的自然平衡（随近况呼吸浮动，不机械硬卡数量），绝不能把所有故事线全写成生存危机、家庭重压或人际决裂的“全苦瓜局”：
@@ -1587,20 +1587,20 @@ class WorldOutlookRuntime:
                     'When revising, omit from draft.opportunities any opportunity whose state in opportunity_states is already considered (executed) or expired '
                     '(never pass a considered or expired opportunity_id to retain_opportunity_id), '
                     'and update any thread situation/open_question whose same-day deadline has already elapsed or whose opportunity has already executed. '
-                    'Any thread you modify in draft.threads must either belong to an expired/invalidated/considered opportunity or be named in a change_responses entry with decision="revise"; use retain_thread_id for unaffected threads. '
+                    'When world_changes is non-empty, use retain_thread_id for existing threads neither linked to an expired/invalidated/considered opportunity nor named in a change_responses entry with decision="revise"; '
+                    'you may ALWAYS organically add 1-2 brand-new independent life/interest/social/next-stage threads (with history_anchors=[], up to 6 total) on any revise pass, and whenever an existing thread has an executed/expired opportunity, a linked world_changes entry, or world_changes is empty (periodic review), actively advance, pause, or close stale long-running threads instead of letting the same narrow set loop forever. '
                     'In draft.long_term[*].planning_key, only use an existing planning_key from rolling_preparation.known_publications (or null); never put a thread_id into planning_key. '
                     'When renewing a recurring planning domain in rolling_preparation.due, do not mechanically copy an outdated skeleton: let slots, phases and exceptions evolve with the character\'s identity, current stage in draft.long_term, calendar season, holidays or temporary schedule shifts, and ensure every slot active in a phase is listed in that phase\'s slot_ids (with title/detail/event_text consistent with its weekdays). '
                     'If you retain existing opportunities on a thread via retain_opportunity_id whose execution.privacy_class is "personal", do not add a "private" history_anchor_ref to that thread\'s history_anchors (either omit the "private" anchor from history_anchors or rewrite all opportunities on that thread with privacy_class="private"). '
                     'Space non-planning opportunities across the 14-30 day horizon (at most 1-2 per day) and set prepare_details=false on short ordinary opportunities (duration_minutes < 60).\n')
-                before += ('\nA story thread is an ongoing external situation with real stakes and divergent consequences. '
-                    'Use the event detail programme to elaborate one situation; story threads and opportunities '
-                    'should revolve around substantive human stakes, concrete commitments or meaningful shifts in '
-                    'circumstances rather than trivial ambient scenery changes. Do not copy recurring calendar slots from rolling_preparation.published '
-                    'as threads or opportunities. Author substantive, intersecting life developments that '
-                    'balance real-world challenges with curiosity, everyday warmth, personal interests and '
-                    'relationship recovery; close resolved threads, pause dormant threads that need weeks/months '
-                    'to cool off in long_term stages before a future re-encounter, and reconsider branches when '
-                    'actual outcomes change the conditions.\n')
+                before += ('\nA story thread is an ongoing external situation or evolving life facet with concrete human texture and divergent outcomes—'
+                    'NOT limited to crises, conflicts or financial strain. Use the event detail programme to elaborate one situation; '
+                    'threads and opportunities may span real-world stakes, emerging friendships/colleagues, personal interests, city/aesthetic experiences, '
+                    'life-stage transitions (internships, job search, moving, travel) and quiet warmth rather than trivial ambient scenery changes. '
+                    'Do not copy recurring calendar slots from rolling_preparation.published as threads or opportunities. '
+                    'Balance realistic friction with genuine curiosity, everyday enjoyment, personal growth and relationship warmth; '
+                    'close resolved or stagnant threads, pause dormant threads that need weeks/months to cool off in long_term stages before a future re-encounter, '
+                    'and reconsider branches when actual outcomes change the conditions.\n')
             if packet.get("response_carrier") in {"json_object", "json_schema"}:
                 instruction = ("Return exactly one JSON object matching the declared response schema. "
                     "If validation rejects it, return a corrected JSON object. Do not call a tool.")

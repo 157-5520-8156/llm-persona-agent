@@ -83,7 +83,7 @@ def _static_author_tools(contract_id: str, closing_offset_seconds: int | None = 
                 "world-consequence-author-tool.3",
                 "world-consequence-author-tool.4",
             }
-            else "pre_v10"
+            else None
         ),
     )
     if contract_id in {"world-consequence-author-tool.3", "world-consequence-author-tool.4", CONTRACT, EVENT_CONTRACT, REQUIRED_EVENT_CONTRACT}:

@@ -149,7 +149,11 @@ def record_embodiment_updates(
     if not appearance_attributes and not visible_physical_cues:
         return
     import logging
-    from .appearance_state import AppearanceStateRecordCommand, VisibleAppearanceAttribute
+    from .appearance_state import (
+        AppearanceStateRecordCommand,
+        DEFAULT_APPEARANCE_STATE_LIFETIME,
+        VisibleAppearanceAttribute,
+    )
     from .appearance_state_runtime import AppearanceStateRuntime
     from .errors import ConcurrencyConflict, IdempotencyConflict
     from .visible_physical_state import VisiblePhysicalCue, VisiblePhysicalStateRecordCommand
@@ -196,6 +200,7 @@ def record_embodiment_updates(
                         subject_ref=owner_actor_ref,
                         visibility=vis,  # type: ignore[arg-type]
                         visible_attributes=attrs,
+                        valid_until=clock_now + DEFAULT_APPEARANCE_STATE_LIFETIME,
                     ),
                     logical_time=clock_now,
                     created_at=clock_now,

@@ -6329,6 +6329,7 @@ class LifeDevelopmentRuntime:
             tuple(getattr(pinned_projection, "appearance_states", ())),
             subject_ref=self._owner,
             at_logical_time=logical_time,
+            max_unbounded_age=timedelta(hours=12),
         )
         active_physical = visible_physical_state_at(
             tuple(getattr(pinned_projection, "visible_physical_states", ())),

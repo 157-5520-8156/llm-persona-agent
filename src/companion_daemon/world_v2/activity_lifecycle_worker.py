@@ -294,7 +294,7 @@ class ActivityLifecycleWorker:
             ledger_sequence=projection.ledger_sequence,
         )
         catalog = self._catalog.openings_for(projection=projection, wake_event_ref=wake_event_ref)
-        if catalog.status == "no_openings" and self._day_open_life is not None:
+        if catalog.status in {"no_openings", "blocked_by_missing_capability"} and self._day_open_life is not None:
             return await self._day_open_life.advance(
                 projection=projection, wake_event_ref=wake_event_ref, catalog=catalog,
             )

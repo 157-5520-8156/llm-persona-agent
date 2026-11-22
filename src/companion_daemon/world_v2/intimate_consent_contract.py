@@ -160,6 +160,7 @@ class MutualIntimateConsentContract(FrozenModel):
     revoked_at: datetime | None = None
     cooling_off: bool = False
     cooling_off_until: datetime | None = None
+    ambiguous_courtship_allowed: bool = Field(default=False, exclude_if=lambda v: not v)
     evaluated_at: datetime
     source_event_refs: tuple[str, ...] = ()
     contract_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -181,7 +182,13 @@ class MutualIntimateConsentContract(FrozenModel):
                 raise ValueError("adult tier authorization requires mutual consent and adult eligibility")
             if self.intimacy_tier == "explicit_adult" and (
                 self.we_are_verification is None
-                or not self.we_are_verification.is_lover_mutually_confirmed
+                or (
+                    not self.we_are_verification.is_lover_mutually_confirmed
+                    and not (
+                        self.ambiguous_courtship_allowed
+                        and self.we_are_verification.is_ambiguous_unlocked
+                    )
+                )
             ):
                 raise ValueError("explicit_adult tier requires verified mutual we_are lover confirmation")
         expected = _canonical_digest(
@@ -640,6 +647,9 @@ def evaluate_mutual_intimate_consent(
     declared_display: object | None = None,
     ledger: object | None = None,
     cooling_off_seconds: int = DEFAULT_CONSENT_COOLING_OFF_SECONDS,
+    character_actively_sharing: bool = False,
+    allow_character_reconsideration: bool = False,
+    allow_ambiguous_courtship: bool = False,
 ) -> MutualIntimateConsentContract:
     """Deterministically evaluate content-level mutual consent fail-closed."""
     if not _is_aware(at_logical_time):
@@ -682,9 +692,15 @@ def evaluate_mutual_intimate_consent(
     latest_revoked_at = (
         max(revoked_candidates, key=_as_utc) if revoked_candidates else None
     )
+    if character_actively_sharing:
+        character_willing = True
     withdrawal_cooling_until = (
         withdrawn_at + timedelta(seconds=cooling_off_seconds)
-        if withdrawn_at is not None and cooling_off_seconds > 0
+        if (
+            not allow_character_reconsideration
+            and withdrawn_at is not None
+            and cooling_off_seconds > 0
+        )
         else None
     )
     withdrawal_cooling = (
@@ -744,6 +760,7 @@ def evaluate_mutual_intimate_consent(
             revoked_at=latest_revoked_at or boundary_at,
             cooling_off=effective_cooling,
             cooling_off_until=effective_cooling_until,
+            ambiguous_courtship_allowed=allow_ambiguous_courtship,
             evaluated_at=at_logical_time,
             source_event_refs=dedup_refs,
         )
@@ -789,7 +806,7 @@ def evaluate_mutual_intimate_consent(
             veto_active=True,
             veto_actor="counterpart",
         )
-    if withdrawn_at is not None and not character_willing:
+    if not allow_character_reconsideration and withdrawn_at is not None and not character_willing:
         return make_result(
             authorized=False,
             reason_code="character_willingness_withdrawn",
@@ -822,19 +839,25 @@ def evaluate_mutual_intimate_consent(
                 reason_code="relationship_stage_below_floor",
             )
     elif intimacy_tier == "explicit_adult":
-        if not we_are.is_lover_mutually_confirmed:
+        if not we_are.is_lover_mutually_confirmed and not (
+            allow_ambiguous_courtship and stage in {"ambiguous", "lover"}
+        ):
             return make_result(
                 authorized=False,
                 reason_code="lover_we_are_confirmation_missing",
             )
 
-    # 7. Character active willingness (DeclaredDisplay) — warmth/stage NEVER fabricates it!
+    # 7. Character active willingness — in live turns, active selection itself attests willingness.
     if not character_willing:
         return make_result(
             authorized=False,
             reason_code="character_willingness_missing",
         )
-    if intimacy_tier == "explicit_adult" and media_intent != "explicit_adult":
+    if (
+        intimacy_tier == "explicit_adult"
+        and not character_actively_sharing
+        and media_intent != "explicit_adult"
+    ):
         return make_result(
             authorized=False,
             reason_code="character_willingness_tier_insufficient",
