@@ -335,21 +335,38 @@ def balanced_memory_batch(
             limit=limit,
             priority_ids=slideout_urgent_ids,
         )
+    if not self_world:
+        return _round_robin_by_source_kinds(
+            counterpart_dyadic,
+            limit=limit,
+            priority_ids=slideout_urgent_ids,
+        )
+    if limit == 1:
+        return _round_robin_by_source_kinds(
+            counterpart_dyadic,
+            limit=1,
+            priority_ids=slideout_urgent_ids,
+        )
+    self_floor = min(len(self_world), limit // 2)
+    cp_floor = min(len(counterpart_dyadic), limit - self_floor)
+    leftover = limit - (cp_floor + self_floor)
+    cp_quota = cp_floor
+    self_quota = self_floor
+    if leftover > 0:
+        extra_cp = min(len(counterpart_dyadic) - cp_quota, leftover)
+        cp_quota += extra_cp
+        leftover -= extra_cp
+    if leftover > 0:
+        extra_self = min(len(self_world) - self_quota, leftover)
+        self_quota += extra_self
     selected_cp = _round_robin_by_source_kinds(
         counterpart_dyadic,
-        limit=limit,
+        limit=cp_quota,
         priority_ids=slideout_urgent_ids,
     )
-    remaining = limit - len(selected_cp)
-    if remaining <= 0 or not self_world:
-        return selected_cp
-    if len(selected_cp) == 1:
-        self_pad_limit = min(remaining, 3)
-    else:
-        self_pad_limit = min(remaining, 2, len(selected_cp))
     selected_self = _round_robin_by_source_kinds(
         self_world,
-        limit=self_pad_limit,
+        limit=self_quota,
         priority_ids=slideout_urgent_ids,
     )
     return [*selected_cp, *selected_self]

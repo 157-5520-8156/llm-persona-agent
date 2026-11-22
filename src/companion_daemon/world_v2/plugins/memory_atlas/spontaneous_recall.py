@@ -7,7 +7,10 @@ import re
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
-from ..affect_relationship.walking_in import _is_corrupted_sampling_text
+from ..affect_relationship.walking_in import (
+    _classify_understanding_subject,
+    _is_corrupted_sampling_text,
+)
 from ..bus import _instant, _material_entries
 from ..fate_world.walking_in import _to_first_person_self_reference
 from ...recall_model_reading import (
@@ -33,8 +36,19 @@ WAVE_A1_EPISTEMIC_TAGS: dict[str, str] = {
     "relational_norms": "[相处分寸默契]",
     "self_narrative": "[动态自我认识，可随新经历修正]",
 }
-_NPC_ONLY_TOPIC_NAMES: tuple[str, ...] = ("林晚", "周叙", "周雨微", "范予安")
-_DYADIC_COUNTERPART_TOKENS: tuple[str, ...] = ("他", "Geoff", "我们", "聊天")
+_GENERIC_SOCIAL_ROLE_HINTS: tuple[str, ...] = (
+    "室友",
+    "同学",
+    "舍友",
+    "学姐",
+    "学长",
+    "学妹",
+    "学弟",
+    "社团",
+    "辅导员",
+    "导员",
+)
+_GENERIC_DYADIC_PRONOUNS: tuple[str, ...] = ("他", "我们", "咱", "聊天", "对方")
 
 
 def _classify_wave_a1_facet(facet: str) -> str | None:
@@ -80,9 +94,21 @@ def _format_natural_first_person_summary(summary: str, *, max_chars: int = 115) 
     return _clip_narrative_clause(cleaned, max_chars)
 
 
-def _is_npc_only_dyadic_summary(summary: str) -> bool:
-    return any(npc in summary for npc in _NPC_ONLY_TOPIC_NAMES) and not any(
-        tok in summary for tok in _DYADIC_COUNTERPART_TOKENS
+def _is_npc_only_understanding(entry: Mapping[str, object]) -> bool:
+    """Route NPC-only understandings via structured subject_ref, with generic proper-name-free fallback."""
+    subject_kind = _classify_understanding_subject(entry)
+    if subject_kind == "counterpart":
+        return False
+    if subject_kind == "npc":
+        return True
+    facet = str(entry.get("facet") or "").strip().lower()
+    if "npc" in facet:
+        return True
+    summary = str(entry.get("summary") or "").strip()
+    if not summary:
+        return False
+    return any(role in summary for role in _GENERIC_SOCIAL_ROLE_HINTS) and not any(
+        tok in summary for tok in _GENERIC_DYADIC_PRONOUNS
     )
 
 
@@ -117,7 +143,7 @@ def extract_wave_a1_spotlight_understandings(
         raw_summary = str(mu.get("summary") or "").replace("\n", " ").strip()
         if not raw_summary or _is_corrupted_sampling_text(raw_summary):
             continue
-        if kind == "relational_norms" and _is_npc_only_dyadic_summary(raw_summary):
+        if kind == "relational_norms" and _is_npc_only_understanding(mu):
             continue
         clean_summary = _format_natural_first_person_summary(raw_summary, max_chars=115)
         if not clean_summary:
@@ -1067,7 +1093,7 @@ def _walking_in_shared_dialogue_callback(
                     or is_relational_norms
                 ):
                     mu_sum = str(mu.get("summary") or "").replace("\n", " ").strip()
-                    if _is_npc_only_dyadic_summary(mu_sum):
+                    if _is_npc_only_understanding(mu):
                         continue
                     anchor_hit = bool(d_anchors and (d_anchors & _extract_concrete_story_anchors(mu_sum)))
                     is_anchor_scoped = is_shared_cb or is_shared_wishlist
@@ -1172,7 +1198,7 @@ def _walking_in_shared_dialogue_callback(
             mu_sum = str(mu.get("summary") or "").strip()
             if not mu_sum or _is_corrupted_sampling_text(mu_sum):
                 continue
-            if recall_kind == "relational_norms" and _is_npc_only_dyadic_summary(mu_sum):
+            if recall_kind == "relational_norms" and _is_npc_only_understanding(mu):
                 continue
             clean_cb = _format_natural_first_person_summary(mu_sum, max_chars=68)
             if not clean_cb:

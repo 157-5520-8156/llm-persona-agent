@@ -787,7 +787,8 @@ def test_disclosure_ledger_expiry_due_anchor_clause_and_silence_cleanup() -> Non
     assert "[今日到点｜他10天前曾提过今天]下周五11月27号我得去趟上海出差" in cp_life
     assert "还在生我气啊" not in cp_life
 
-    # 3. Stale silence impressions & understanding wait-clauses clear after fresh counterpart replies while keeping own life
+    # 3. Past impressions & understandings are NEVER silently censored by phrase blacklists;
+    #    deduplication and objective recorded_before_recent_counterpart_replies timeline metadata remain intact.
     mats = {
         "logical_time": now_time.isoformat(),
         "recent_dialogue": [
@@ -820,15 +821,16 @@ def test_disclosure_ledger_expiry_due_anchor_clause_and_silence_cleanup() -> Non
     }
     imp_txt = _walking_in_impression(mats["private_impressions"], now_time, materials=mats)
     assert imp_txt is not None
-    assert "八天没等来" not in imp_txt
+    assert "八天没等来" in imp_txt
     assert "他今天真把出差提前记在心上了" in imp_txt
 
     compact_affect_relationship_slices(mats)
     kept_imps = mats["private_impressions"]
-    assert len(kept_imps) == 1
-    assert kept_imps[0]["source_ref"] == "imp:2"
-    assert kept_imps[0]["recorded_before_recent_counterpart_replies"] is True
-    assert kept_imps[0]["recorded_age"]
+    # Exact duplicate (imp:2dup) is deduplicated, while both distinct recorded impressions remain uncensored
+    assert len(kept_imps) == 2
+    assert [row["source_ref"] for row in kept_imps] == ["imp:2", "imp:1"]
+    assert all(row["recorded_before_recent_counterpart_replies"] is True for row in kept_imps)
+    assert all(row["recorded_age"] for row in kept_imps)
 
     posture = _walking_in_stage_posture(
         [
@@ -844,8 +846,8 @@ def test_disclosure_ledger_expiry_due_anchor_clause_and_silence_cleanup() -> Non
     assert posture is not None
     assert "家里生活费减半" in posture
     assert "勤工助学排班" in posture
-    assert "日子得自己过稳" not in posture
-    assert "八天磨明白" not in posture
+    assert "日子得自己过稳" in posture
+    assert "八天磨明白" in posture
 
     # 4. memory_consolidation contract strips null-padding stubs and preserves predecessor_tokens enum
     expanded = expand_understanding_dispositions(

@@ -29,6 +29,23 @@ from .schemas import (
     WorldEvent,
 )
 
+_SLEEP_ACTIVITY_KINDS: frozenset[str] = frozenset(
+    {
+        "sleep",
+        "nap",
+        "rest",
+        "night_rest",
+    }
+)
+_INCOMPLETE_SLEEP_STATUSES: frozenset[str] = frozenset(
+    {
+        "aborted",
+        "cancelled",
+        "failed",
+        "interrupted",
+        "incomplete",
+    }
+)
 _SLEEP_NEGATION_MARKERS: tuple[str, ...] = (
     "失眠",
     "睡不着",
@@ -38,20 +55,15 @@ _SLEEP_NEGATION_MARKERS: tuple[str, ...] = (
     "惊醒",
     "噩梦",
 )
-_SLEEP_COMPLETION_MARKERS: tuple[str, ...] = (
-    "sleep",
-    "nap",
-    "睡了一觉",
-    "睡醒",
-    "醒来",
-    "补觉",
-    "午睡",
-    "午休",
-    "睡觉",
-    "入睡",
-    "睡着",
-    "小憩",
-    "歇了会",
+_STRUCTURED_CONFLICT_KINDS: frozenset[str] = frozenset(
+    {
+        "conflict",
+        "dispute",
+        "argument",
+        "fight",
+        "distress",
+        "quarrel",
+    }
 )
 _CONFLICT_DISTRESS_MARKERS: tuple[str, ...] = (
     "吵架",
@@ -67,42 +79,7 @@ _CONFLICT_DISTRESS_MARKERS: tuple[str, ...] = (
     "气死了",
     "冲突",
 )
-_SOOTHING_ACTIVITY_MARKERS: tuple[str, ...] = (
-    "walk",
-    "stroll",
-    "reading",
-    "music",
-    "散步",
-    "遛弯",
-    "吹风",
-    "逛操场",
-    "看书",
-    "翻书",
-    "读书",
-    "听歌",
-    "耳机",
-    "音乐",
-    "洗热水澡",
-    "洗澡",
-    "泡脚",
-    "喝茶",
-    "热茶",
-    "咖啡",
-    "奶茶",
-    "晒太阳",
-    "撸猫",
-    "喂猫",
-    "听雨",
-    "散心",
-    "慢跑",
-    "跑步",
-    "弹琴",
-    "画画",
-    "清静",
-    "松口气",
-)
 _NPC_SOCIAL_BOOST_BP = 3_000
-_SOOTHING_ACTIVITY_BOOST_BP = 2_500
 
 
 def _as_utc(value: object) -> datetime | None:
@@ -200,20 +177,41 @@ def _contains_marker(text: str, markers: tuple[str, ...]) -> bool:
     return False
 
 
-def _is_sleep_completion_text(text: str) -> bool:
-    if _contains_marker(text, _SLEEP_NEGATION_MARKERS):
+def _structured_kind_tokens(raw: object) -> set[str]:
+    if not isinstance(raw, str):
+        return set()
+    cleaned = raw.strip().lower()
+    if not cleaned:
+        return set()
+    return {tok for tok in re.split(r"[.\-:/\s]+", cleaned) if tok}
+
+
+def _is_sleep_completion_event(
+    *,
+    activity_kind: str = "",
+    text: str = "",
+    status: str = "",
+) -> bool:
+    """True strictly for structured sleep/rest completion without insomnia/incomplete negation."""
+    if str(status or "").strip().lower() in _INCOMPLETE_SLEEP_STATUSES:
         return False
-    return _contains_marker(text, _SLEEP_COMPLETION_MARKERS)
+    if text and _contains_marker(text, _SLEEP_NEGATION_MARKERS):
+        return False
+    tokens = _structured_kind_tokens(activity_kind)
+    return bool(
+        (tokens & _SLEEP_ACTIVITY_KINDS)
+        or any(tok.startswith(("sleep_", "night_rest_")) for tok in tokens)
+    )
 
 
 def _has_conflict_distress_text(text: str) -> bool:
-    return _contains_marker(text, _CONFLICT_DISTRESS_MARKERS)
+    return bool(text and _contains_marker(text, _CONFLICT_DISTRESS_MARKERS))
 
 
-def _is_soothing_activity_text(text: str) -> bool:
-    if _has_conflict_distress_text(text):
-        return False
-    return _contains_marker(text, _SOOTHING_ACTIVITY_MARKERS)
+def _is_conflict_distress_event(*, activity_kind: str = "", text: str = "") -> bool:
+    if _structured_kind_tokens(activity_kind) & _STRUCTURED_CONFLICT_KINDS:
+        return True
+    return _has_conflict_distress_text(text)
 
 
 def _extract_experience_text(
@@ -258,7 +256,7 @@ class LivingRegulationEvidence:
         "experience_committed",
         "world_occurrence_settled",
     ]
-    regulation_kind: Literal["sleep_reset", "soothing_activity", "npc_social_support"]
+    regulation_kind: Literal["sleep_reset", "npc_social_support"]
     occurred_at: datetime
     summary: str
     participant_refs: tuple[str, ...] = ()
@@ -320,6 +318,8 @@ def extract_living_regulation_context(
         occurred_at: datetime,
         text: str,
         participant_refs: tuple[str, ...],
+        activity_kind: str = "",
+        status: str = "",
     ) -> None:
         if not source_event_ref or source_event_ref in seen_refs:
             return
@@ -332,7 +332,7 @@ def extract_living_regulation_context(
                 }
             )
         )
-        if text and _is_sleep_completion_text(text):
+        if _is_sleep_completion_event(activity_kind=activity_kind, text=text, status=status):
             seen_refs.add(source_event_ref)
             evidences.append(
                 LivingRegulationEvidence(
@@ -340,13 +340,13 @@ def extract_living_regulation_context(
                     source_kind=source_kind,
                     regulation_kind="sleep_reset",
                     occurred_at=occurred_at,
-                    summary=_clean_evidence_summary(text or "睡了一觉"),
+                    summary=_clean_evidence_summary(text or "刚睡过一觉"),
                     participant_refs=participant_refs,
                     attenuation_boost_bp=0,
                 )
             )
             return
-        if npc_peers and not _has_conflict_distress_text(text):
+        if npc_peers and not _is_conflict_distress_event(activity_kind=activity_kind, text=text):
             seen_refs.add(source_event_ref)
             summary = _clean_evidence_summary(text) if text else f"和身边人（{npc_peers[0]}）待了一会儿"
             evidences.append(
@@ -358,20 +358,6 @@ def extract_living_regulation_context(
                     summary=summary,
                     participant_refs=participant_refs,
                     attenuation_boost_bp=_NPC_SOCIAL_BOOST_BP,
-                )
-            )
-            return
-        if text and _is_soothing_activity_text(text):
-            seen_refs.add(source_event_ref)
-            evidences.append(
-                LivingRegulationEvidence(
-                    source_event_ref=source_event_ref,
-                    source_kind=source_kind,
-                    regulation_kind="soothing_activity",
-                    occurred_at=occurred_at,
-                    summary=_clean_evidence_summary(text),
-                    participant_refs=participant_refs,
-                    attenuation_boost_bp=_SOOTHING_ACTIVITY_BOOST_BP,
                 )
             )
 
@@ -406,7 +392,6 @@ def extract_living_regulation_context(
                 getattr(plan, "title", None),
                 content_map.get(plan_id),
                 content_map.get(act_id),
-                kind_txt,
             )
             if (prose := _unwrap_life_content_prose(x if isinstance(x, str) else None))
         )
@@ -417,6 +402,8 @@ def extract_living_regulation_context(
             occurred_at=completed_at,
             text=extra_txt,
             participant_refs=all_parts,
+            activity_kind=kind_txt,
+            status=str(getattr(plan, "status", "") or ""),
         )
 
     # 2. Committed experiences / ExperienceCommitted
@@ -445,12 +432,20 @@ def extract_living_regulation_context(
             or getattr(exp, "experience_id", "")
         ).strip()
         exp_text = _extract_experience_text(exp, content_map)
+        exp_kind = str(
+            getattr(exp, "activity_kind", None)
+            or (getattr(values, "activity_kind", None) if values is not None else None)
+            or (getattr(values, "kind", None) if values is not None else None)
+            or ""
+        )
         _classify_and_record(
             source_event_ref=source_ref,
             source_kind="experience_committed",
             occurred_at=occ_at,
             text=exp_text,
             participant_refs=tuple(sorted({p for p in participants if isinstance(p, str)})),
+            activity_kind=exp_kind,
+            status=str(getattr(exp, "status", "") or ""),
         )
 
     # 3. Settled world occurrences / WorldOccurrenceSettled
@@ -478,12 +473,20 @@ def extract_living_regulation_context(
             )
             if (prose := _unwrap_life_content_prose(x if isinstance(x, str) else None))
         )
+        occ_kind = str(
+            getattr(occ, "activity_kind", None)
+            or getattr(occ, "occurrence_kind", None)
+            or getattr(occ, "kind", None)
+            or ""
+        )
         _classify_and_record(
             source_event_ref=source_ref,
             source_kind="world_occurrence_settled",
             occurred_at=settled_at,
             text=occ_text,
             participant_refs=tuple(sorted({p for p in participants if isinstance(p, str)})),
+            activity_kind=occ_kind,
+            status=str(getattr(occ, "status", "") or ""),
         )
 
     evidences.sort(key=lambda item: (item.occurred_at, item.source_event_ref))

@@ -767,7 +767,7 @@ def _walking_in_life_weight(
                     ends_hhmm = ends_local.strftime("%H:%M")
                     tag = (
                         f"正在进行，此刻在教室听课（距{ends_hhmm}下课还剩约{rem_min}分钟），"
-                        "手机只能偶尔在桌肚里瞄一眼，不方便连发长句或发语音；想细聊可先简短回一句/丢表情，或用 later / come_back 等下课再接"
+                        "现场不便开麦语音或长时间看手机"
                     )
                 elif 0 < (starts_at - logical_time).total_seconds() <= 2700:
                     tag = "快开始了"
@@ -1252,16 +1252,10 @@ def _walking_in_recent_self_stories(
         full_scene = _clip_narrative_clause(scene_clean, 110)
         reaction_clean = ""
         if reaction_raw:
-            from ..affect_relationship.walking_in import _strip_superseded_silence_wait_clauses
-
-            reaction_filtered = _strip_superseded_silence_wait_clauses(
-                reaction_raw, occ_at, materials=materials, logical_time=logical_time
+            reaction_clean = _to_first_person_self_reference(
+                reaction_raw.rstrip("。；; ").replace("\n", " ").replace("。", "，").replace("；", "，")
             )
-            if reaction_filtered:
-                reaction_clean = _to_first_person_self_reference(
-                    reaction_filtered.rstrip("。；; ").replace("\n", " ").replace("。", "，").replace("；", "，")
-                )
-                reaction_clean = _clip_narrative_clause(reaction_clean, 68)
+            reaction_clean = _clip_narrative_clause(reaction_clean, 68)
         exp_anchors = _extract_concrete_story_anchors(f"{cause_raw} {scene_raw}")
         has_shareable_photo = False
         if isinstance(materials, Mapping):

@@ -9,15 +9,32 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+import re
 from zoneinfo import ZoneInfo
 
 from ..bus import _instant
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 
+_STRUCTURED_CLASS_TOKENS: frozenset[str] = frozenset(
+    {"class", "course", "lecture", "classroom", "seminar", "lesson"}
+)
+_STRUCTURED_QUIET_STUDY_TOKENS: frozenset[str] = frozenset(
+    {"library", "study", "exam", "reading_room", "meeting", "quiet_study"}
+)
+_STRUCTURED_BUSY_HANDS_TOKENS: frozenset[str] = frozenset(
+    {"commute", "transit", "shower", "bath", "laundry", "errand", "chore", "chores", "shopping", "queue"}
+)
 _QUIET_STUDY_MARKERS = ("图书馆", "自习", "考试", "考场", "阅览室", "研讨", "听讲座", "讲座", "开会", "例会")
 _CLASS_MARKERS = ("上课", "听课", "教室", "概论", "写作课", "必修", "选修", "专业课", "思政", "英语课", "文学史")
 _TRANSIT_BUSY_MARKERS = ("洗澡", "洗漱", "赶路", "骑车", "坐地铁", "排队", "打饭", "取快递", "买菜", "洗衣服")
+
+
+def _structured_tokens(raw: str) -> set[str]:
+    cleaned = raw.strip().lower()
+    if not cleaned:
+        return set()
+    return {tok for tok in re.split(r"[.\-:/\s]+", cleaned) if tok}
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,7 +128,7 @@ def project_embodied_friction(
                         voice_friction_note=f"此刻正上课暂不便发长语音（距{ends_hhmm}下课还剩约{rem_min}分钟）",
                         occupied_clause=(
                             f"物理现场约束：正在教室上《{title[:24]}》（距{ends_hhmm}下课还剩约{rem_min}分钟），"
-                            "手机不便长时间连打或开麦发语音，细聊可等下课后借 come_back 再接"
+                            "现场不便开麦语音或长时间看手机"
                         ),
                         remaining_minutes=rem_min,
                         ends_hhmm=ends_hhmm,
@@ -121,6 +138,7 @@ def project_embodied_friction(
     # 2. Fallback detection if lived_moment already carries active class tag (e.g. unit fixtures)
     if (
         "正在进行，此刻在教室听课" in inner_moment_text
+        or "正在教室上《" in inner_moment_text
         or "正在进行，此刻在现场不方便长时间连打或发长语音" in inner_moment_text
     ):
         return EmbodiedFrictionSnapshot(
@@ -131,15 +149,11 @@ def project_embodied_friction(
             shareable_photo_hints=photo_hints,
         )
 
-    # 3. Inspect live current_activities (generic across all non-class activities)
+    # 3. Inspect live current_activities (prefer structured activity_kind / location_ref / participant_refs first)
     if isinstance(current_activities, list):
         for entry in current_activities:
             if not isinstance(entry, Mapping):
                 continue
-            intent = entry.get("accepted_intention")
-            if isinstance(intent, Mapping):
-                intent = intent.get("text") or intent.get("summary")
-            act_label = str(intent or entry.get("activity_kind") or "").strip()
             act_kind = str(entry.get("activity_kind") or "").lower()
             loc_ref = str(entry.get("location_ref") or "").lower()
             participants = [
@@ -149,36 +163,65 @@ def project_embodied_friction(
                 and p.strip()
                 and not p.strip().startswith(("agent:", "companion:"))
             ]
-            combined = f"{act_label} {act_kind} {loc_ref}"
-            if any(m in combined for m in _CLASS_MARKERS):
+            struct_tokens = _structured_tokens(act_kind) | _structured_tokens(loc_ref)
+            if struct_tokens & _STRUCTURED_CLASS_TOKENS:
                 return EmbodiedFrictionSnapshot(
                     mode="in_class",
                     voice_inconvenient=True,
-                    voice_friction_note="此刻正上课暂不便发长语音",
-                    occupied_clause="物理现场约束：正在上课现场，手机不便连续长打或开麦发语音",
+                    voice_friction_note="正在上课现场，不便开麦语音",
+                    occupied_clause="物理现场约束：正在上课现场，现场不便开麦语音或长时间看手机",
                     shareable_photo_hints=photo_hints,
                 )
-            if "library" in loc_ref or any(m in combined for m in _QUIET_STUDY_MARKERS):
+            if struct_tokens & _STRUCTURED_QUIET_STUDY_TOKENS:
                 return EmbodiedFrictionSnapshot(
                     mode="quiet_study",
                     voice_inconvenient=True,
-                    voice_friction_note="此刻在安静场域（自习/图书馆/开会）暂不便发语音",
-                    occupied_clause="物理现场约束：身处安静场域，不方便发语音，注意力偏在手头事上",
+                    voice_friction_note="身处安静场域（自习/图书馆/会议），不便开麦语音",
+                    occupied_clause="物理现场约束：身处安静场域，现场不便开麦语音",
                     shareable_photo_hints=photo_hints,
                 )
             if participants:
                 return EmbodiedFrictionSnapshot(
                     mode="with_company",
                     voice_inconvenient=True,
-                    voice_friction_note="身边正和同行的人在一起，暂不便直接发语音或一直低头长打",
-                    occupied_clause="物理现场约束：正和身边人同行相处，不方便一直低头连打长句或开麦语音",
+                    voice_friction_note="身边正和同行的人在一起，现场不便开麦语音",
+                    occupied_clause="物理现场约束：正和身边人同行相处，现场不便开麦语音或长时间低头看手机",
                     shareable_photo_hints=photo_hints,
                 )
-            if any(m in combined for m in _TRANSIT_BUSY_MARKERS):
+            if struct_tokens & _STRUCTURED_BUSY_HANDS_TOKENS:
                 return EmbodiedFrictionSnapshot(
                     mode="busy_hands",
                     voice_inconvenient=False,
-                    occupied_clause="物理现场约束：手头正在走动或忙杂务，看手机的空隙较碎",
+                    occupied_clause="物理现场约束：手头正在走动或处理杂务，看手机的空隙较碎",
+                    shareable_photo_hints=photo_hints,
+                )
+            intent = entry.get("accepted_intention")
+            if isinstance(intent, Mapping):
+                intent = intent.get("text") or intent.get("summary")
+            act_label = str(intent or "").strip()
+            if not act_label:
+                continue
+            if any(m in act_label for m in _CLASS_MARKERS):
+                return EmbodiedFrictionSnapshot(
+                    mode="in_class",
+                    voice_inconvenient=True,
+                    voice_friction_note="正在上课现场，不便开麦语音",
+                    occupied_clause="物理现场约束：正在上课现场，现场不便开麦语音或长时间看手机",
+                    shareable_photo_hints=photo_hints,
+                )
+            if any(m in act_label for m in _QUIET_STUDY_MARKERS):
+                return EmbodiedFrictionSnapshot(
+                    mode="quiet_study",
+                    voice_inconvenient=True,
+                    voice_friction_note="身处安静场域（自习/图书馆/会议），不便开麦语音",
+                    occupied_clause="物理现场约束：身处安静场域，现场不便开麦语音",
+                    shareable_photo_hints=photo_hints,
+                )
+            if any(m in act_label for m in _TRANSIT_BUSY_MARKERS):
+                return EmbodiedFrictionSnapshot(
+                    mode="busy_hands",
+                    voice_inconvenient=False,
+                    occupied_clause="物理现场约束：手头正在走动或处理杂务，看手机的空隙较碎",
                     shareable_photo_hints=photo_hints,
                 )
 
@@ -190,7 +233,7 @@ def project_embodied_friction(
             return EmbodiedFrictionSnapshot(
                 mode="late_night",
                 voice_inconvenient=True,
-                voice_friction_note="深夜休息时段，室友可能已睡不便大声发语音",
+                voice_friction_note="深夜休息时段，现场不便大声发语音",
                 occupied_clause=None,
                 shareable_photo_hints=photo_hints,
             )
