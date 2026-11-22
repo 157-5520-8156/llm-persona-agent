@@ -447,6 +447,61 @@ class SQLiteWorldOutlookStore:
         return tuple(
             {"revision": r, "draft": json.loads(p), "evidence": json.loads(e)} for r, p, e in rows
         )
+    def prune_terminal_attempts(
+        self,
+        *,
+        keep_latest_operations: int = 64,
+        limit: int = 512,
+    ) -> int:
+        keep = max(1, int(keep_latest_operations))
+        batch_limit = max(1, int(limit))
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                rows = self._db.execute(
+                    """SELECT a.rowid
+                       FROM world_outlook_attempts a
+                       JOIN world_outlook_operations o
+                         ON o.world_id = a.world_id
+                        AND o.actor_ref = a.actor_ref
+                        AND o.operation_id = a.operation_id
+                       WHERE a.world_id = ?
+                         AND a.actor_ref = ?
+                         AND o.state != 'running'
+                         AND o.operation_id NOT IN (
+                             SELECT o2.operation_id
+                             FROM world_outlook_operations o2
+                             WHERE o2.world_id = ?
+                               AND o2.actor_ref = ?
+                               AND o2.state != 'running'
+                               AND EXISTS (
+                                   SELECT 1
+                                   FROM world_outlook_attempts a2
+                                   WHERE a2.world_id = o2.world_id
+                                     AND a2.actor_ref = o2.actor_ref
+                                     AND a2.operation_id = o2.operation_id
+                               )
+                             ORDER BY o2.rowid DESC
+                             LIMIT ?
+                         )
+                       ORDER BY a.rowid ASC
+                       LIMIT ?""",
+                    (*self._scope(), *self._scope(), keep, batch_limit),
+                ).fetchall()
+                if not rows:
+                    self._db.execute("ROLLBACK")
+                    return 0
+                rowids = [(int(row[0]),) for row in rows]
+                self._db.executemany(
+                    "DELETE FROM world_outlook_attempts WHERE rowid = ?",
+                    rowids,
+                )
+                self._db.execute("COMMIT")
+                return len(rowids)
+            except Exception:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise
     def close(self):
         with self._lock:
             self._db.close()

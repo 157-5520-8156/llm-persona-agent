@@ -1,4 +1,5 @@
 from __future__ import annotations
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
@@ -847,6 +848,39 @@ def _shared_history_fact(reading: NpcRelationshipReading) -> str:
     )
 
 
+def _cap_advisory_source_refs(
+    ref_groups: Sequence[Sequence[str]],
+    *,
+    limit: int = 32,
+) -> tuple[str, ...]:
+    """Select up to `limit` unique refs, taking newest refs round-robin across groups
+    so every represented NPC/hook retains provenance without exceeding ResolvedItemMetadata's 32-ref cap."""
+    if limit < 1:
+        return ()
+    reversed_groups = [
+        list(dict.fromkeys(reversed(tuple(group)))) for group in ref_groups if group
+    ]
+    selected: list[str] = []
+    seen: set[str] = set()
+    depth = 0
+    while len(selected) < limit:
+        added_any = False
+        for group in reversed_groups:
+            if depth < len(group):
+                added_any = True
+                ref = group[depth]
+                if ref not in seen:
+                    seen.add(ref)
+                    selected.append(ref)
+                    if len(selected) >= limit:
+                        break
+        if not added_any:
+            break
+        depth += 1
+    selected.reverse()
+    return tuple(selected)
+
+
 def npc_relationship_advisories(
     projection,
     *,
@@ -913,8 +947,9 @@ def npc_relationship_advisories(
                     confidence_bp=10_000,
                 )
             )
-        source_refs = tuple(
-            dict.fromkeys(ref for reading in readings for ref in reading.source_event_refs)
+        source_refs = _cap_advisory_source_refs(
+            tuple(reading.source_event_refs for reading in readings),
+            limit=32,
         )
         advisories.append(
             InnerAdvisoryProjection(
@@ -936,13 +971,16 @@ def npc_relationship_advisories(
         limit=3,
     )
     if drama_hooks:
-        drama_source_refs = tuple(
-            dict.fromkeys(
-                ref
+        drama_source_refs = _cap_advisory_source_refs(
+            tuple(
+                tuple(
+                    ref
+                    for ref in hook.observable_event_refs
+                    if not committed_ids or ref in committed_ids
+                )
                 for hook in drama_hooks
-                for ref in hook.observable_event_refs
-                if not committed_ids or ref in committed_ids
-            )
+            ),
+            limit=32,
         )
         if drama_source_refs:
             drama_candidates = tuple(

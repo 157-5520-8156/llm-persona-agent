@@ -340,6 +340,24 @@ class WorldV2PlatformHost:
         if maintain is None:
             return None
         return await maintain()
+    async def maintain_storage_once(
+        self,
+        *,
+        keep_replay_checkpoints: int = 2,
+        keep_outlook_operations: int = 64,
+        outlook_attempt_limit: int = 512,
+    ) -> dict[str, int]:
+        maintain = getattr(self._application, "maintain_storage_once", None)
+        if maintain is None:
+            return {
+                "pruned_replay_checkpoints": 0,
+                "pruned_outlook_attempts": 0,
+            }
+        return await maintain(
+            keep_replay_checkpoints=keep_replay_checkpoints,
+            keep_outlook_operations=keep_outlook_operations,
+            outlook_attempt_limit=outlook_attempt_limit,
+        )
     async def drain_scheduled_work(
         self,
         *,

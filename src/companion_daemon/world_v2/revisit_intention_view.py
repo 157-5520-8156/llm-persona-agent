@@ -274,7 +274,7 @@ def revisit_intention_advisory(
     return InnerAdvisoryProjection(
         advisory_id="advisory:revisit-intention:" + _digest(source_ref),
         kind="revisit_intention",
-        source_refs=tuple(source_refs),
+        source_refs=tuple(dict.fromkeys(source_refs))[:32],
         candidate_refs=tuple(candidate_refs),
         candidates=tuple(candidates),
         confidence_bp=10_000,

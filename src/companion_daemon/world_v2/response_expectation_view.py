@@ -941,10 +941,11 @@ def unfulfilled_expectation_backlog_advisory(
                 confidence_bp=10_000,
             )
         )
+    bounded_source_refs = tuple(dict.fromkeys(source_refs))[-32:]
     return InnerAdvisoryProjection(
-        advisory_id="advisory:unfulfilled-expectation-backlog:" + _digest(source_refs),
+        advisory_id="advisory:unfulfilled-expectation-backlog:" + _digest(bounded_source_refs),
         kind="unfulfilled_expectation_backlog",
-        source_refs=tuple(source_refs),
+        source_refs=bounded_source_refs,
         candidate_refs=tuple(candidate_refs),
         candidates=tuple(candidates),
         confidence_bp=10_000,

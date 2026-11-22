@@ -758,6 +758,81 @@ class SQLiteWorldLedger:
             if acquired_thread_lock:
                 self._thread_lock.release()
             self._database_write_lock.release()
+    def prune_replay_checkpoints(
+        self,
+        *,
+        keep_latest: int = 2,
+        blocking: bool = False,
+    ) -> int:
+        keep = max(2, int(keep_latest))
+        acquired_database_lock = self._database_write_lock.acquire(blocking=blocking)
+        if not acquired_database_lock:
+            return 0
+        acquired_thread_lock = False
+        try:
+            acquired_thread_lock = self._thread_lock.acquire(blocking=blocking)
+            if not acquired_thread_lock:
+                return 0
+            connection = self._connection
+            if connection.in_transaction:
+                return 0
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+                rows = connection.execute(
+                    """SELECT target_schema_version, reducer_bundle_version, ledger_sequence
+                       FROM replay_state_checkpoints
+                       WHERE world_id = ?
+                       ORDER BY target_schema_version, reducer_bundle_version, ledger_sequence DESC""",
+                    (self._world_id,),
+                ).fetchall()
+                if not rows:
+                    connection.rollback()
+                    return 0
+                current_key = (CURRENT_SCHEMA_VERSION, REDUCER_BUNDLE_VERSION)
+                by_bundle: dict[tuple[str, str], list[int]] = {}
+                for row in rows:
+                    key = (str(row["target_schema_version"]), str(row["reducer_bundle_version"]))
+                    by_bundle.setdefault(key, []).append(int(row["ledger_sequence"]))
+                has_current_checkpoint = bool(by_bundle.get(current_key))
+                to_delete: list[tuple[str, str, str, int]] = []
+                for key, sequences in by_bundle.items():
+                    if has_current_checkpoint and key != current_key:
+                        for seq in sequences:
+                            to_delete.append((self._world_id, key[0], key[1], seq))
+                        continue
+                    for seq in sequences[keep:]:
+                        to_delete.append((self._world_id, key[0], key[1], seq))
+                if not to_delete:
+                    connection.rollback()
+                    return 0
+                changed = connection.executemany(
+                    """DELETE FROM replay_state_checkpoints
+                       WHERE world_id = ?
+                         AND target_schema_version = ?
+                         AND reducer_bundle_version = ?
+                         AND ledger_sequence = ?""",
+                    to_delete,
+                )
+                connection.commit()
+                return int(changed.rowcount if changed.rowcount >= 0 else len(to_delete))
+            except sqlite3.OperationalError:
+                try:
+                    if connection.in_transaction:
+                        connection.rollback()
+                except sqlite3.Error:
+                    pass
+                return 0
+            except Exception:
+                try:
+                    if connection.in_transaction:
+                        connection.rollback()
+                except sqlite3.Error:
+                    pass
+                raise
+        finally:
+            if acquired_thread_lock:
+                self._thread_lock.release()
+            self._database_write_lock.release()
     @property
     def database_path(self) -> Path:
         return self._database_path

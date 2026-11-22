@@ -54,15 +54,16 @@ def active_aspiration_advisories(
         )
         for item in active
     )
+    advisory_source_refs = tuple(
+        dict.fromkeys(
+            item.revision_event_ref or item.planted_event_ref for item in active
+        )
+    )[-32:]
     return (
         InnerAdvisoryProjection(
-            advisory_id="advisory:aspirations:" + _digest(
-                tuple(item.revision_event_ref or item.planted_event_ref for item in active)
-            ),
+            advisory_id="advisory:aspirations:" + _digest(advisory_source_refs),
             kind="active_aspirations",
-            source_refs=tuple(
-                item.revision_event_ref or item.planted_event_ref for item in active
-            ),
+            source_refs=advisory_source_refs,
             candidate_refs=tuple(item.candidate_ref for item in candidates),
             candidates=candidates,
             confidence_bp=10_000,

@@ -279,6 +279,7 @@ class QQC2CHost:
         self._ingress_sleep = ingress_sleep
         self._observation_clock_ns = observation_clock_ns
         self._last_turn_store_prune_monotonic: float | None = None
+        self._last_storage_maintenance_monotonic: float | None = None
         self._arrival_ns_by_source_event_id: dict[str, int] = {}
         self._action_due_now = action_due_now or self._ingress_now
         self._action_due_sleep = action_due_sleep or asyncio.sleep
@@ -2555,7 +2556,8 @@ class QQC2CHost:
     async def prune_terminal_turns_once(
         self,
         *,
-        retention_days: int = 7,
+        retention_days: int = 3,
+        expired_claim_retention_days: int = 7,
         limit: int = 256,
         min_interval_seconds: float = 3600.0,
         force: bool = False,
@@ -2572,10 +2574,13 @@ class QQC2CHost:
             and (now_mono - self._last_turn_store_prune_monotonic) < min_interval_seconds
         ):
             return 0
-        cutoff = self._ingress_now() - timedelta(days=max(1, int(retention_days)))
+        now_utc = self._ingress_now()
+        cutoff = now_utc - timedelta(days=max(1, int(retention_days)))
+        expired_claim_cutoff = now_utc - timedelta(days=max(1, int(expired_claim_retention_days)))
         world_id = qq_c2c_world_id(self._canonical_user_id)
+        prune_claims_fn = getattr(interior, "prune_expired_claims", None)
         async def _run_prune() -> int:
-            return int(
+            pruned_terminal = int(
                 await asyncio.to_thread(
                     prune_fn,
                     world_id=world_id,
@@ -2583,6 +2588,17 @@ class QQC2CHost:
                     limit=limit,
                 )
             )
+            pruned_claims = 0
+            if callable(prune_claims_fn):
+                pruned_claims = int(
+                    await asyncio.to_thread(
+                        prune_claims_fn,
+                        world_id=world_id,
+                        before=expired_claim_cutoff,
+                        limit=limit,
+                    )
+                )
+            return pruned_terminal + pruned_claims
         task = self._start_owned_scheduler_lane_task(
             _run_prune(),
             name="qq-c2c-owned-scheduler-lane:turn-store-prune",
@@ -2590,6 +2606,43 @@ class QQC2CHost:
         pruned = await asyncio.shield(task)
         self._last_turn_store_prune_monotonic = now_mono
         return pruned
+    async def maintain_storage_once(
+        self,
+        *,
+        keep_replay_checkpoints: int = 2,
+        keep_outlook_operations: int = 64,
+        outlook_attempt_limit: int = 512,
+        min_interval_seconds: float = 21600.0,
+        force: bool = False,
+    ) -> dict[str, int]:
+        self._require_open()
+        now_mono = time.monotonic()
+        if (
+            not force
+            and self._last_storage_maintenance_monotonic is not None
+            and (now_mono - self._last_storage_maintenance_monotonic) < min_interval_seconds
+        ):
+            return {
+                "pruned_replay_checkpoints": 0,
+                "pruned_outlook_attempts": 0,
+            }
+        maintain_fn = getattr(self._host, "maintain_storage_once", None)
+        if not callable(maintain_fn):
+            return {
+                "pruned_replay_checkpoints": 0,
+                "pruned_outlook_attempts": 0,
+            }
+        task = self._start_owned_scheduler_lane_task(
+            maintain_fn(
+                keep_replay_checkpoints=keep_replay_checkpoints,
+                keep_outlook_operations=keep_outlook_operations,
+                outlook_attempt_limit=outlook_attempt_limit,
+            ),
+            name="qq-c2c-owned-scheduler-lane:storage-maintenance",
+        )
+        result = await asyncio.shield(task)
+        self._last_storage_maintenance_monotonic = now_mono
+        return dict(result)
     async def aclose(self) -> None:
         close_task = self._close_task
         if close_task is None:

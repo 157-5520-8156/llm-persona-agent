@@ -266,6 +266,18 @@ class LifeEcologyRuntime:
             self._world_outlook.store.finish(operation, state="considered", payload={
                 **row["payload"], "accepted_proposal_ref": proposal_ref,
             })
+    def prune_outlook_attempts(
+        self,
+        *,
+        keep_latest_operations: int = 64,
+        limit: int = 512,
+    ) -> int:
+        if self._world_outlook is None:
+            return 0
+        prune = getattr(self._world_outlook, "prune_terminal_attempts", None)
+        if not callable(prune):
+            return 0
+        return int(prune(keep_latest_operations=keep_latest_operations, limit=limit))
     def close_outlook(self):
         if self._world_outlook is not None:
             self._world_outlook.close()

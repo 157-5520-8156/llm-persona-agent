@@ -2595,35 +2595,49 @@ class WorldOutlookRuntime:
                 "model_version": getattr(self._source_critic, "model_version", None),
                 "request_hash": review_request_hash(messages)}
             operation = "origin-review:" + digest(subject)
-            claimed = self.store.claim(operation, kind="script_origin_review", payload=subject)
-            attempts = self.store.attempts(operation)
-            if not claimed and not attempts:
-                raise RuntimeError("outlook_origin_review_outcome_unknown")
-            review = None
-            for ordinal in range(2):
-                cached = attempts.get(ordinal)
-                if cached is None:
-                    call = operation + f":call:{ordinal}"
-                    if not self.store.claim(call, kind="origin_review_call", payload={
-                            "request_hash": review_request_hash(messages), "model": subject["model"]}):
-                        raise RuntimeError("outlook_origin_review_outcome_unknown")
-                    with model_call_scope("life_development_novel_origin_review", action_id=call):
-                        raw = await complete_json_object(self._source_critic, messages, **call_kwargs)
-                    self.store.attempt(operation, ordinal=ordinal, payload={"messages": messages,
-                        "response_tools": tools["tools"], "raw": raw})
-                else:
-                    messages, raw = cached["messages"], cached["raw"]
-                try:
-                    review = parse_life_development_novel_origin_review(raw=raw, draft=draft)
-                    break
-                except LifeDevelopmentSourceClosureError as exc:
-                    if ordinal:
-                        raise
-                    messages = [*messages, {"role": "assistant", "content": raw},
-                        life_development_novel_origin_correction_message(error=exc, draft=draft)]
-            record = {**subject, "operation_ref": operation, "response_hash": digest(raw)}
-            self.store.finish(operation, state="accepted" if review.decision == "supported" else "rejected",
-                payload={**record, "review": review.model_dump(mode="json")})
+            existing_op = self.store.operation(operation)
+            if (
+                existing_op is not None
+                and existing_op["state"] in {"accepted", "rejected"}
+                and isinstance(existing_op["payload"].get("review"), dict)
+            ):
+                from .life_development_source_closure import LifeDevelopmentNovelOriginReview
+                review = LifeDevelopmentNovelOriginReview.model_validate(
+                    existing_op["payload"]["review"]
+                )
+                record = {
+                    k: v for k, v in existing_op["payload"].items() if k != "review"
+                }
+            else:
+                claimed = self.store.claim(operation, kind="script_origin_review", payload=subject)
+                attempts = self.store.attempts(operation)
+                if not claimed and not attempts:
+                    raise RuntimeError("outlook_origin_review_outcome_unknown")
+                review = None
+                for ordinal in range(2):
+                    cached = attempts.get(ordinal)
+                    if cached is None:
+                        call = operation + f":call:{ordinal}"
+                        if not self.store.claim(call, kind="origin_review_call", payload={
+                                "request_hash": review_request_hash(messages), "model": subject["model"]}):
+                            raise RuntimeError("outlook_origin_review_outcome_unknown")
+                        with model_call_scope("life_development_novel_origin_review", action_id=call):
+                            raw = await complete_json_object(self._source_critic, messages, **call_kwargs)
+                        self.store.attempt(operation, ordinal=ordinal, payload={"messages": messages,
+                            "response_tools": tools["tools"], "raw": raw})
+                    else:
+                        messages, raw = cached["messages"], cached["raw"]
+                    try:
+                        review = parse_life_development_novel_origin_review(raw=raw, draft=draft)
+                        break
+                    except LifeDevelopmentSourceClosureError as exc:
+                        if ordinal:
+                            raise
+                        messages = [*messages, {"role": "assistant", "content": raw},
+                            life_development_novel_origin_correction_message(error=exc, draft=draft)]
+                record = {**subject, "operation_ref": operation, "response_hash": digest(raw)}
+                self.store.finish(operation, state="accepted" if review.decision == "supported" else "rejected",
+                    payload={**record, "review": review.model_dump(mode="json")})
             if review.decision != "supported":
                 findings = []
                 for finding in review.unsupported_outcome_prerequisites:
@@ -2995,5 +3009,15 @@ class WorldOutlookRuntime:
         if self.event_details is not None and (due := self.event_details.next_due()) is not None:
             dates.append(due)
         return min((d for d in dates if d > state.logical_time), default=None)
+    def prune_terminal_attempts(
+        self,
+        *,
+        keep_latest_operations: int = 64,
+        limit: int = 512,
+    ) -> int:
+        prune = getattr(self.store, "prune_terminal_attempts", None)
+        if not callable(prune):
+            return 0
+        return int(prune(keep_latest_operations=keep_latest_operations, limit=limit))
     def close(self):
         self.store.close()

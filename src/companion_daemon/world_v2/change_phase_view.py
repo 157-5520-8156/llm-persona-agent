@@ -144,7 +144,7 @@ def change_phase_advisories(projection) -> tuple:
     visible = readings[:3]
     source_refs = tuple(
         dict.fromkeys(ref for reading in visible for ref in reading.source_event_refs)
-    )
+    )[-32:]
     if not source_refs:
         return ()
     candidates = tuple(

@@ -1644,7 +1644,7 @@ class SQLiteRecallIndex(_RecallIndexCore):
         snapshot = RecallIndexSnapshot(core=self, cursor=cursor, rows=rows)
         size = sum(len(e.document_json.encode()) + len(e.vector_json.encode())
                    + 32 * len(e.vector) for e in entries.values())
-        if len(entries) <= 16384 and size <= 64 * 1024 * 1024:
+        if len(entries) <= 65536 and size <= 256 * 1024 * 1024:
             self._prepared_rows = entries
             self._prepared_generation = generation
             self._prepared_snapshot = snapshot
@@ -1670,7 +1670,14 @@ class SQLiteRecallIndex(_RecallIndexCore):
         document_jsons = {
             item.document_id: (
                 reusable[item.document_id].document_json
-                if item.document_id in reusable and reusable[item.document_id].origin is item
+                if item.document_id in reusable
+                and (
+                    reusable[item.document_id].origin is item
+                    or (
+                        reusable[item.document_id].document is not None
+                        and reusable[item.document_id].document == item
+                    )
+                )
                 else _canonical_json(item.model_dump(mode="json"))
             ) for item in ordered
         }
@@ -1705,9 +1712,12 @@ class SQLiteRecallIndex(_RecallIndexCore):
             for document, vector in rows
         ):
             raise ValueError("cached recall embedding is incompatible with its adapter")
+        prepared_vectors_canonical = self._prepared_generation == generation
         vector_jsons = {
             document.document_id: (
-                _canonical_snapshot_vector(reusable[document.document_id].vector_json)
+                reusable[document.document_id].vector_json
+                if document.document_id not in fresh_rows and prepared_vectors_canonical
+                else _canonical_snapshot_vector(reusable[document.document_id].vector_json)
                 if document.document_id not in fresh_rows
                 else _canonical_json(vector)
             )
@@ -1729,7 +1739,14 @@ class SQLiteRecallIndex(_RecallIndexCore):
             document.document_id: _StoredRecallRow(
                 document_jsons[document.document_id], vector, vector_jsons[document.document_id],
                 document if immutable_material(document) else None,
-                _decode_snapshot_document(document_jsons[document.document_id]),
+                (
+                    reusable[document.document_id].document
+                    if document.document_id in reusable
+                    and reusable[document.document_id].document is not None
+                    and reusable[document.document_id].document_json
+                    == document_jsons[document.document_id]
+                    else _decode_snapshot_document(document_jsons[document.document_id])
+                ),
             ) for document, vector in rows
         }
         exact_cursor = (cursor.world_revision, cursor.deliberation_revision, cursor.ledger_sequence)

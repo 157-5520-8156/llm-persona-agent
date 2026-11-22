@@ -2287,6 +2287,13 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
         self, projection: LedgerProjection
     ) -> dict[str, tuple[str, ...] | None]:
         accounts = {account.account_id for account in projection.budget_accounts}
+        if (
+            len(projection.budget_accounts)
+            + len(projection.budget_reservations)
+            + len(projection.budget_settlements)
+            > MAX_SOURCE_REFS_PER_ITEM
+        ):
+            return {account_id: None for account_id in accounts}
         refs_by_account: dict[str, list[str]] = {account_id: [] for account_id in accounts}
         configuration_count: dict[str, int] = {account_id: 0 for account_id in accounts}
         reservation_accounts = {
@@ -3290,6 +3297,8 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
                     query.ledger_sequence,
                     type(exc).__name__,
                 )
+        recall_ms = (time.perf_counter() - domain_phase_started) * 1000
+        domain_phase_started = time.perf_counter()
         budget_authority_refs = self._budget_authority_refs(projection)
         budget_ms = (time.perf_counter() - domain_phase_started) * 1000
         after_domains = time.perf_counter()
@@ -3447,7 +3456,7 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
             **resolved,
         )
         _LOG.warning(
-            "world v2 Context resolve phases world=%s cursor=%s snapshot_ms=%.1f domains_ms=%.1f refs_ms=%.1f total_ms=%.1f required_refs=%d projection_events=%d recent_dialogue_ms=%.1f facts_ms=%.1f world_life_ms=%.1f memory_ms=%.1f budget_ms=%.1f",
+            "world v2 Context resolve phases world=%s cursor=%s snapshot_ms=%.1f domains_ms=%.1f refs_ms=%.1f total_ms=%.1f required_refs=%d projection_events=%d recent_dialogue_ms=%.1f facts_ms=%.1f world_life_ms=%.1f memory_ms=%.1f recall_ms=%.1f budget_ms=%.1f",
             query.world_id,
             query.ledger_sequence,
             (after_snapshot - started) * 1000,
@@ -3460,6 +3469,7 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
             fact_ms,
             world_life_ms,
             memory_ms,
+            recall_ms,
             budget_ms,
         )
         result = ResolvedContextResult(

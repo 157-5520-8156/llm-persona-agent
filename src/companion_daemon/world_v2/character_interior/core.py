@@ -1342,6 +1342,20 @@ class CharacterInterior:
                     limit=limit,
                 )
             )
+    def prune_expired_claims(
+        self,
+        *,
+        world_id: str,
+        before: datetime,
+        limit: int = 256,
+    ) -> int:
+        store = self._turn_store
+        if store is None:
+            return 0
+        prune = getattr(store, "prune_expired_claims", None)
+        if not callable(prune):
+            return 0
+        return int(prune(world_id=world_id, before=before, limit=limit))
     async def project(
         self,
         subject: InteriorStimulus | InteriorOpportunity,

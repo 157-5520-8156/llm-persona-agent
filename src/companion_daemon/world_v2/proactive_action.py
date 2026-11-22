@@ -487,7 +487,7 @@ def compile_proactive_self_history_advisories(
                   if e.event_type == "ClockAdvanced"), None)
     if clock is not None:
         source_refs.append(clock.event_id)
-    deduped_refs = tuple(dict.fromkeys(ref for ref in source_refs if ref))
+    deduped_refs = tuple(dict.fromkeys(ref for ref in source_refs if ref))[-32:]
     if not deduped_refs:
         return ()
     return (

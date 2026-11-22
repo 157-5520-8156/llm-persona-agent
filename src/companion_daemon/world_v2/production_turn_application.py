@@ -3189,6 +3189,33 @@ class WorldV2TurnApplication:
         }
     async def maintain_wal_once(self) -> SQLiteWalMaintenanceResult:
         return await asyncio.to_thread(self._ledger.maintain_wal_if_needed)
+    async def maintain_storage_once(
+        self,
+        *,
+        keep_replay_checkpoints: int = 2,
+        keep_outlook_operations: int = 64,
+        outlook_attempt_limit: int = 512,
+    ) -> dict[str, int]:
+        def _run() -> dict[str, int]:
+            pruned_checkpoints = 0
+            prune_ckpts = getattr(self._ledger, "prune_replay_checkpoints", None)
+            if callable(prune_ckpts):
+                pruned_checkpoints = int(prune_ckpts(keep_latest=keep_replay_checkpoints))
+            pruned_outlook_attempts = 0
+            ecology = getattr(self, "_life_ecology", None)
+            prune_attempts = getattr(ecology, "prune_outlook_attempts", None)
+            if callable(prune_attempts):
+                pruned_outlook_attempts = int(
+                    prune_attempts(
+                        keep_latest_operations=keep_outlook_operations,
+                        limit=outlook_attempt_limit,
+                    )
+                )
+            return {
+                "pruned_replay_checkpoints": pruned_checkpoints,
+                "pruned_outlook_attempts": pruned_outlook_attempts,
+            }
+        return await asyncio.to_thread(_run)
     def export_replay_evidence(self) -> ReplayEvidence:
         return self._ledger.export_replay_evidence()
     def _close_stores(self) -> None:

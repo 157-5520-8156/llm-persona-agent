@@ -7,8 +7,8 @@ from .schema_core import FrozenModel
 _INDEXES = OrderedDict()
 _LOCK = RLock()
 _MAX_INDEXES = 64
-_MAX_INDEX_ROWS = 250_000
-_MAX_RETAINED_ROWS = 1_000_000
+_MAX_INDEX_ROWS = 1_000_000
+_MAX_RETAINED_ROWS = 4_000_000
 _RETAINED_ROWS = 0
 _BUILD_AFTER_LOOKUPS = 4
 _BLOCK_SIZE = 1024
@@ -144,7 +144,12 @@ def _build_or_extend_chunked(
     for cand_rows, cand_idx, _ in reversed(_INDEXES.values()):
         if not isinstance(cand_idx, _ChunkedIndex) or cand_idx.attribute != attribute:
             continue
-        if cand_idx.sealed_len == sealed_len and cand_rows[:sealed_len] == rows[:sealed_len]:
+        if (
+            cand_idx.sealed_len == sealed_len
+            and len(cand_rows) >= sealed_len
+            and (sealed_len == 0 or (cand_rows[sealed_len - 1] == rows[sealed_len - 1] and cand_rows[0] == rows[0]))
+            and cand_rows[:sealed_len] == rows[:sealed_len]
+        ):
             sg = cand_idx.sealed_groups
             if need_groups and sg is None:
                 sealed_pairs = _extract_pairs(rows[:sealed_len], attribute)
@@ -168,6 +173,9 @@ def _build_or_extend_chunked(
         if (
             0 < cand_idx.sealed_len < sealed_len
             and sealed_len - cand_idx.sealed_len <= _BLOCK_SIZE * 4
+            and len(cand_rows) >= cand_idx.sealed_len
+            and cand_rows[cand_idx.sealed_len - 1] == rows[cand_idx.sealed_len - 1]
+            and cand_rows[0] == rows[0]
             and cand_rows[: cand_idx.sealed_len] == rows[: cand_idx.sealed_len]
         ):
             ext_pairs = _extract_pairs(rows[cand_idx.sealed_len : sealed_len], attribute)

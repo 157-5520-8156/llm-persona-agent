@@ -50,7 +50,7 @@ def pending_shared_private_invitation_advisories(projection) -> tuple:
                 dict.fromkeys(
                     plan.authority_origin.accepted_event_ref for plan in pending
                 )
-            ),
+            )[-32:],
             candidate_refs=tuple(item.candidate_ref for item in candidates),
             candidates=candidates,
             confidence_bp=6_000,

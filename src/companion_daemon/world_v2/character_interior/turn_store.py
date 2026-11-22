@@ -578,6 +578,37 @@ class _SQLiteCharacterInteriorTurnStore:
             except Exception:
                 self._connection.rollback()
                 raise
+    def prune_expired_claims(
+        self,
+        *,
+        world_id: str,
+        before: datetime,
+        limit: int = 256,
+    ) -> int:
+        before = _utc(before)
+        if limit < 1:
+            raise ValueError("CharacterInterior prune limit must be positive")
+        with self._database_write_lock, self._thread_lock:
+            self._connection.execute("BEGIN IMMEDIATE")
+            try:
+                changed = self._connection.execute(
+                    """DELETE FROM world_v2_character_interior_turns
+                       WHERE rowid IN (
+                           SELECT rowid FROM world_v2_character_interior_turns
+                           WHERE world_id = ?
+                             AND state = 'claimed'
+                             AND updated_at < ?
+                             AND lease_expires_at IS NOT NULL
+                             AND lease_expires_at < ?
+                           ORDER BY updated_at LIMIT ?
+                       )""",
+                    (world_id, before.isoformat(), before.isoformat(), limit),
+                )
+                self._connection.commit()
+                return int(changed.rowcount)
+            except Exception:
+                self._connection.rollback()
+                raise
     def close(self) -> None:
         with self._database_write_lock, self._thread_lock:
             self._connection.close()

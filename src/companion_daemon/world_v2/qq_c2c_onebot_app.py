@@ -1156,6 +1156,22 @@ async def _scheduler_loop(
             raise
         except Exception:
             logger.exception("World v2 QQ turn_store maintenance failed")
+        try:
+            maintain_storage_fn = getattr(host, "maintain_storage_once", None)
+            if callable(maintain_storage_fn):
+                storage_result = await maintain_storage_fn()
+                pruned_ckpts = int(storage_result.get("pruned_replay_checkpoints", 0))
+                pruned_attempts = int(storage_result.get("pruned_outlook_attempts", 0))
+                if pruned_ckpts > 0 or pruned_attempts > 0:
+                    logger.info(
+                        "world v2 QQ storage maintenance pruned_replay_checkpoints=%d pruned_outlook_attempts=%d",
+                        pruned_ckpts,
+                        pruned_attempts,
+                    )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("World v2 QQ storage maintenance failed")
         await asyncio.sleep(interval_seconds)
 def _event_request_is_authorized(
     request: Request,

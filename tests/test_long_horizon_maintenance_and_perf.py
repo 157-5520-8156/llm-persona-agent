@@ -1,0 +1,528 @@
+from __future__ import annotations
+
+import hashlib
+import sqlite3
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from threading import RLock
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+from companion_daemon.world_v2 import projection_lookup
+from companion_daemon.world_v2.character_interior.turn_store import (
+    _SQLiteCharacterInteriorTurnStore,
+)
+from companion_daemon.world_v2.ledger_context_resolver import (
+    LedgerProjectionContextResolver,
+    MAX_SOURCE_REFS_PER_ITEM,
+)
+from companion_daemon.world_v2.recall_index import (
+    FeatureHashRecallEmbedding,
+    RecallCursor,
+    RecallDocument,
+    RecallSourceBinding,
+    SQLiteRecallIndex,
+)
+from companion_daemon.world_v2.reducers import REDUCER_BUNDLE_VERSION
+from companion_daemon.world_v2.schemas import (
+    BudgetAccount,
+    BudgetReservation,
+    BudgetSettlement,
+    ClockObservation,
+    CommittedWorldEventRef,
+    WorldEvent,
+)
+from companion_daemon.world_v2.sqlite_ledger import SQLiteWorldLedger
+from companion_daemon.world_v2.upcasting import CURRENT_SCHEMA_VERSION
+from companion_daemon.world_v2.world_outlook_store import SQLiteWorldOutlookStore
+
+
+def _utc(hour: int = 10, day: int = 1) -> datetime:
+    return datetime(2026, 11, day, hour, 0, tzinfo=timezone.utc)
+
+
+def test_budget_authority_refs_o1_short_circuit_skips_event_ref_scan(monkeypatch):
+    """When budget entity count exceeds MAX_SOURCE_REFS_PER_ITEM, _budget_authority_refs
+    must return {account_id: None} in O(1) without scanning committed_world_event_refs."""
+    now = _utc()
+    account = BudgetAccount(
+        account_id="acct:chat",
+        category="chat",
+        window_id="win:2026-11",
+        limit=100_000,
+        spent=0,
+        reserved=0,
+        overrun=0,
+    )
+    reservations = tuple(
+        BudgetReservation(
+            reservation_id=f"res:{i}",
+            account_id="acct:chat",
+            action_id=f"act:{i}",
+            category="chat",
+            amount_limit=10,
+            state="settled",
+            settled_cost=5,
+        )
+        for i in range(MAX_SOURCE_REFS_PER_ITEM + 2)
+    )
+    settlements = tuple(
+        BudgetSettlement(
+            settlement_id=f"set:{i}",
+            reservation_id=f"res:{i}",
+            action_id=f"act:{i}",
+            result_id=f"result:{i}",
+            settlement_kind="terminal",
+            state="settled",
+            previous_cost=0,
+            cost_actual=5,
+            cost_delta=5,
+        )
+        for i in range(MAX_SOURCE_REFS_PER_ITEM + 2)
+    )
+    fake_refs = tuple(
+        CommittedWorldEventRef(
+            event_id=f"evt:{i}",
+            event_type="ClockAdvanced",
+            world_revision=i + 1,
+            payload_hash="a" * 64,
+            logical_time=now,
+        )
+        for i in range(12_000)
+    )
+    projection = SimpleNamespace(
+        budget_accounts=(account,),
+        budget_reservations=reservations,
+        budget_settlements=settlements,
+        committed_world_event_refs=fake_refs,
+        world_revision=12_000,
+    )
+
+    def _forbid_lookup_all(*args, **kwargs):
+        raise AssertionError("lookup_all must not be called when short-circuited")
+
+    monkeypatch.setattr(
+        "companion_daemon.world_v2.ledger_context_resolver.lookup_all",
+        _forbid_lookup_all,
+    )
+    resolver = LedgerProjectionContextResolver.__new__(LedgerProjectionContextResolver)
+    t0 = time.perf_counter()
+    result = resolver._budget_authority_refs(projection)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert result == {"acct:chat": None}
+    assert elapsed_ms < 5.0
+
+
+def test_projection_lookup_multi_year_bounds_and_chunked_extension():
+    assert projection_lookup._MAX_INDEX_ROWS >= 1_000_000
+    assert projection_lookup._MAX_RETAINED_ROWS >= 4_000_000
+    now = _utc()
+    refs = tuple(
+        CommittedWorldEventRef(
+            event_id=f"evt:{i}",
+            event_type="ObservationRecorded" if i % 5 == 0 else "ClockAdvanced",
+            world_revision=i + 1,
+            payload_hash="b" * 64,
+            logical_time=now,
+        )
+        for i in range(2500)
+    )
+    found_a = projection_lookup.lookup_all(refs, "event_type", "ObservationRecorded")
+    assert len(found_a) == 500
+    refs_ext = (
+        *refs,
+        CommittedWorldEventRef(
+            event_id="evt:2500",
+            event_type="ObservationRecorded",
+            world_revision=2501,
+            payload_hash="b" * 64,
+            logical_time=now,
+        ),
+    )
+    found_b = projection_lookup.lookup_all(refs_ext, "event_type", "ObservationRecorded")
+    assert len(found_b) == 501
+    assert projection_lookup.lookup_last(refs_ext, "event_id", "evt:2500") == refs_ext[-1]
+
+
+def test_sqlite_recall_index_reuses_unchanged_documents_and_vectors(tmp_path: Path):
+    db_path = tmp_path / "recall.sqlite"
+    index = SQLiteRecallIndex(
+        path=db_path,
+        world_id="world:test",
+        embedding=FeatureHashRecallEmbedding(),
+    )
+    try:
+        now = _utc()
+        docs = tuple(
+            RecallDocument(
+                document_id=f"doc:{i}",
+                memory_kind="episodic",
+                source_slice="recent_dialogue",
+                source_item_ref=f"dlg:{i}",
+                actor_ref="companion:zhizhi",
+                speaker_ref="companion:zhizhi",
+                subject_refs=("companion:zhizhi", "user:geoff"),
+                text=f"我们在梧桐树下聊了第 {i} 次天",
+                occurred_from=now + timedelta(minutes=i),
+                privacy_class="shareable",
+                authority="dialogue_record",
+                epistemic_scope="companion_expression_record",
+                source_world_revision=i + 1,
+                source_refs=(f"evt:{i}",),
+                source_bindings=(
+                    RecallSourceBinding(
+                        source_kind="committed_event",
+                        authority_type="ExpressionAccepted",
+                        ref=f"evt:{i}",
+                        source_world_revision=i + 1,
+                        immutable_hash="c" * 64,
+                    ),
+                ),
+            )
+            for i in range(40)
+        )
+        cursor1 = RecallCursor(world_revision=40, deliberation_revision=0, ledger_sequence=40)
+        r1 = index.rebuild(cursor=cursor1, documents=docs)
+        assert r1.document_count == 40
+        head_hash_1 = index._connection.execute(
+            "SELECT document_set_hash FROM world_v2_recall_index_heads WHERE world_id='world:test'"
+        ).fetchone()[0]
+
+        # Reconstruct fresh identical RecallDocument instances (different Python object ids)
+        docs_fresh = tuple(
+            RecallDocument.model_validate(doc.model_dump(mode="python")) for doc in docs
+        )
+        r2 = index.rebuild(cursor=cursor1, documents=docs_fresh)
+        assert r2.mode == "noop"
+        assert r2.sqlite_changes == 0
+
+        # Add 1 new doc at cursor2 — unchanged 40 docs must produce identical hash & minimal writes
+        doc_new = RecallDocument(
+            document_id="doc:40",
+            memory_kind="episodic",
+            source_slice="recent_dialogue",
+            source_item_ref="dlg:40",
+            actor_ref="companion:zhizhi",
+            speaker_ref="companion:zhizhi",
+            subject_refs=("companion:zhizhi", "user:geoff"),
+            text="傍晚去便利店买了桂花乌龙",
+            occurred_from=now + timedelta(minutes=40),
+            privacy_class="shareable",
+            authority="dialogue_record",
+            epistemic_scope="companion_expression_record",
+            source_world_revision=41,
+            source_refs=("evt:40",),
+            source_bindings=(
+                RecallSourceBinding(
+                    source_kind="committed_event",
+                    authority_type="ExpressionAccepted",
+                    ref="evt:40",
+                    source_world_revision=41,
+                    immutable_hash="d" * 64,
+                ),
+            ),
+        )
+        cursor2 = RecallCursor(world_revision=41, deliberation_revision=0, ledger_sequence=41)
+        r3 = index.rebuild(cursor=cursor2, documents=(*docs_fresh, doc_new))
+        assert r3.document_count == 41
+        assert r3.mode == "documents_changed"
+        head_hash_2 = index._connection.execute(
+            "SELECT document_set_hash FROM world_v2_recall_index_heads WHERE world_id='world:test'"
+        ).fetchone()[0]
+        assert head_hash_2 != head_hash_1
+    finally:
+        index.close()
+
+
+def test_sqlite_ledger_prune_replay_checkpoints_keeps_latest_and_drops_obsolete(tmp_path: Path):
+    db_path = tmp_path / "ledger.sqlite"
+    ledger = SQLiteWorldLedger(path=db_path, world_id="world:prune-test")
+    try:
+        t0 = _utc()
+        clock = ClockObservation(
+            schema_version=CURRENT_SCHEMA_VERSION,
+            world_id="world:prune-test",
+            tick_id="tick:init",
+            logical_time_from=t0 - timedelta(minutes=10),
+            logical_time_to=t0,
+            logical_time=t0,
+            created_at=t0,
+            reason="init",
+            trace_id="trace:init",
+            causation_id="cause:init",
+            correlation_id="corr:init",
+        )
+        ledger.commit(
+            (
+                WorldEvent.from_payload(
+                    schema_version=clock.schema_version,
+                    event_id="event:trigger:clock:tick:init",
+                    world_id="world:prune-test",
+                    event_type="ClockAdvanced",
+                    logical_time=t0,
+                    created_at=t0,
+                    actor="system:clock",
+                    source="test",
+                    trace_id=clock.trace_id,
+                    causation_id=clock.causation_id,
+                    correlation_id=clock.correlation_id,
+                    idempotency_key="clock:tick:init",
+                    payload=clock.model_dump(mode="json"),
+                ),
+            ),
+            expected_world_revision=0,
+            expected_deliberation_revision=0,
+        )
+        # Insert 5 synthetic checkpoints for current bundle + 2 for an obsolete bundle
+        blob = b"synthetic-checkpoint-payload"
+        blob_sha = hashlib.sha256(blob).hexdigest()
+        rows = []
+        for seq in (8192, 16384, 24576, 32768, 40960):
+            rows.append(
+                (
+                    "world:prune-test",
+                    CURRENT_SCHEMA_VERSION,
+                    REDUCER_BUNDLE_VERSION,
+                    seq,
+                    seq,
+                    0,
+                    f"evt:{seq}",
+                    "e" * 64,
+                    "epoch_bound",
+                    "{}",
+                    "{}",
+                    blob_sha,
+                    hashlib.sha256(f"ckpt:{seq}".encode()).hexdigest(),
+                    blob,
+                )
+            )
+        for seq in (8192, 16384):
+            rows.append(
+                (
+                    "world:prune-test",
+                    CURRENT_SCHEMA_VERSION,
+                    "world-v2-reducers.old",
+                    seq,
+                    seq,
+                    0,
+                    f"evt:old:{seq}",
+                    "f" * 64,
+                    "epoch_bound",
+                    "{}",
+                    "{}",
+                    blob_sha,
+                    hashlib.sha256(f"ckpt:old:{seq}".encode()).hexdigest(),
+                    blob,
+                )
+            )
+        ledger._persist_replay_checkpoints_best_effort_locked(rows)
+        pruned = ledger.prune_replay_checkpoints(keep_latest=2, blocking=True)
+        assert pruned == 5  # 3 old current-bundle + 2 obsolete-bundle
+
+        remaining = ledger._connection.execute(
+            """SELECT reducer_bundle_version, ledger_sequence
+               FROM replay_state_checkpoints
+               WHERE world_id = 'world:prune-test'
+               ORDER BY ledger_sequence"""
+        ).fetchall()
+        assert [(r[0], int(r[1])) for r in remaining] == [
+            (REDUCER_BUNDLE_VERSION, 32768),
+            (REDUCER_BUNDLE_VERSION, 40960),
+        ]
+        # Second call is a clean no-op
+        assert ledger.prune_replay_checkpoints(keep_latest=2, blocking=True) == 0
+    finally:
+        ledger.close()
+
+
+def test_world_outlook_prune_terminal_attempts_preserves_running_and_recent(tmp_path: Path):
+    db_path = tmp_path / "outlook.sqlite"
+    store = SQLiteWorldOutlookStore(
+        path=db_path, world_id="world:outlook-prune", actor_ref="companion:zhizhi"
+    )
+    try:
+        # 5 finished operations with attempts
+        for i in range(5):
+            op = f"refresh:done:{i}"
+            assert store.claim(op, kind="refresh", payload={"seq": i})
+            store.attempt(op, ordinal=0, payload={"raw": f"attempt-{i}"})
+            store.finish(op, state="accepted", payload={"seq": i, "ok": True})
+        # 1 running operation with attempts (must NEVER be pruned)
+        assert store.claim("refresh:running:0", kind="refresh", payload={"seq": 99})
+        store.attempt("refresh:running:0", ordinal=0, payload={"raw": "in-flight"})
+        # 3 terminal operations WITHOUT attempts (must NOT push attempt-bearing ops out of keep window)
+        for i in range(3):
+            op = f"offer:empty:{i}"
+            assert store.claim(op, kind="offer", payload={"seq": i})
+            store.finish(op, state="considered", payload={"seq": i})
+
+        pruned = store.prune_terminal_attempts(keep_latest_operations=2, limit=64)
+        assert pruned == 3  # done:0, done:1, done:2 removed; done:3, done:4, running:0 kept
+
+        assert store.attempts("refresh:done:0") == {}
+        assert store.attempts("refresh:done:1") == {}
+        assert store.attempts("refresh:done:2") == {}
+        assert store.attempts("refresh:done:3") == {0: {"raw": "attempt-3"}}
+        assert store.attempts("refresh:done:4") == {0: {"raw": "attempt-4"}}
+        assert store.attempts("refresh:running:0") == {0: {"raw": "in-flight"}}
+    finally:
+        store.close()
+
+
+def test_turn_store_prune_expired_claims_only_deletes_old_expired_claimed_rows(tmp_path: Path):
+    db_path = tmp_path / "turns.sqlite"
+    con = sqlite3.connect(str(db_path), isolation_level=None, check_same_thread=False)
+    _SQLiteCharacterInteriorTurnStore.create_schema(con)
+    store = _SQLiteCharacterInteriorTurnStore(
+        connection=con,
+        world_id="world:turns",
+        database_write_lock=RLock(),
+        thread_lock=RLock(),
+    )
+    now = _utc(day=20)
+    old_ts = (now - timedelta(days=10)).isoformat()
+    fresh_ts = (now - timedelta(hours=2)).isoformat()
+    future_ts = (now + timedelta(hours=2)).isoformat()
+
+    def _insert(turn_id: str, state: str, lease_expires_at: str | None, updated_at: str):
+        is_terminal = state == "terminal"
+        con.execute(
+            """INSERT INTO world_v2_character_interior_turns(
+                   world_id, actor_ref, inner_turn_id, phase, purpose,
+                   subject_ref, trigger_ref, cursor_json, request_hash,
+                   snapshot_id, snapshot_hash, capability_hash, state,
+                   lease_owner, lease_token, lease_expires_at, attempt_ordinal,
+                   authored_state_json, authored_state_hash,
+                   terminal_result_json, terminal_result_hash, updated_at
+               ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                "world:turns",
+                "companion:zhizhi",
+                turn_id,
+                "consider",
+                "inbound_turn",
+                "user:geoff",
+                f"evt:{turn_id}",
+                "{}",
+                "h" * 64,
+                "snap:1",
+                "s" * 64,
+                "c" * 64,
+                state,
+                None if is_terminal else "owner",
+                None if is_terminal else "tok",
+                None if is_terminal else lease_expires_at,
+                1,
+                None,
+                None,
+                "{}" if is_terminal else None,
+                "t" * 64 if is_terminal else None,
+                updated_at,
+            ),
+        )
+
+    _insert("stale-claimed", "claimed", old_ts, old_ts)
+    _insert("fresh-claimed", "claimed", future_ts, fresh_ts)
+    _insert("old-checkpointed", "checkpointed", old_ts, old_ts)
+    _insert("old-terminal", "terminal", old_ts, old_ts)
+
+    try:
+        pruned = store.prune_expired_claims(
+            world_id="world:turns",
+            before=now - timedelta(days=7),
+            limit=32,
+        )
+        assert pruned == 1
+        remaining = {
+            row[0]
+            for row in con.execute(
+                "SELECT inner_turn_id FROM world_v2_character_interior_turns"
+            ).fetchall()
+        }
+        assert remaining == {"fresh-claimed", "old-checkpointed", "old-terminal"}
+    finally:
+        store.close()
+
+
+def test_character_yaml_has_no_frozen_college_or_age_20_anchors():
+    cfg = yaml.safe_load(Path("configs/character.yaml").read_text(encoding="utf-8"))
+    for field in ("base_prompt", "personality", "speech"):
+        text = str(cfg.get(field) or "")
+        assert "在上海上学" not in text, f"frozen college anchor in {field}"
+        assert "现在在上海读书" not in text, f"frozen college anchor in {field}"
+        assert "二十岁女生" not in text, f"frozen age-20 anchor in {field}"
+
+
+def test_npc_relationship_advisories_cap_source_refs_to_resolved_metadata_limit():
+    """Long-horizon regression: accumulating 72+ shared NPC events across 3 NPCs must
+    never exceed MAX_SOURCE_REFS_PER_ITEM (32) in InnerAdvisoryProjection.source_refs."""
+    from companion_daemon.world_v2.npc_relationship_view import (
+        _cap_advisory_source_refs,
+        npc_relationship_advisories,
+    )
+
+    # 1. Direct round-robin newest-first cap across 3 NPC groups (30 + 25 + 20 = 75 refs)
+    g1 = tuple(f"evt:npc1:{i}" for i in range(30))
+    g2 = tuple(f"evt:npc2:{i}" for i in range(25))
+    g3 = tuple(f"evt:npc3:{i}" for i in range(20))
+    capped = _cap_advisory_source_refs((g1, g2, g3), limit=MAX_SOURCE_REFS_PER_ITEM)
+    assert len(capped) == MAX_SOURCE_REFS_PER_ITEM
+    assert len(set(capped)) == MAX_SOURCE_REFS_PER_ITEM
+    # Newest event of every represented NPC must be retained
+    assert "evt:npc1:29" in capped
+    assert "evt:npc2:24" in capped
+    assert "evt:npc3:19" in capped
+
+    # 2. Full npc_relationship_advisories call with 72 settled occurrences
+    now = _utc(day=20)
+    occurrences = []
+    for npc_idx in range(3):
+        for i in range(24):
+            ts = now - timedelta(hours=(24 - i))
+            occurrences.append(
+                SimpleNamespace(
+                    occurrence_id=f"occ:{npc_idx}:{i}",
+                    status="settled",
+                    participant_refs=("agent:companion", f"npc:friend-{npc_idx}"),
+                    settled_at=ts,
+                    activated_at=ts,
+                    settlement_event_ref=f"event:occ:{npc_idx}:{i}",
+                    trigger_ref=f"event:trig:{npc_idx}:{i}",
+                    location_ref="location:ecnu-dorm-room",
+                    visibility="private",
+                )
+            )
+    projection = SimpleNamespace(
+        logical_time=now,
+        committed_world_event_refs=tuple(
+            CommittedWorldEventRef(
+                event_id=occ.settlement_event_ref,
+                event_type="WorldOccurrenceSettled",
+                world_revision=idx + 1,
+                payload_hash="a" * 64,
+                logical_time=occ.settled_at,
+            )
+            for idx, occ in enumerate(occurrences)
+        ),
+        world_occurrences=tuple(occurrences),
+        experiences=(),
+        npcs=tuple(
+            SimpleNamespace(npc_id=f"friend-{k}", status="active") for k in range(3)
+        ),
+        relationship_states=(),
+        relationship_adjustments=(),
+        appraisals=(),
+        private_impressions=(),
+        facts=(),
+        plans=(),
+    )
+    advisories = npc_relationship_advisories(
+        projection, protagonist_actor_ref="agent:companion"
+    )
+    assert advisories
+    for adv in advisories:
+        assert 1 <= len(adv.source_refs) <= MAX_SOURCE_REFS_PER_ITEM
+
