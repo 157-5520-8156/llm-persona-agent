@@ -222,9 +222,40 @@ def _sanitize_tail_prose(value: object, *, max_len: int = 160) -> str:
     return text[:max_len].rstrip()
 
 
-def _format_recallable_palette_clause(recallable_msgs: object) -> str | None:
+def _sticker_label_map_from_capabilities(caps_obj: object) -> dict[str, str]:
+    labels: dict[str, str] = {}
+    if not isinstance(caps_obj, Mapping):
+        return labels
+    raw_stickers = caps_obj.get("sticker_options")
+    if isinstance(raw_stickers, (list, tuple)):
+        for opt in raw_stickers:
+            if not isinstance(opt, Mapping):
+                continue
+            oid = str(opt.get("option_id") or opt.get("id") or "").strip()
+            if not oid:
+                continue
+            raw_lbl = str(opt.get("label") or "").strip()
+            short = raw_lbl.split("[", 1)[0].strip() if raw_lbl else ""
+            if short:
+                labels[oid] = short[:16]
+    elif isinstance(raw_stickers, Mapping):
+        for oid, raw_lbl in raw_stickers.items():
+            if isinstance(oid, str) and oid.strip() and isinstance(raw_lbl, str):
+                short = raw_lbl.split("[", 1)[0].strip()
+                if short:
+                    labels[oid.strip()] = short[:16]
+    return labels
+
+
+def _format_recallable_palette_clause(
+    recallable_msgs: object,
+    *,
+    sticker_labels: Mapping[str, str] | None = None,
+) -> str | None:
     if not isinstance(recallable_msgs, (list, tuple)) or not recallable_msgs:
         return None
+    from .fuzzy_trace_hygiene import prettify_dialogue_history_text
+
     parts: list[str] = []
     for item in recallable_msgs[:3]:
         if not isinstance(item, Mapping):
@@ -232,7 +263,11 @@ def _format_recallable_palette_clause(recallable_msgs: object) -> str | None:
         mid = str(item.get("message_id") or "").strip().removeprefix("qq-message:")
         if not mid:
             continue
-        snippet = _sanitize_tail_prose(item.get("text") or "", max_len=16)
+        pretty_txt = prettify_dialogue_history_text(
+            str(item.get("text") or ""),
+            sticker_labels=sticker_labels,
+        )
+        snippet = _sanitize_tail_prose(pretty_txt, max_len=16)
         ago = item.get("sent_ago_seconds")
         ago_str = (
             f"({ago}秒前)"
@@ -943,9 +978,20 @@ def bounded_inbound_context(
         }
         dialogue["stable_turns"] = [row for i, row in enumerate(rows) if i not in own_indices or i in keep]
         omitted["older_companion_utterances"] = len(own) - len(keep)
+        sticker_labels = _sticker_label_map_from_capabilities(
+            result.get("expression_capabilities")
+        )
         if all_texts_by_id:
             conversation = materials.get("conversation")
             if isinstance(conversation, dict) and isinstance(conversation.get("entries"), list):
+                from .fuzzy_trace_hygiene import (
+                    apply_fuzzy_trace_live_window,
+                    fold_older_companion_multibubble_runs,
+                    measure_self_repetition,
+                    prettify_dialogue_history_line,
+                    prettify_dialogue_history_text,
+                )
+
                 restored_entries = []
                 for entry in conversation["entries"]:
                     if (
@@ -955,11 +1001,10 @@ def bounded_inbound_context(
                     ):
                         ref_id = entry["source_ref"]
                         prefix = entry["display_prefix"]
-                        text_val = all_texts_by_id[ref_id]
-                        if re.match(r"^\[CQ:recall,id=[A-Za-z0-9_-]{1,64}\]\Z", text_val.strip()):
-                            text_val = "[撤回了刚才发的一条消息]"
-                        elif text_val.strip() == "[CQ:poke]":
-                            text_val = "[戳了戳对方]"
+                        text_val = prettify_dialogue_history_text(
+                            all_texts_by_id[ref_id],
+                            sticker_labels=sticker_labels,
+                        )
                         line_text = prefix + text_val
                         if ref_id in dropped_texts_by_id:
                             m_days = re.search(r"(\d+)\s*天前", prefix)
@@ -987,11 +1032,10 @@ def bounded_inbound_context(
                         continue
                     else:
                         if isinstance(entry, dict) and isinstance(entry.get("line"), str):
-                            cleaned_line = re.sub(
-                                r"\[CQ:recall,id=[A-Za-z0-9_-]{1,64}\]",
-                                "[撤回了刚才发的一条消息]",
+                            cleaned_line = prettify_dialogue_history_line(
                                 entry["line"],
-                            ).replace("[CQ:poke]", "[戳了戳对方]")
+                                sticker_labels=sticker_labels,
+                            )
                             if cleaned_line != entry["line"]:
                                 entry = {**entry, "line": cleaned_line}
                         restored_entries.append(entry)
@@ -1000,12 +1044,7 @@ def bounded_inbound_context(
                     e["line"]
                     for e in restored_entries
                     if isinstance(e, dict) and isinstance(e.get("line"), str)
-                ][-24:]
-                from .fuzzy_trace_hygiene import (
-                    apply_fuzzy_trace_live_window,
-                    measure_self_repetition,
-                )
-
+                ][-36:]
                 companion_lines_for_ft = [
                     e["line"]
                     for e in restored_entries
@@ -1014,10 +1053,17 @@ def bounded_inbound_context(
                     and e["line"].startswith("我")
                 ]
                 rep_report = measure_self_repetition(companion_lines_for_ft)
+                folded_max_chars = 38 if rep_report.attenuation_level >= 0.55 else 56
+                live_lines = fold_older_companion_multibubble_runs(
+                    live_lines,
+                    keep_recent_turns=1,
+                    max_folded_chars=folded_max_chars,
+                )
                 live_lines = apply_fuzzy_trace_live_window(
                     live_lines,
                     working_memory_companion_bubbles=rep_report.working_memory_companion_bubbles,
-                )
+                    preserve_recent_minutes_folded=True,
+                )[-24:]
                 cur_msg = result.get("current_trigger_message")
                 if isinstance(cur_msg, dict) and live_lines:
                     result["current_trigger_message"] = {
@@ -1076,19 +1122,43 @@ def bounded_inbound_context(
     if isinstance(cur_msg_check, dict) and "live_chat_window" not in cur_msg_check:
         if raw_diag_rows_for_tail:
             from .contracts import _instant as _contract_instant, _rendered_conversation
+            from .fuzzy_trace_hygiene import (
+                apply_fuzzy_trace_live_window,
+                fold_older_companion_multibubble_runs,
+                measure_self_repetition,
+                prettify_dialogue_history_line,
+            )
 
+            sticker_labels_fb = _sticker_label_map_from_capabilities(
+                result.get("expression_capabilities")
+            )
             raw_lt_val = (
                 (snapshot.get("cursor") or {}).get("logical_time")
                 if isinstance(snapshot.get("cursor"), dict)
                 else snapshot.get("logical_time")
             )
-            fallback_lines = _rendered_conversation(
-                {"recent_dialogue": raw_diag_rows_for_tail[-24:]},
-                _contract_instant(raw_lt_val),
-            )
+            fallback_lines = [
+                prettify_dialogue_history_line(ln, sticker_labels=sticker_labels_fb)
+                for ln in _rendered_conversation(
+                    {"recent_dialogue": raw_diag_rows_for_tail[-36:]},
+                    _contract_instant(raw_lt_val),
+                )
+            ]
             if fallback_lines:
+                comp_fb = [ln for ln in fallback_lines if ln.startswith("我")]
+                rep_fb = measure_self_repetition(comp_fb)
+                fallback_lines = fold_older_companion_multibubble_runs(
+                    fallback_lines,
+                    keep_recent_turns=1,
+                    max_folded_chars=(38 if rep_fb.attenuation_level >= 0.55 else 56),
+                )
+                fallback_lines = apply_fuzzy_trace_live_window(
+                    fallback_lines,
+                    working_memory_companion_bubbles=rep_fb.working_memory_companion_bubbles,
+                    preserve_recent_minutes_folded=True,
+                )[-24:]
                 result["current_trigger_message"] = {
-                    "live_chat_window": fallback_lines[-24:],
+                    "live_chat_window": fallback_lines,
                     **cur_msg_check,
                 }
     def _companion_turns_after(cp_ts: datetime) -> int:
@@ -1593,13 +1663,17 @@ def bounded_inbound_context(
         "心里记挂的个人心愿/打算：",
         "近日亲历的具体经过：",
     )
+    from .fuzzy_trace_hygiene import prettify_dialogue_history_text as _pretty_decay_text
+
     recent_companion_for_decay: list[str] = [
-        str(r.get("text") or "").strip()
+        cleaned_txt
         for r in raw_diag_rows_for_tail
         if isinstance(r, dict)
         and r.get("speaker") == "companion"
         and isinstance(r.get("text"), str)
         and r.get("text", "").strip()
+        for cleaned_txt in (_pretty_decay_text(r["text"]),)
+        if cleaned_txt and not cleaned_txt.startswith("[")
     ][-6:]
     if not recent_companion_for_decay:
         cur_live = (
@@ -2032,7 +2106,10 @@ def bounded_inbound_context(
         photo_hints = getattr(friction_snap, "shareable_photo_hints", ()) or ()
         if photo_hints and caps_obj.get("media_request_mode") == "candidate_only":
             segments.append("手头可分享画面（设photo:true可附发）：" + " / ".join(photo_hints))
-        recall_clause = _format_recallable_palette_clause(recallable_msgs)
+        recall_clause = _format_recallable_palette_clause(
+            recallable_msgs,
+            sticker_labels=_sticker_label_map_from_capabilities(caps_obj),
+        )
         if recall_clause:
             segments.append(recall_clause)
         if not segments:
@@ -2410,7 +2487,12 @@ def bounded_inbound_context(
         if recallable_own_messages and isinstance(result.get("current_trigger_message"), dict):
             cur_for_rec = result["current_trigger_message"]
             existing_pal = cur_for_rec.get("qq_expressive_palette")
-            rec_clause = _format_recallable_palette_clause(recallable_own_messages)
+            rec_clause = _format_recallable_palette_clause(
+                recallable_own_messages,
+                sticker_labels=_sticker_label_map_from_capabilities(
+                    result.get("expression_capabilities")
+                ),
+            )
             if isinstance(existing_pal, str) and existing_pal and rec_clause and "recall_message_id" not in existing_pal:
                 result["current_trigger_message"] = {
                     **cur_for_rec,
@@ -2477,18 +2559,20 @@ def bounded_inbound_context(
     default_plugin_registry().run_present_hooks(result, materials)
     conv_obj = materials.get("conversation") if isinstance(materials, dict) else None
     if isinstance(conv_obj, dict) and isinstance(conv_obj.get("entries"), list):
+        from .fuzzy_trace_hygiene import prettify_dialogue_history_line
+
+        post_sticker_labels = _sticker_label_map_from_capabilities(
+            result.get("expression_capabilities")
+        )
         conv_obj["entries"] = [
             {
                 **entry,
-                "line": re.sub(
-                    r"\[CQ:recall,id=(?:qq-message:)?[A-Za-z0-9_-]{1,64}\]",
-                    "[撤回了刚才发的一条消息]",
+                "line": prettify_dialogue_history_line(
                     entry["line"],
-                ).replace("[CQ:poke]", "[戳了戳对方]"),
+                    sticker_labels=post_sticker_labels,
+                ),
             }
-            if isinstance(entry, dict)
-            and isinstance(entry.get("line"), str)
-            and ("[CQ:recall," in entry["line"] or "[CQ:poke]" in entry["line"])
+            if isinstance(entry, dict) and isinstance(entry.get("line"), str)
             else entry
             for entry in conv_obj["entries"]
         ]

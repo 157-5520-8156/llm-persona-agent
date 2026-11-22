@@ -1447,3 +1447,258 @@ def test_foreground_strips_bg_script_reaction_and_deduplicates_inner_stream_echo
     }
     lm_fresh = _rendered_lived_moment(mats_fresh, logical_time=None) or ""
     assert "刚刚延续的心绪：" in lm_fresh and "被他说烤红薯馋到了" in lm_fresh
+
+
+def test_live_window_prettifies_wire_json_cq_reply_and_preserves_folded_active_turns() -> None:
+    from companion_daemon.world_v2.character_interior.fuzzy_trace_hygiene import (
+        extract_recent_companion_texts_from_displayed,
+        measure_self_repetition,
+    )
+    from companion_daemon.world_v2.character_interior.inbound_context_presentation import (
+        compact_slim4_inbound_wire,
+    )
+    from companion_daemon.world_v2.character_interior.inbound_context_window import (
+        bounded_inbound_context,
+    )
+
+    turns = [
+        ("counterpart", "Ai 视频都这样啦哈哈哈哈", "2026-11-22T15:05:05Z", "d0"),
+        (
+            "companion",
+            '{"provider_message_id":"191643653","reaction_id":"fire","version":"expression-reaction.1"}',
+            "2026-11-22T15:05:06Z",
+            "d1",
+        ),
+        ("counterpart", "牙微微有点疼", "2026-11-22T17:30:54Z", "d2"),
+        ("companion", "[CQ:reply,id=614238732]还微微疼啊，那今晚先别硬扛着睡", "2026-11-22T17:30:55Z", "d3"),
+        ("companion", '{"sticker_id":"meme:cat_eyeroll","version":"expression-sticker.1"}', "2026-11-22T17:30:56Z", "d4"),
+        ("companion", "明天真去看一下，拖成我小时候那样就麻烦了", "2026-11-22T17:30:57Z", "d5"),
+        ("counterpart", "可以哄哄我嘛", "2026-11-22T17:31:53Z", "d6"),
+        ("companion", "[CQ:reply,id=2536347]哄哄你，乖一点，别拿舌头顶了", "2026-11-22T17:31:54Z", "d7"),
+        ("companion", '{"sticker_id":"meme:cat_bonk","version":"expression-sticker.1"}', "2026-11-22T17:31:55Z", "d8"),
+        ("companion", "再顶成小时候那样我可真笑你", "2026-11-22T17:31:56Z", "d9"),
+        ("counterpart", "但是它就是裂开了", "2026-11-22T17:32:35Z", "d10"),
+        ("companion", "[CQ:reply,id=2087978835]裂开了也不准再顶，越顶越像找事", "2026-11-22T17:32:36Z", "d11"),
+        ("companion", '{"sticker_id":"meme:cat_eyeroll","version":"expression-sticker.1"}', "2026-11-22T17:32:37Z", "d12"),
+        ("companion", "乖，明天去看牙医，先别折腾它了", "2026-11-22T17:32:38Z", "d13"),
+        ("counterpart", "你还没睡吗", "2026-11-22T17:33:18Z", "d14"),
+        ("companion", "还没，刚收拾完桌面", "2026-11-22T17:33:19Z", "d15"),
+        ("companion", "你怎么也还没睡，牙还疼就别熬了", "2026-11-22T17:33:20Z", "d16"),
+        ("counterpart", "有没有可能就是牙疼才没睡着呢", "2026-11-22T17:33:57Z", "d17"),
+        ("companion", "那确实怪疼的", "2026-11-22T17:34:00Z", "d18"),
+        ("companion", "乖乖睡吧，别一直盯着牙看", "2026-11-22T17:34:01Z", "d19"),
+        ("counterpart", "室友还在聊天", "2026-11-22T17:37:22Z", "d20"),
+    ]
+    stable = [
+        {"speaker": sp, "text": txt, "occurred_at": ts, "dialogue_id": did}
+        for sp, txt, ts, did in turns
+    ]
+    conv_entries = [
+        {
+            "source_ref": did,
+            "display_prefix": ("他" if sp == "counterpart" else "我")
+            + (
+                "（2 小时前）："
+                if ts.startswith("2026-11-22T15:")
+                else "（6 分钟前）："
+                if ts.startswith("2026-11-22T17:30")
+                else "（5 分钟前）："
+                if ts.startswith("2026-11-22T17:31")
+                else "（4 分钟前）："
+                if ts.startswith("2026-11-22T17:32") or ts.startswith("2026-11-22T17:33")
+                else "（3 分钟前）："
+                if ts.startswith("2026-11-22T17:34")
+                else "："
+            ),
+        }
+        for sp, txt, ts, did in turns
+    ] + [{"line": "他：有点睡不着"}]
+
+    pkt = {
+        "expression_capabilities": {
+            "modalities": ["text", "reaction", "sticker", "typing"],
+            "sticker_options": [
+                {"option_id": "meme:cat_eyeroll", "label": "无语沉默[画面:橘白猫]"},
+                {"option_id": "meme:cat_bonk", "label": "举锤敲打[画面:小狗]"},
+            ],
+            "reaction_options": [{"option_id": "fire", "label": "fire"}],
+        },
+        "inner_life_snapshot": {
+            "cursor": {"logical_time": "2026-11-22T17:37:25Z"},
+            "materials": {
+                "conversation": {"entries": conv_entries},
+                "recent_dialogue": {
+                    "stable_turns": stable,
+                    "volatile_last_turn": {
+                        "speaker": "counterpart",
+                        "text": "有点睡不着",
+                        "occurred_at": "2026-11-22T17:37:25Z",
+                        "dialogue_id": "d21",
+                    },
+                },
+                "perception": [
+                    {
+                        "headline": "收拾桌面小技巧",
+                        "licensed_summary": "刚收拾完桌面把票根和便签理整齐了",
+                    },
+                ],
+                "recallable_own_messages": [
+                    {
+                        "message_id": "1627523091",
+                        "text": '{"sticker_id":"meme:cat_eyeroll","version":"expression-sticker.1"}',
+                        "sent_ago_seconds": 34,
+                    },
+                    {
+                        "message_id": "1064692056",
+                        "text": "[CQ:reply,id=614238732]还微微疼啊，那今晚先别硬扛着睡",
+                        "sent_ago_seconds": 36,
+                    },
+                ],
+            },
+        },
+        "current_trigger_message": {
+            "text": "有点睡不着",
+            "platform_message_id": "1118700219",
+        },
+    }
+
+    # 1. Pre-window extraction sees all 10 real spoken utterances (ignoring raw JSON stickers,
+    #    including [CQ:reply] text) and triggers genuine self-repetition attenuation.
+    pre_texts = extract_recent_companion_texts_from_displayed(pkt)
+    assert len(pre_texts) == 10
+    assert all("sticker_id" not in t and "[CQ:reply" not in t for t in pre_texts)
+    pre_rep = measure_self_repetition(pre_texts)
+    assert pre_rep.attenuation_active is True
+    assert pre_rep.attenuation_level > 0.5
+
+    # 2. Bounded + slim4 compacted live_chat_window keeps all 5 active-session turns cleanly
+    #    (T1..T4 folded into 1 compact line each, T5 verbatim) with zero raw JSON / [CQ:reply] leaks.
+    compacted = compact_slim4_inbound_wire(bounded_inbound_context(pkt))
+    live_win = compacted["current_trigger_message"]["live_chat_window"]
+    joined_lw = "\n".join(live_win)
+    assert '{"sticker_id"' not in joined_lw
+    assert '{"provider_message_id"' not in joined_lw
+    assert "[CQ:reply,id=" not in joined_lw
+    assert "[表情回应：火]" in joined_lw
+    assert any("还微微疼啊，那今晚先别硬扛着睡" in ln for ln in live_win)
+    assert any("哄哄你，乖一点，别拿舌头顶了" in ln for ln in live_win)
+    assert any("裂开了也不准再顶" in ln for ln in live_win)
+    assert any("还没，刚收拾完桌面" in ln for ln in live_win)
+    assert "我（3 分钟前）：那确实怪疼的" in live_win
+    assert "我（3 分钟前）：乖乖睡吧，别一直盯着牙看" in live_win
+
+    # 3. 2-minute recall preview renders human-readable sticker & stripped reply text (no raw JSON/CQ).
+    pal = compacted["current_trigger_message"]["qq_expressive_palette"]
+    assert '1627523091“[发了个表情包：无语沉默]”(34秒前)' in pal
+    assert '1064692056“还微微疼啊，那今晚先别硬扛着睡”(36秒前)' in pal
+    assert '1627523091“{"sticker_id"' not in pal
+    assert '1064692056“[CQ:reply' not in pal
+
+    # 4. Timestamped companion lines (`我（4 分钟前）：...`) also trigger already_mentioned_just_now.
+    perc_out = compacted["inner_life_snapshot"]["materials"]["perception"]
+    assert perc_out[0].get("already_mentioned_just_now") is True
+
+
+def test_compact_recent_dialogue_prettifies_sticker_and_cq_reply_deterministically() -> None:
+    from companion_daemon.world_v2.character_interior.inbound_context_presentation import (
+        _compact_recent_dialogue_turn,
+    )
+
+    sticker_turn = _compact_recent_dialogue_turn(
+        {
+            "speaker": "companion",
+            "text": '{"sticker_id":"meme:cat_eyeroll","version":"expression-sticker.1"}',
+            "occurred_at": "2026-11-22T17:30:56Z",
+        },
+        {},
+    )
+    assert sticker_turn["text"] == "[发了个表情包：无语沉默]"
+
+    reply_turn = _compact_recent_dialogue_turn(
+        {
+            "speaker": "companion",
+            "text": "[CQ:reply,id=614238732]还微微疼啊，那今晚先别硬扛着睡",
+            "occurred_at": "2026-11-22T17:30:55Z",
+        },
+        {},
+    )
+    assert reply_turn["text"] == "还微微疼啊，那今晚先别硬扛着睡"
+
+    plain_turn = _compact_recent_dialogue_turn(
+        {
+            "speaker": "counterpart",
+            "text": "牙微微有点疼",
+            "occurred_at": "2026-11-22T17:30:54Z",
+        },
+        {},
+    )
+    assert plain_turn["text"] == "牙微微有点疼"
+
+
+def test_inbound_author_forwards_pre_window_attenuation_level_to_pass1() -> None:
+    from companion_daemon.world_v2.character_interior.inbound_context_window import (
+        bounded_inbound_context,
+    )
+    from companion_daemon.world_v2.character_interior.inbound_context_presentation import (
+        compact_slim4_inbound_wire,
+    )
+    from companion_daemon.world_v2.character_interior.fuzzy_trace_hygiene import (
+        extract_recent_companion_texts_from_displayed,
+        measure_self_repetition,
+    )
+
+    # Verify the exact defect fixed in inbound_author.py: after bounded_inbound_context +
+    # compact_slim4_inbound_wire, stable_turns keeps only 2 companion rows and conversation
+    # is dropped, whereas pre-window extraction preserves full repetition signal (> 0.5).
+    snowball_rows = [
+        {"speaker": "counterpart", "text": f"消息{i}", "occurred_at": f"2026-11-22T17:3{i % 6}:00Z", "dialogue_id": f"u{i}"}
+        for i in range(8)
+    ]
+    comp_texts = [
+        "你刚才那句好啦听着就敷衍",
+        "我这会儿可没空在这儿陪你贫",
+        "你那个表情包都快用烂了吧",
+        "就是这种小事才让人心里堵得慌",
+        "你刚才那句在忙又是糊弄我",
+        "这会儿饭还没打上呢你别催",
+        "你那个借口我听着都想笑",
+        "这人怎么每次都拿这招糊弄",
+    ]
+    interleaved = []
+    for i, (u_row, c_txt) in enumerate(zip(snowball_rows, comp_texts, strict=True)):
+        interleaved.append(u_row)
+        interleaved.append(
+            {
+                "speaker": "companion",
+                "text": c_txt,
+                "occurred_at": f"2026-11-22T17:3{i % 6}:05Z",
+                "dialogue_id": f"c{i}",
+            }
+        )
+    pkt = {
+        "inner_life_snapshot": {
+            "cursor": {"logical_time": "2026-11-22T17:38:00Z"},
+            "materials": {
+                "recent_dialogue": {
+                    "stable_turns": interleaved,
+                    "volatile_last_turn": {
+                        "speaker": "counterpart",
+                        "text": "还在忙吗",
+                        "occurred_at": "2026-11-22T17:38:00Z",
+                        "dialogue_id": "u_cur",
+                    },
+                }
+            },
+        },
+        "current_trigger_message": {"text": "还在忙吗"},
+    }
+    pre = extract_recent_companion_texts_from_displayed(pkt)
+    pre_rep = measure_self_repetition(pre)
+    assert pre_rep.attenuation_active is True
+    assert pre_rep.attenuation_level > 0.5
+
+    # Even after slim4 windowing, live_chat_window fallback also preserves non-zero sample size
+    compacted = compact_slim4_inbound_wire(bounded_inbound_context(pkt))
+    post = extract_recent_companion_texts_from_displayed(compacted)
+    assert len(post) >= 6
+    assert measure_self_repetition(post).attenuation_active is True

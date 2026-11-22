@@ -1779,6 +1779,7 @@ class _InboundCharacterAuthor:
             messages[0]["content"] = prompt(messages[0]["content"])
         reference_bindings = None
         displayed: dict[str, object] | None = None
+        pre_window_companion_texts: list[str] = []
         if not preserve_legacy_authoring:
             from ..model_context_reading import context_reading_scope, present_context_evidence
             displayed = json.loads(messages[1]["content"])
@@ -1794,10 +1795,12 @@ class _InboundCharacterAuthor:
             and self._character_interior_recall_delegate
             and request.visible_source_requirement_json is not None):
             from ..reference_wire import prepare_reference_view
+            from .fuzzy_trace_hygiene import extract_recent_companion_texts_from_displayed
             snapshot_view = displayed.get("inner_life_snapshot", {})
             material_view = snapshot_view.get("materials", {})
             if isinstance(material_view, dict) and material_view.get("contract") == "shared-string-view.1":
                 snapshot_view["materials"] = unpack_shared_strings(material_view)
+            pre_window_companion_texts = extract_recent_companion_texts_from_displayed(displayed)
             if self._inbound_context_window:
                 from .inbound_context_window import bounded_inbound_context
                 displayed = await self._bounded_inbound_context(displayed)
@@ -1846,9 +1849,13 @@ class _InboundCharacterAuthor:
             )
 
             base_user_content = str(messages[1].get("content") or "")
-            rep_report = measure_self_repetition(
-                extract_recent_companion_texts_from_displayed(displayed)
+            post_window_companion_texts = extract_recent_companion_texts_from_displayed(displayed)
+            rep_texts = (
+                pre_window_companion_texts
+                if len(pre_window_companion_texts) >= len(post_window_companion_texts)
+                else post_window_companion_texts
             )
+            rep_report = measure_self_repetition(rep_texts)
             _impulse_timeout = (
                 15.0
                 if getattr(provider, "provider", "") in {"openrouter", "qwen", "tokenhub"}

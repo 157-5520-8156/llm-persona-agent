@@ -995,7 +995,17 @@ def _compact_recent_dialogue_turn(item: object, ref_to_alias: Mapping[str, str])
     if "speaker" in item:
         out["speaker"] = item["speaker"]
     if "text" in item:
-        out["text"] = item["text"]
+        raw_txt = item["text"]
+        if isinstance(raw_txt, str):
+            stripped = raw_txt.strip()
+            if (stripped.startswith("{") and stripped.endswith("}")) or stripped.startswith("[CQ:"):
+                from .fuzzy_trace_hygiene import prettify_dialogue_history_text
+
+                out["text"] = prettify_dialogue_history_text(raw_txt)
+            else:
+                out["text"] = raw_txt
+        else:
+            out["text"] = raw_txt
     at = _short_iso_stamp(item.get("occurred_at"))
     if at:
         out["at"] = at
@@ -1288,9 +1298,13 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
                 if isinstance(cur_msg_box, Mapping):
                     lw = cur_msg_box.get("live_chat_window")
                     if isinstance(lw, list):
+                        from .fuzzy_trace_hygiene import _COMPANION_PREFIX_RE, _strip_speaker_prefix
+
                         for line in lw[-14:]:
-                            if isinstance(line, str) and line.startswith("我："):
-                                recent_self_chunks.append(line[2:])
+                            if isinstance(line, str) and _COMPANION_PREFIX_RE.match(line):
+                                body_chunk = _strip_speaker_prefix(line)
+                                if body_chunk:
+                                    recent_self_chunks.append(body_chunk)
                 if not recent_self_chunks:
                     rd_now = mats.get("recent_dialogue")
                     rd_entries = (

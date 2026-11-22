@@ -3,13 +3,139 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
+import json
 import re
 
 _CLEAN_SEGMENT_RE = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]+")
 _CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
 _COMPANION_PREFIX_RE = re.compile(r"^我(?:（[^）]*）)?：")
+_SPEAKER_PREFIX_RE = re.compile(r"^(?:我|他|她|对方)(?:（[^）]*）)?：")
+_ACTIVE_SESSION_COMPANION_PREFIX_RE = re.compile(r"^我(?:（\d+\s*(?:秒|分钟)前）)?：")
 _MEDIA_MARKER_RE = re.compile(r"：\[(?:一张|发了|语音|表情|撤回|戳了)")
+_PRESERVED_MEDIA_MARKER_RE = re.compile(r"：\[(?:一张|发了一张|语音|撤回|戳了)")
+_INLINE_EXPRESSION_MARKER_RE = re.compile(r"：\[(?:发了个表情包|表情回应)(?:[：:]|\])")
+_CQ_REPLY_PREFIX_RE = re.compile(r"^\[CQ:reply,id=(?:qq-message:)?[A-Za-z0-9_-]{1,64}\]\s*")
+_CQ_RECALL_RE = re.compile(r"^\[CQ:recall,id=(?:qq-message:)?[A-Za-z0-9_-]{1,64}\]\Z")
+_CQ_VOICE_PREFIX_RE = re.compile(r"^\[CQ:voice\]\s*")
+_VOICE_MARKER_PREFIX_RE = re.compile(r"^\[语音\]\s*")
 _REF_TOKEN_RE = re.compile(r"\[S\d+(?:\s*➔\s*S\d+)*\]")
+
+_REACTION_LABEL_ZH: dict[str, str] = {
+    "heart": "比心",
+    "haha": "笑哭",
+    "wow": "惊讶",
+    "sad": "难过",
+    "fire": "火",
+    "like": "点赞",
+    "star": "星星眼",
+    "bolt": "闪电",
+    "ok": "OK",
+    "clap": "鼓掌",
+    "hug": "抱抱",
+    "tear": "泪目",
+    "doge": "狗头",
+}
+_QQ_FACE_LABEL_ZH: dict[str, str] = {
+    "qq-face:1": "撇嘴",
+    "qq-face:5": "撇嘴",
+    "qq-face:6": "害羞",
+    "qq-face:13": "偷笑",
+    "qq-face:14": "微笑",
+    "qq-face:21": "可爱",
+    "qq-face:32": "疑问",
+    "qq-face:66": "爱心",
+    "qq-face:76": "赞",
+    "qq-face:179": "狗头",
+}
+
+
+@lru_cache(maxsize=1)
+def _builtin_sticker_labels() -> dict[str, str]:
+    labels: dict[str, str] = dict(_QQ_FACE_LABEL_ZH)
+    try:
+        from ..sticker_vault import BUILTIN_MEME_ENTRIES
+
+        for entry in BUILTIN_MEME_ENTRIES:
+            short = str(entry.label or "").split("[", 1)[0].strip()
+            if entry.option_id and short:
+                labels[entry.option_id] = short
+    except Exception:
+        pass
+    return labels
+
+
+def prettify_dialogue_history_text(
+    raw: str,
+    *,
+    sticker_labels: Mapping[str, str] | None = None,
+) -> str:
+    """Render stored outbound/inbound wire payloads into clean human-readable dialogue text.
+
+    Prevents raw transport JSON (`{"sticker_id":...}`, `{"reaction_id":...}`) and
+    raw `[CQ:reply,id=...]` prefixes from leaking into `live_chat_window`,
+    `recent_dialogue`, or 2-minute recall previews as artificial few-shot templates.
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    if _CQ_RECALL_RE.match(text):
+        return "[撤回了刚才发的一条消息]"
+    if text == "[CQ:poke]":
+        return "[戳了戳对方]"
+    if text.startswith("{") and text.endswith("}"):
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict):
+            sid = parsed.get("sticker_id")
+            if isinstance(sid, str) and sid.strip():
+                sid_clean = sid.strip()
+                label = ""
+                if sticker_labels and sid_clean in sticker_labels:
+                    label = str(sticker_labels[sid_clean]).strip()
+                if not label:
+                    label = _builtin_sticker_labels().get(sid_clean, "")
+                if not label:
+                    label = sid_clean.removeprefix("meme:").removeprefix("qq-face:")
+                return f"[发了个表情包：{label}]"
+            rid = parsed.get("reaction_id")
+            if isinstance(rid, str) and rid.strip():
+                rid_clean = rid.strip()
+                r_label = _REACTION_LABEL_ZH.get(rid_clean, rid_clean)
+                return f"[表情回应：{r_label}]"
+            if isinstance(parsed.get("recall_message_id"), str) and parsed["recall_message_id"].strip():
+                return "[撤回了刚才发的一条消息]"
+            if parsed.get("poke") is True:
+                return "[戳了戳对方]"
+    had_reply_prefix = False
+    if _CQ_REPLY_PREFIX_RE.match(text):
+        had_reply_prefix = True
+        text = _CQ_REPLY_PREFIX_RE.sub("", text, count=1).strip()
+        if not text:
+            return "[引用回复]"
+    if _CQ_VOICE_PREFIX_RE.match(text):
+        voice_body = _CQ_VOICE_PREFIX_RE.sub("", text, count=1).strip()
+        return f"[语音]{voice_body}" if voice_body else "[语音]"
+    if had_reply_prefix:
+        return text
+    return text
+
+
+def prettify_dialogue_history_line(
+    line: str,
+    *,
+    sticker_labels: Mapping[str, str] | None = None,
+) -> str:
+    raw = str(line or "")
+    m = _SPEAKER_PREFIX_RE.match(raw)
+    if not m:
+        return prettify_dialogue_history_text(raw, sticker_labels=sticker_labels)
+    prefix = m.group(0)
+    body = raw[len(prefix) :]
+    cleaned = prettify_dialogue_history_text(body, sticker_labels=sticker_labels)
+    return f"{prefix}{cleaned}" if cleaned else raw
 
 # Long-term reflection / prehistory clause prefixes that already live in
 # materials.memory_understandings / core_life_atlas / automatic_prefetch and
@@ -114,6 +240,21 @@ def _opening_stem(text: str) -> str:
     return ""
 
 
+def _clean_utterance_for_repetition(raw: str) -> str:
+    body = _strip_speaker_prefix(raw)
+    if not body or body.startswith("{"):
+        return ""
+    if _CQ_REPLY_PREFIX_RE.match(body):
+        body = _CQ_REPLY_PREFIX_RE.sub("", body, count=1).strip()
+    if _CQ_VOICE_PREFIX_RE.match(body):
+        body = _CQ_VOICE_PREFIX_RE.sub("", body, count=1).strip()
+    elif _VOICE_MARKER_PREFIX_RE.match(body):
+        body = _VOICE_MARKER_PREFIX_RE.sub("", body, count=1).strip()
+    if not body or body.startswith("[") or body.startswith("（") or body.startswith("{"):
+        return ""
+    return body
+
+
 def measure_self_repetition(companion_texts: Sequence[str]) -> SelfRepetitionReport:
     """Pure statistical, vocabulary-free lexical self-repetition detector.
 
@@ -124,10 +265,8 @@ def measure_self_repetition(companion_texts: Sequence[str]) -> SelfRepetitionRep
     cleaned = [
         body
         for raw in companion_texts
-        for body in (_strip_speaker_prefix(raw),)
+        for body in (_clean_utterance_for_repetition(raw),)
         if len(body) >= 4
-        and not body.startswith("[")
-        and not body.startswith("（")
     ]
     sample = cleaned[-20:]
     n = len(sample)
@@ -227,6 +366,8 @@ def apply_fuzzy_trace_live_window(
     live_lines: Sequence[str],
     *,
     working_memory_companion_bubbles: int = BASELINE_WORKING_MEMORY_COMPANION_BUBBLES,
+    preserve_recent_minutes_folded: bool = False,
+    active_session_companion_cap: int = BASELINE_WORKING_MEMORY_COMPANION_BUBBLES,
 ) -> list[str]:
     """Fuzzy-Trace working-memory attenuation for the volatile live chat window.
 
@@ -234,6 +375,12 @@ def apply_fuzzy_trace_live_window(
     newest working-memory companion bubbles verbatim, while omitting older
     companion verbatim echoes so Transformer induction heads stop re-copying
     stale surface-form verbal tics from earlier turns.
+
+    When ``preserve_recent_minutes_folded=True`` (after older multi-bubble turns
+    have already been folded into single compact lines), active-session lines
+    (within the past hour) are protected up to ``active_session_companion_cap``
+    so ongoing conversation turns are never erased into a wall of unanswered
+    counterpart messages while older hour/day-old echoes remain pruned.
     """
     lines = [str(line) for line in live_lines if isinstance(line, str) and line.strip()]
     if not lines:
@@ -247,6 +394,14 @@ def apply_fuzzy_trace_live_window(
     if len(companion_indices) <= keep_limit:
         return lines
     keep_companion = set(companion_indices[-keep_limit:])
+    if preserve_recent_minutes_folded:
+        active_cap = max(keep_limit, int(active_session_companion_cap))
+        active_indices = [
+            idx
+            for idx in companion_indices
+            if _ACTIVE_SESSION_COMPANION_PREFIX_RE.match(lines[idx])
+        ]
+        keep_companion.update(active_indices[-active_cap:])
     companion_set = set(companion_indices)
     return [
         line
@@ -265,7 +420,7 @@ def extract_recent_companion_texts_from_displayed(displayed: object) -> list[str
     def _add(raw: object) -> None:
         if not isinstance(raw, str):
             return
-        body = _strip_speaker_prefix(raw)
+        body = _clean_utterance_for_repetition(raw)
         if body and body not in seen:
             seen.add(body)
             texts.append(body)
@@ -291,8 +446,19 @@ def extract_recent_companion_texts_from_displayed(displayed: object) -> list[str
             if isinstance(rd.get("volatile_last_turn"), dict):
                 rows.append(rd["volatile_last_turn"])
         for row in rows:
-            if isinstance(row, dict) and row.get("speaker") == "companion":
+            if (
+                isinstance(row, dict)
+                and row.get("speaker") == "companion"
+                and row.get("delivery_state") != "unknown"
+            ):
                 _add(row.get("text"))
+    cur_msg = displayed.get("current_trigger_message")
+    if isinstance(cur_msg, dict) and isinstance(cur_msg.get("live_chat_window"), list):
+        for line in cur_msg["live_chat_window"]:
+            if isinstance(line, str) and _COMPANION_PREFIX_RE.match(line):
+                body = _strip_speaker_prefix(line)
+                for seg in body.split(" / "):
+                    _add(seg)
     return texts
 
 
@@ -426,30 +592,54 @@ def fold_older_companion_multibubble_runs(
     live_lines: Sequence[str],
     *,
     keep_recent_turns: int = 1,
-    max_folded_chars: int = 48,
+    max_folded_chars: int = 56,
 ) -> list[str]:
     """Fold older multi-bubble companion runs into single compact lines.
 
     Breaks Channel-1 multi-bubble verbosity drag (where 95%+ multi-bubble history
     pulls the next turn into 3-5 bubbles) while preserving 100% of counterpart
-    lines, 100% of media markers, and the newest ``keep_recent_turns`` companion
-    turns verbatim.
+    lines, 100% of photo/voice/recall/poke markers, and the newest
+    ``keep_recent_turns`` companion turns verbatim. Interleaved sticker/reaction
+    lines inside older text runs fold cleanly into the run instead of splitting
+    the turn or leaking raw JSON/sticker-every-turn templates.
     """
     lines = [str(line) for line in live_lines if isinstance(line, str) and line.strip()]
     if not lines:
         return []
 
     def _is_foldable_companion(line: str) -> bool:
-        return bool(_COMPANION_PREFIX_RE.match(line)) and not bool(_MEDIA_MARKER_RE.search(line))
+        return bool(_COMPANION_PREFIX_RE.match(line)) and not bool(
+            _PRESERVED_MEDIA_MARKER_RE.search(line)
+        )
 
-    # Identify contiguous foldable companion runs (each run ~= one companion turn)
+    def _is_inline_expr_or_raw_json(line: str) -> bool:
+        if _INLINE_EXPRESSION_MARKER_RE.search(line):
+            return True
+        body = _strip_speaker_prefix(line)
+        return body.startswith("{") and body.endswith("}")
+
+    def _turn_time_bucket(line: str) -> str:
+        m = _COMPANION_PREFIX_RE.match(line)
+        if not m:
+            return ""
+        prefix = m.group(0)
+        if "天前" in prefix or "小时前" in prefix:
+            return prefix
+        return "recent"
+
+    # Identify contiguous foldable companion runs (splitting across distinct day/hour buckets)
     runs: list[tuple[int, int]] = []
     idx = 0
     n = len(lines)
     while idx < n:
         if _is_foldable_companion(lines[idx]):
             start = idx
-            while idx < n and _is_foldable_companion(lines[idx]):
+            bucket = _turn_time_bucket(lines[idx])
+            while (
+                idx < n
+                and _is_foldable_companion(lines[idx])
+                and _turn_time_bucket(lines[idx]) == bucket
+            ):
                 idx += 1
             runs.append((start, idx))
         else:
@@ -477,16 +667,19 @@ def fold_older_companion_multibubble_runs(
             end = fold_by_start[cursor]
             m_prefix = _COMPANION_PREFIX_RE.match(lines[cursor])
             prefix = m_prefix.group(0) if m_prefix else "我："
-            bodies = [
+            text_bodies = [
                 _strip_speaker_prefix(lines[pos])
                 for pos in range(cursor, end)
-                if _strip_speaker_prefix(lines[pos])
+                if not _is_inline_expr_or_raw_json(lines[pos])
+                and _strip_speaker_prefix(lines[pos])
             ]
-            if bodies:
-                joined = " / ".join(bodies)
+            if text_bodies:
+                joined = " / ".join(text_bodies)
                 if len(joined) > max_folded_chars:
                     joined = joined[: max_folded_chars - 1].rstrip(" /，、。") + "…"
                 out.append(f"{prefix}{joined}")
+            else:
+                out.append(lines[end - 1])
             cursor = end
         else:
             out.append(lines[cursor])
@@ -852,8 +1045,13 @@ def enforce_single_place_slim4_hygiene(packet: dict[str, object]) -> dict[str, o
                 cur_copy.pop("current_inner_moment", None)
         live_win = cur_copy.get("live_chat_window")
         if isinstance(live_win, list) and live_win:
+            prettified_win = [
+                prettify_dialogue_history_line(line)
+                for line in live_win
+                if isinstance(line, str) and line.strip()
+            ]
             cur_copy["live_chat_window"] = fold_older_companion_multibubble_runs(
-                live_win,
+                prettified_win,
                 keep_recent_turns=1,
             )
         result["current_trigger_message"] = cur_copy
@@ -1045,4 +1243,6 @@ __all__ = [
     "measure_self_repetition",
     "measure_world_texture_health",
     "normalize_legacy_surface_brackets",
+    "prettify_dialogue_history_line",
+    "prettify_dialogue_history_text",
 ]
