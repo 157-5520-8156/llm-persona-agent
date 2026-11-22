@@ -583,6 +583,13 @@ def test_zero_example_im_medium_and_plain_memo_cold_writer_invariants():
     # Cold-Writer memory consolidation must guide plain concise memos, not 3-act essays
     assert "像给自己记备忘" in UNDERSTANDING_INSTRUCTION
     assert "因果心境弧线" not in UNDERSTANDING_INSTRUCTION
+    # Pass 1 flash slots must never bias normal chat into combative snark ("顶嘴机")
+    from companion_daemon.world_v2.character_interior.unified_pre_impulse import (
+        _PASS1_UNIFIED_FLASH_SUFFIX,
+    )
+    assert "反将一军" not in _PASS1_UNIFIED_FLASH_SUFFIX
+    assert "不当操心保姆" not in _PASS1_UNIFIED_FLASH_SUFFIX
+    assert "顺着对方的话自然接茬" in _PASS1_UNIFIED_FLASH_SUFFIX
 
 
 
