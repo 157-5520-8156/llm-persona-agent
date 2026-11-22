@@ -24,7 +24,7 @@ _PASS1_UNIFIED_FLASH_SUFFIX = (
 )
 
 _PASS1_NO_TOOL_OVERRIDE = (
-    "【步骤覆盖】现在只是开口前的一闪念草稿，不要调用任何函数或工具。"
+    "【步骤覆盖】现在只是开口前的一闪念草稿，不要调用任何函数或工具，也不要输出 result_kind 或 payload_json。"
     '请直接用纯文本回复上面要求的 JSON：{"flashes":[{"thought":"...","p":...,"shape":"..."},...]}'
 )
 
@@ -66,6 +66,15 @@ def _parse_unified_flashes(raw: str) -> list[UnifiedImpulseFlash]:
     if not isinstance(parsed, dict):
         return []
     raw_flashes = parsed.get("flashes")
+    if raw_flashes is None and "payload_json" in parsed:
+        pj = parsed.get("payload_json")
+        if isinstance(pj, str):
+            try:
+                pj = json.loads(pj)
+            except json.JSONDecodeError:
+                pj = None
+        if isinstance(pj, dict):
+            raw_flashes = pj.get("flashes")
     if not isinstance(raw_flashes, list):
         return []
     out: list[UnifiedImpulseFlash] = []

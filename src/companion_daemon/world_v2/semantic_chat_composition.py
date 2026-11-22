@@ -14,6 +14,7 @@ from companion_daemon.config import Settings
 from companion_daemon.llm import (
     DeepSeekChatModel,
     OpenAICompatibleChatModel,
+    OpenRouterCharacterChatModel,
     ProviderCapacityGate,
     QwenChatModel,
     text_endpoint_capacity_marker_path,
@@ -730,7 +731,11 @@ def build_semantic_chat_composition(
         debug_key=settings.deepseek_debug_api_key,
     )
     use_qwen_character = settings.world_v2_character_provider == "qwen"
+    use_openrouter_character = settings.world_v2_character_provider == "openrouter"
     effective_qwen_key = (settings.qwen_api_key or "").strip() if use_qwen_character else ""
+    effective_openrouter_key = (
+        (settings.openrouter_api_key or "").strip() if use_openrouter_character else ""
+    )
     if flash_model is None:
         if use_qwen_character:
             if not effective_qwen_key:
@@ -746,6 +751,20 @@ def build_semantic_chat_composition(
                 raise ValueError("configured qwen character provider requires an HTTP endpoint")
             if qwen_ep.username or qwen_ep.password or qwen_ep.query or qwen_ep.fragment:
                 raise ValueError("configured qwen endpoint cannot embed credentials or query")
+        elif use_openrouter_character:
+            if not effective_openrouter_key:
+                raise ValueError(
+                    "configured openrouter character provider requires OPENROUTER_API_KEY"
+                )
+            if not settings.world_v2_character_model.strip():
+                raise ValueError(
+                    "configured openrouter character provider requires WORLD_V2_CHARACTER_MODEL"
+                )
+            or_ep = urlsplit(settings.openrouter_base_url)
+            if or_ep.scheme not in {"http", "https"} or not or_ep.hostname:
+                raise ValueError("configured openrouter character provider requires an HTTP endpoint")
+            if or_ep.username or or_ep.password or or_ep.query or or_ep.fragment:
+                raise ValueError("configured openrouter endpoint cannot embed credentials or query")
         elif not effective_deepseek_key:
             raise ValueError(
                 "production CharacterInterior requires an explicit character model "
@@ -801,6 +820,30 @@ def build_semantic_chat_composition(
             )
             flash_model = provider_flash
             owned.append(provider_flash)
+        elif use_openrouter_character:
+            provider_only = tuple(
+                p.strip()
+                for p in (settings.world_v2_character_openrouter_provider_only or "").split(",")
+                if p.strip()
+            )
+            req_carrier = settings.world_v2_character_tool_result_carrier
+            resolved_carrier = (
+                "json_object"
+                if (req_carrier == "auto" and any(p.lower() == "baidu" for p in provider_only))
+                else ("native" if req_carrier == "auto" else req_carrier)
+            )
+            provider_flash = OpenRouterCharacterChatModel(
+                api_key=effective_openrouter_key,
+                base_url=settings.openrouter_base_url,
+                model=settings.world_v2_character_model.strip(),
+                provider_only=provider_only,
+                allow_fallbacks=False,
+                tool_result_carrier=resolved_carrier,
+                max_completion_tokens=4_096,
+                usage_observer=usage_observer,
+            )
+            flash_model = provider_flash
+            owned.append(provider_flash)
         elif effective_deepseek_key:
             provider_flash = DeepSeekChatModel(
                 api_key=effective_deepseek_key,
@@ -818,6 +861,7 @@ def build_semantic_chat_composition(
         thinking_model is None
         and auto_flash
         and not use_qwen_character
+        and not use_openrouter_character
         and effective_deepseek_key
         and settings.deepseek_character_thinking_enabled
     ):

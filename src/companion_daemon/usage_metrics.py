@@ -156,6 +156,16 @@ HERMES_4_405B_PRICE = ModelPrice(
     cache_miss_usd_per_million=1.00,
     output_usd_per_million=3.00,
 )
+DEEPSEEK_V32_OPENROUTER_BAIDU_PRICE = ModelPrice(
+    model="deepseek/deepseek-v3.2",
+    version="openrouter-baidu-fp8-2026-11-22",
+    cache_hit_usd_per_million=0.028,
+    cache_miss_usd_per_million=0.28,
+    output_usd_per_million=0.42,
+    cache_hit_cny_per_million=0.20,
+    cache_miss_cny_per_million=2.00,
+    output_cny_per_million=3.00,
+)
 QWEN_PLUS_PRICE = ModelPrice(
     model="qwen/qwen-plus",
     version="qwen-2026-07-15",
@@ -290,6 +300,8 @@ MODEL_PRICES: Mapping[str, ModelPrice] = {
     GPT_5_6_LUNA_PRICE.model: GPT_5_6_LUNA_PRICE,
     HERMES_4_70B_PRICE.model: HERMES_4_70B_PRICE,
     HERMES_4_405B_PRICE.model: HERMES_4_405B_PRICE,
+    DEEPSEEK_V32_OPENROUTER_BAIDU_PRICE.model: DEEPSEEK_V32_OPENROUTER_BAIDU_PRICE,
+    "deepseek-v3.2": DEEPSEEK_V32_OPENROUTER_BAIDU_PRICE,
     QWEN_PLUS_PRICE.model: QWEN_PLUS_PRICE,
     "qwen-plus": QWEN_PLUS_PRICE,
     QWEN_3_5_PLUS_PRICE.model: QWEN_3_5_PLUS_PRICE,
@@ -373,7 +385,7 @@ def billed_output_tokens(completion_tokens: int, reasoning_tokens: int = 0) -> i
     return max(completion, reasoning)
 def _deepseek_family(model: str) -> str | None:
     lowered = (model or "").strip().casefold()
-    if "deepseek" not in lowered:
+    if "deepseek" not in lowered or "v3.2" in lowered:
         return None
     if "pro" in lowered and "flash" not in lowered:
         return "pro"

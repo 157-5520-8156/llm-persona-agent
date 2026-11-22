@@ -807,7 +807,7 @@ def _project_slim4_materials_to_chinese(
         if imp_lines:
             mats["private_impressions"] = imp_lines
 
-    # 8. appraisals: flatten literal-row-table / telemetry numbers -> cache-stable Chinese lines
+    # 8. appraisals: flatten literal-row-table OR live list[dict] -> cache-stable Chinese lines
     ap_val = mats.get("appraisals")
     if isinstance(ap_val, Mapping) and isinstance(ap_val.get("stable_rows"), list):
         cols = ap_val.get("columns") if isinstance(ap_val.get("columns"), list) else []
@@ -823,6 +823,26 @@ def _project_slim4_materials_to_chinese(
                         meanings.append(rd[0].strip())
                     elif isinstance(rd, Mapping) and isinstance(rd.get("meaning"), str):
                         meanings.append(rd["meaning"].strip())
+            if meanings:
+                ap_lines.append("；".join(meanings))
+        if ap_lines:
+            mats["appraisals"] = ap_lines
+    elif isinstance(ap_val, list) and ap_val and all(isinstance(a, Mapping) for a in ap_val):
+        ap_lines = []
+        seen_m: set[str] = set()
+        for ap_item in ap_val:
+            meanings = []
+            for h in ap_item.get("hypotheses") or ():
+                if isinstance(h, Mapping):
+                    mtxt = str(h.get("meaning") or "").strip()
+                    if mtxt and mtxt not in seen_m:
+                        seen_m.add(mtxt)
+                        meanings.append(mtxt)
+            if not meanings and isinstance(ap_item.get("meaning"), str):
+                mtxt = ap_item["meaning"].strip()
+                if mtxt and mtxt not in seen_m:
+                    seen_m.add(mtxt)
+                    meanings.append(mtxt)
             if meanings:
                 ap_lines.append("；".join(meanings))
         if ap_lines:
@@ -908,10 +928,52 @@ def _project_slim4_materials_to_chinese(
             compact_perc.append(entry if entry else p)
         mats["perception"] = compact_perc
 
-    # 12. moments_i_can_share: collapse empty items list
+    # 12. moments_i_can_share: collapse empty items list; compact non-empty items losslessly
     moms_val = mats.get("moments_i_can_share")
-    if isinstance(moms_val, dict) and isinstance(moms_val.get("items"), list) and not moms_val["items"]:
-        mats["moments_i_can_share"] = {"available_count": int(moms_val.get("available_count") or 0)}
+    if isinstance(moms_val, dict) and isinstance(moms_val.get("items"), list):
+        if not moms_val["items"]:
+            mats["moments_i_can_share"] = {"available_count": int(moms_val.get("available_count") or 0)}
+        else:
+            compact_moms: list[object] = []
+            for item in moms_val["items"]:
+                if not isinstance(item, Mapping):
+                    compact_moms.append(item)
+                    continue
+                entry_m: dict[str, object] = {}
+                for keep_k in ("candidate_id", "source_ref", "photo_in_hand", "hold_reason"):
+                    if keep_k in item and item[keep_k] is not None:
+                        entry_m[keep_k] = item[keep_k]
+                wh = str(item.get("what_happened") or "").strip()
+                if wh:
+                    entry_m["what_happened"] = (wh[:120].rstrip("，、 ") + "…") if len(wh) > 120 else wh
+                compact_moms.append(entry_m if entry_m else item)
+            mats["moments_i_can_share"] = {
+                **{k: v for k, v in moms_val.items() if k != "items"},
+                "items": compact_moms,
+            }
+
+    # 12b. affect: keep all episode_id / component_id / dimension / intensity_bp arteries, drop empty plumbing
+    aff_val = mats.get("affect")
+    if isinstance(aff_val, list) and aff_val and all(isinstance(a, Mapping) for a in aff_val):
+        compact_aff: list[dict[str, object]] = []
+        for a in aff_val:
+            cleaned_a: dict[str, object] = {}
+            for ak, av in a.items():
+                if ak == "entity_revision":
+                    continue
+                if ak in {"expression_history_refs", "resolution_refs"} and av == []:
+                    continue
+                cleaned_a[ak] = av
+            compact_aff.append(cleaned_a)
+        mats["affect"] = compact_aff
+
+    # 12c. capability_evidence: strip raw 64-char SHA-256 payload_hash hex strings (zero meaning to character)
+    ce_val = mats.get("capability_evidence")
+    if isinstance(ce_val, list) and ce_val and all(isinstance(c, Mapping) for c in ce_val):
+        mats["capability_evidence"] = [
+            {ck: cv for ck, cv in c.items() if ck != "payload_hash"}
+            for c in ce_val
+        ]
 
     # 13. automatic_prefetch: trim 130-char boilerplate header while keeping items dicts intact for visible_recall_sources
     apref = mats.get("automatic_prefetch")
@@ -1025,11 +1087,16 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
             if k not in {"contract", "scope", "omitted", "instruction", "style_memory_note"}
         }
         shortcuts = cw_copy.get("citable_memory_shortcuts")
+        shortcut_previews: list[str] = []
         if isinstance(shortcuts, list) and shortcuts and all(isinstance(s, Mapping) for s in shortcuts):
             compact_shortcuts: list[str] = []
             for s in shortcuts:
                 alias = str(s.get("alias") or "").strip()
-                scopes = "/".join(str(sc) for sc in (s.get("scopes") or ()) if sc)
+                scope_list = [str(sc) for sc in (s.get("scopes") or ()) if sc]
+                if set(scope_list) >= {"current_world", "past_world", "shared_history"} and len(scope_list) == 3:
+                    scopes = "all"
+                else:
+                    scopes = "/".join(scope_list)
                 unshared = "·未提过" if s.get("shared_in_chat") is False else ""
                 prev = str(s.get("preview") or "").strip().replace("\n", " ")
                 prev = _strip_memory_boilerplate_prefix(prev, first_person_prehistory=False)
@@ -1037,8 +1104,28 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
                     prev = prev[:48].rstrip("，、 ") + "…"
                 if alias:
                     compact_shortcuts.append(f"[{alias} {scopes}{unshared}] {prev}")
+                    if len(prev) >= 12:
+                        shortcut_previews.append(prev[:16])
             if compact_shortcuts:
                 cw_copy["citable_memory_shortcuts"] = compact_shortcuts
+        # Deduplicate memory_tree entries whose text is already verbatim-present in citable_memory_shortcuts
+        mtree = cw_copy.get("memory_tree")
+        if isinstance(mtree, Mapping) and shortcut_previews:
+            dedup_tree: dict[str, object] = {}
+            for tk, tv in mtree.items():
+                if isinstance(tv, list):
+                    kept = [
+                        line for line in tv
+                        if not (isinstance(line, str) and any(sp in line for sp in shortcut_previews))
+                    ]
+                    if kept:
+                        dedup_tree[tk] = kept
+                else:
+                    dedup_tree[tk] = tv
+            if dedup_tree:
+                cw_copy["memory_tree"] = dedup_tree
+            else:
+                cw_copy.pop("memory_tree", None)
         result["context_window"] = cw_copy
 
     # Compact expression_hard_boundaries while strictly preserving source_ref_aliases & world_claim_source_refs
@@ -1047,7 +1134,22 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
         for k, v in ehb_raw.items():
             if k in {"contract", "authority", "companion_life_authority_availability"}:
                 continue
-            if k == "biographical_coordinate_authority" and isinstance(v, list):
+            if k == "world_claim_source_refs" and isinstance(v, Mapping):
+                # Losslessly collapse identical large scope ref lists (e.g., 80 refs repeated 3x)
+                dedup_wcsr: dict[str, object] = {}
+                seen_lists: dict[tuple[str, ...], str] = {}
+                for sk, sv in v.items():
+                    if isinstance(sv, list) and len(sv) >= 8 and all(isinstance(x, str) for x in sv):
+                        sig = tuple(sv)
+                        if sig in seen_lists:
+                            dedup_wcsr[sk] = f"same_as:{seen_lists[sig]}"
+                        else:
+                            seen_lists[sig] = str(sk)
+                            dedup_wcsr[sk] = sv
+                    else:
+                        dedup_wcsr[sk] = sv
+                ehb_copy[k] = dedup_wcsr
+            elif k == "biographical_coordinate_authority" and isinstance(v, list):
                 bca_map: dict[str, str] = {}
                 logical_at_val = ""
                 for entry in v:

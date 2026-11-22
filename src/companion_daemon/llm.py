@@ -906,6 +906,8 @@ _SHARED_DEEPSEEK_CIRCUIT: ProviderCircuitBreaker | None = None
 _SHARED_DEEPSEEK_CIRCUIT_LOCK = Lock()
 _SHARED_QWEN_CIRCUIT: ProviderCircuitBreaker | None = None
 _SHARED_QWEN_CIRCUIT_LOCK = Lock()
+_SHARED_OPENROUTER_CIRCUIT: ProviderCircuitBreaker | None = None
+_SHARED_OPENROUTER_CIRCUIT_LOCK = Lock()
 def shared_deepseek_circuit_breaker() -> ProviderCircuitBreaker:
     global _SHARED_DEEPSEEK_CIRCUIT
     with _SHARED_DEEPSEEK_CIRCUIT_LOCK:
@@ -918,6 +920,12 @@ def shared_qwen_circuit_breaker() -> ProviderCircuitBreaker:
         if _SHARED_QWEN_CIRCUIT is None:
             _SHARED_QWEN_CIRCUIT = ProviderCircuitBreaker()
         return _SHARED_QWEN_CIRCUIT
+def shared_openrouter_circuit_breaker() -> ProviderCircuitBreaker:
+    global _SHARED_OPENROUTER_CIRCUIT
+    with _SHARED_OPENROUTER_CIRCUIT_LOCK:
+        if _SHARED_OPENROUTER_CIRCUIT is None:
+            _SHARED_OPENROUTER_CIRCUIT = ProviderCircuitBreaker()
+        return _SHARED_OPENROUTER_CIRCUIT
 async def complete_with_timeout(
     awaitable: Awaitable[_T],
     *,
@@ -2351,6 +2359,93 @@ class QwenChatModel(DeepSeekChatModel):
         elif json_object:
             payload["response_format"] = {"type": "json_object"}
         return payload
+
+
+class OpenRouterCharacterChatModel(QwenChatModel):
+    """OpenRouter-backed character model supporting pinned upstream providers (e.g. Baidu fp8)
+    with explicit non-thinking reasoning disable, temperature forwarding, and optional
+    `json_object` single-tool carrier for providers that expose 10%-cost prefix cache without
+    native `tools`."""
+
+    provider = "openrouter"
+    supports_strict_tool_choice = False
+
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str,
+        model: str,
+        *,
+        provider_only: Sequence[str] = (),
+        allow_fallbacks: bool = False,
+        tool_result_carrier: str = "native",
+        max_completion_tokens: int = 4_096,
+        transport: httpx.AsyncBaseTransport | None = None,
+        usage_observer: Callable[[ModelCallUsage], None] | None = None,
+        circuit_breaker: ProviderCircuitBreaker | None = None,
+        capacity_gate: ProviderCapacityGate | None = None,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        self._provider_only = tuple(p.strip() for p in provider_only if isinstance(p, str) and p.strip())
+        self._allow_fallbacks = bool(allow_fallbacks)
+        if circuit_breaker is None and usage_observer is not None:
+            circuit_breaker = shared_openrouter_circuit_breaker()
+        super().__init__(
+            api_key,
+            base_url,
+            model,
+            max_completion_tokens=max_completion_tokens,
+            tool_result_carrier=tool_result_carrier,
+            presence_penalty=None,
+            transport=transport,
+            usage_observer=usage_observer,
+            circuit_breaker=circuit_breaker,
+            capacity_gate=capacity_gate,
+            client=client,
+        )
+
+    def request_payload(
+        self,
+        messages: list[dict[str, object]],
+        *,
+        temperature: float,
+        json_object: bool = False,
+        tools: list[dict[str, object]] | None = None,
+        tool_choice: object | None = None,
+    ) -> dict[str, object]:
+        use_json_object_carrier = bool(tools and self._tool_result_carrier == "json_object")
+        effective_temp = max(0.0, min(float(temperature), 1.25))
+        rendered_messages: list[dict[str, object]] = messages
+        if use_json_object_carrier:
+            assert tools is not None
+            if len(tools) != 1 or self._expected_response_tool(tools, tool_choice) is None:
+                raise ValueError("OpenRouter JSON-object tool carrier requires one exact declared schema")
+            rendered_messages = render_qwen_json_tool_messages(messages, tools[0])
+        payload: dict[str, object] = {
+            "model": self.model,
+            "messages": rendered_messages,
+            "max_tokens": self.max_completion_tokens,
+            "temperature": effective_temp,
+            "reasoning": {"enabled": False},
+        }
+        if effective_temp > 1.05:
+            payload["top_p"] = 0.78
+        if self._provider_only:
+            payload["provider"] = {
+                "only": list(self._provider_only),
+                "allow_fallbacks": self._allow_fallbacks,
+            }
+        if use_json_object_carrier:
+            payload["response_format"] = {"type": "json_object"}
+        elif tools:
+            payload["tools"] = tools
+            if tool_choice is not None:
+                payload["tool_choice"] = tool_choice
+        elif json_object:
+            payload["response_format"] = {"type": "json_object"}
+        return payload
+
+
 class FailoverChatModel:
     provider = "deepseek+openai"
     @property

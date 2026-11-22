@@ -266,52 +266,8 @@ def conversation_atomic_slim_system_prompt(
             ensure_ascii=False,
             separators=(",", ":"),
         )
-        + "\nPAYLOAD_JSON 按需可选扩展字段（与上面的必填基底字段合并进同一 JSON 对象，平时省略；注意 photo 仍须保留在对象中）：\n"
-        + json.dumps(
-            {
-                "later": None,
-                "waiting_for": "<role:expected_response>",
-                "wait": {"after_seconds": 300, "pressure_bp": 4500, "importance_bp": 5500},
-                "come_back": {"thought": "<role:revisit_thought>", "after_seconds": 30},
-                "affect": "open",
-                "episode_id": "<existing_episode_id_required_when_affect_is_update_resolve_or_supersede>",
-                "components": [
-                    {
-                        "component_id": "<existing_component_id_when_affect_is_update>",
-                        "dimension": "<joy|warmth|anxiety|anger|resentment|hurt|sadness|loneliness>",
-                        "target_intensity_bp": 5500,
-                    }
-                ],
-                "keep_impression": True,
-                "stuck_with_me": "<role:retained_impression>",
-                "matters_bp": 6500,
-                "about_us": "<role:relationship_reading>",
-                "why_us": "<role:relationship_reason>",
-                "us_deltas": {
-                    "trust_bp": 0,
-                    "closeness_bp": 0,
-                    "respect_bp": 0,
-                    "reliability_bp": 0,
-                    "mutuality_bp": 0,
-                    "repair_confidence_bp": 0,
-                },
-                "how_it_landed": "<fulfilled|superseded|still_pending|uncertain>",
-                "life_intent": {
-                    "execution_scope": "self_directed",
-                    "intention": "<role:future_activity>",
-                    "start_after_seconds": 600,
-                    "duration_seconds": 1800,
-                    "importance_bp": 6000,
-                },
-                "collect_sticker": {
-                    "attachment_ref": "<observed_inbound_image_ref>",
-                    "sticker_note": "<role:concise_usage_note>",
-                    "mood_tag": "<optional_mood>",
-                },
-            },
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
+        + "\nPAYLOAD_JSON 按需可选顶层扩展字段（按上方字段说明按需合并进同一顶层 JSON 对象，平时省略；注意 photo 仍须保留）："
+          "later, waiting_for, wait, come_back, affect, episode_id, components, keep_impression, stuck_with_me, matters_bp, about_us, why_us, us_deltas, how_it_landed, life_intent, collect_sticker（collect_sticker 含 attachment_ref/sticker_note/mood_tag）。"
         + "\n注意：扩展字段（如 affect、episode_id、components、how_it_landed 等）必须写在顶层 JSON 对象中，切勿放进 messages 数组内部；payload_json 内部文本如需引号请用中文双引号 “” 或单引号 ''（不用日式方引号，也勿在字符串值内塞入未转义的英文双引号）；若填写 wait 必须同时填写非空 waiting_for。"
         + "\n" + _SLIM_TRANSPORT
     )

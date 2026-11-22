@@ -1849,6 +1849,11 @@ class _InboundCharacterAuthor:
             rep_report = measure_self_repetition(
                 extract_recent_companion_texts_from_displayed(displayed)
             )
+            _impulse_timeout = (
+                15.0
+                if getattr(provider, "provider", "") in {"openrouter", "qwen"}
+                else 8.5
+            )
             impulse_res = await sample_unified_pre_impulse(
                 provider=provider,
                 system_content=str(messages[0].get("content") or ""),
@@ -1856,6 +1861,7 @@ class _InboundCharacterAuthor:
                 temperature=self._temperature,
                 tools=(cognition_tools if effective_forced_tool else None),
                 attenuation_level=rep_report.attenuation_level,
+                timeout_seconds=_impulse_timeout,
             )
             if impulse_res is not None:
                 messages[1] = {

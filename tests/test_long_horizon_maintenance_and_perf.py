@@ -592,4 +592,113 @@ def test_zero_example_im_medium_and_plain_memo_cold_writer_invariants():
     assert "顺着对方的话自然接茬" in _PASS1_UNIFIED_FLASH_SUFFIX
 
 
+def test_slim4_lossless_dedup_and_openrouter_character_model():
+    from companion_daemon.llm import OpenRouterCharacterChatModel
+    from companion_daemon.usage_metrics import resolve_model_price
+    from companion_daemon.world_v2.character_interior.inbound_context_presentation import (
+        compact_slim4_inbound_wire,
+    )
+
+    # 1. Lossless slim4 structural dedup preserves every memory/artery while dropping plumbing
+    shared_refs = [f"S{i:02d}" for i in range(1, 12)]
+    pkt = {
+        "expression_hard_boundaries": {
+            "source_ref_aliases": {r: f"evt:{r}" for r in shared_refs},
+            "world_claim_source_refs": {
+                "current_world": list(shared_refs),
+                "past_world": list(shared_refs),
+                "shared_history": list(shared_refs),
+            },
+        },
+        "inner_life_snapshot": {
+            "materials": {
+                "appraisals": [
+                    {
+                        "accepted_at": "2026-11-22T10:30:00+08:00",
+                        "confidence_bp": 7200,
+                        "hypotheses": [{"meaning": "分工没提前沟通，周一开会说清楚。", "weight_bp": 6000}],
+                    }
+                ],
+                "moments_i_can_share": {
+                    "items": [
+                        {
+                            "candidate_id": "photo:1",
+                            "source_ref": "evt:1",
+                            "photo_in_hand": True,
+                            "expires_at": "2026-11-23T00:00:00Z",
+                            "family": "life_share",
+                            "location_ref": "location:dorm",
+                            "privacy_class": "private",
+                            "taxonomy": "settled_outcome",
+                            "what_happened": "窗台晚霞",
+                        }
+                    ]
+                },
+                "affect": [
+                    {
+                        "episode_id": "ep:1",
+                        "entity_revision": 3,
+                        "expression_history_refs": [],
+                        "resolution_refs": [],
+                        "components": [{"component_id": "c:1", "dimension": "warmth", "intensity_bp": 4200}],
+                    }
+                ],
+                "capability_evidence": [
+                    {"event_type": "ObservationRecorded", "payload_hash": "a" * 64, "source_ref": "evt:1"}
+                ],
+            }
+        },
+    }
+    compacted = compact_slim4_inbound_wire(pkt)
+    wcsr = compacted["expression_hard_boundaries"]["world_claim_source_refs"]
+    assert wcsr["current_world"] == shared_refs
+    assert wcsr["past_world"] == "same_as:current_world"
+    assert wcsr["shared_history"] == "same_as:current_world"
+    mats = compacted["inner_life_snapshot"]["materials"]
+    assert mats["appraisals"] == ["分工没提前沟通，周一开会说清楚。"]
+    mom = mats["moments_i_can_share"]["items"][0]
+    assert mom == {
+        "candidate_id": "photo:1",
+        "source_ref": "evt:1",
+        "photo_in_hand": True,
+        "what_happened": "窗台晚霞",
+    }
+    assert mats["affect"][0]["episode_id"] == "ep:1"
+    assert "entity_revision" not in mats["affect"][0]
+    assert "payload_hash" not in mats["capability_evidence"][0]
+
+    # 2. OpenRouterCharacterChatModel pins provider_only, disables reasoning, uses json_object carrier
+    model = OpenRouterCharacterChatModel(
+        api_key="test-key",
+        base_url="https://openrouter.ai/api/v1",
+        model="deepseek/deepseek-v3.2",
+        provider_only=("Baidu",),
+        allow_fallbacks=False,
+        tool_result_carrier="json_object",
+    )
+    tool_def = {
+        "type": "function",
+        "function": {
+            "name": "emit_chat_reply",
+            "parameters": {"type": "object", "properties": {"result_kind": {"type": "string"}}},
+        },
+    }
+    req = model.request_payload(
+        [{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}],
+        temperature=1.1,
+        tools=[tool_def],
+        tool_choice={"type": "function", "function": {"name": "emit_chat_reply"}},
+    )
+    assert req["provider"] == {"only": ["Baidu"], "allow_fallbacks": False}
+    assert req["reasoning"] == {"enabled": False}
+    assert req["top_p"] == 0.78
+    assert req["response_format"] == {"type": "json_object"}
+    assert "tools" not in req
+    assert model.single_tool_response_carrier == "json_object"
+    price = resolve_model_price("deepseek/deepseek-v3.2")
+    assert price.cache_hit_usd_per_million == 0.028
+    assert price.cache_miss_usd_per_million == 0.28
+
+
+
 
