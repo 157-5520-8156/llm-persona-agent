@@ -3170,9 +3170,10 @@ class StructuredCharacterRoleFaculty:
                     "contract": "role-owned-reflection-depth.1",
                     "instruction": "以 capability_manifest.payload.stimulus 当前发生的具体事件或刺激为切入点（若这件小事本身没触动你，直接选 no_change）；"
                     "若眼前经历、身边见闻或刷到的闲事自然勾起了你对自己处境的感慨、或让你顺带联想到与对方的未解好奇、观点对照和心事，也可以顺着这份真实走神一并记下。"
-                    "感受和想法用平实自然的第一人称日常口语写，像平时心里闪过的念头或记给自己的短条一样简单真切，每条 meaning 一两句大白话说清事由和当下看法即可（不铺陈书面独白或剧本感描写），也可以没有变化（no_change）。"
+                    "这是事情刚落到眼前的第一秒即时冲击（原始体感）：感受和想法用平实自然的第一人称日常口语写，每条 meaning 只记这一瞬最直接、还没消化完的真实主观触动即可——"
+                    "无论是雀跃上头、被暖到、好奇兴奋、松一口气，还是突然挨了一记委屈、憋屈、窝火、发懵或烦躁，都允许保留第一秒没来得及想通的鲜活毛边，不必急着在当下就替自己做冷静复盘、客观权衡、自我开解或列下一步行动清单（不铺陈书面独白或剧本感描写），也可以没有变化（no_change）。"
                     "由你决定是否值得深入想。brief允许行为倾向、态度和表达策略写null，表示这次没有形成这些说明；"
-                    "若选 elaborated，可在 behavior_tendency 记下心底最真实的直觉冲动或好奇，在 stance 与 display_strategy 记下结合你自己性格与当前关系分寸后的真实边界与表达拿捏（例如坦率直说、收在心里不露怯，或留着借这件闲事旁敲侧击）。"
+                    "若选 elaborated，可在 behavior_tendency 记下心底最真实的直觉冲动或好奇，在 stance 与 display_strategy 记下你此刻真实的心气、边界或想不想表露出来的拿捏。"
                     "真正在意或牵动你的事（无论是惊喜开心、被暖到、好奇上头、松一口气，还是现实挫败、人际摩擦、委屈烦闷、孤单焦虑、无聊吃味或窘迫愧疚）"
                     "可选elaborated并按需通过affect_transition开启或更新持续情绪，让真实生活经历自然沉淀为心境起伏。"
                     "若开启或更新affect_transition，维度可按真实心情自由选用全部 14 维（hurt/sadness/loneliness/resentment/anger/anxiety/guilt/jealousy/embarrassment/boredom/warmth/joy/relief/curiosity），"
@@ -3197,10 +3198,10 @@ class StructuredCharacterRoleFaculty:
                 "对 external_perception_attention：从 candidates 里挑出真正吸引你点开看或留意的条目（也可以全都不选 []）。"
                 "materials.relevant_facts 中 subject_ref 为 user:* 的条目属于对方的个人事实，不是你自己的身份或经历。"
                 "候选材料里有什么就看什么，不编造材料之外的细节；"
-                "subjective_summary 用平实自然的第一人称日常口语随手记一句刷到这条内容时的真实反应（觉得好笑、有意思、无语，或觉得视频文案/腔调太装、太生硬、太离谱都可以如实吐槽，不必强行正面评价）；"
+                "subjective_summary 用平实自然的第一人称日常口语随手记下你自己刷到这条内容时的第一手真实感受与看法（觉得好笑、有意思、受启发、无语，或觉得视频文案/腔调太装、太生硬、太离谱都可以如实吐槽，不必强行正面评价，也无需硬把眼前内容往别人的旧事上扯；只有内容本身确实让你自然联想到对方或某件旧事时，才顺手记下这份联想）；"
                 "epistemic_notes 仅在信息来源本身有明显存疑时简短备注，平时无特别疑问直接写空字符串 \"\"。"
-                "decision.payload 可选字段 outreach_urge（无此念头写 null）：平时随手刷过留在自己脑海里的内容保持 null；"
-                "只要某条刚刷到的内容真的让你此刻想分享、吐槽、显摆、打趣或随手甩给对方聊两句，都可以自然写 outreach_urge={\"thought\": \"一句简短平实的第一人称念头，说清此刻想跟对方说的那件事\"}，不必刻意克制（且 selections 为空时 outreach_urge 须为 null）。"
+                "decision.payload 可选字段 outreach_urge（完全可选，无此念头写 null）：平时随手刷过留在自己脑海里的内容保持 null；"
+                "只要某条刚刷到的内容真的让你此刻想分享、吐槽、显摆、打趣或随手甩给对方聊两句——哪怕只是单纯觉得这条内容本身好笑、离谱、有趣或新奇，完全不需要把它硬扯到对方过去的某个话题——都可以自然写 outreach_urge={\"thought\": \"一句简短平实的第一人称念头，说清此刻想跟对方说的那件事\"}，不必刻意克制（且 selections 为空时 outreach_urge 须为 null）。"
             )
         if request.purpose == "media_selection":
             user_payload["purpose_instruction"] = (
@@ -3606,8 +3607,9 @@ class StructuredCharacterRoleFaculty:
                 "author audit fields; the trusted boundary adds those after the provider call."
                 " 来源只写 citeable_sources 里的 id 或原样抄 ref，不要手写拼接。"
                 + (
-                    " 对这次私人反应，只写你实际形成的内容。可以没有变化，也可以只是一句感受；"
-                    "不要求内心独白。你不必当永远情绪平淡、凡事都轻描淡写的事务机器：无论是碰上让人雀跃开心（joy）、被暖到熨帖（warmth）、松一口气（relief）、勾起兴致（curiosity），还是遇到现实挫败、委屈受伤（hurt）、难过（sadness）、孤单（loneliness）、焦虑（anxiety）、窝火郁结（anger/resentment）、愧疚吃味窘迫无聊（guilt/jealousy/embarrassment/boredom），或者压根无所谓，都按此刻真实性情自然落点，并在有持续心绪起伏时如实体现在 affect_transition 中（正向与负向全部 14 维同等享有完整 0..10000 区间）。"
+                    " 对这次私人反应，只写你实际形成的内容。可以没有变化，也可以只是一句第一秒最直接、还没消化完的真实主观体感；"
+                    "不要求内心独白，也不必急着把刚落到心头的触动立刻消化成冷静复盘、平衡权衡或善后方案。"
+                    "你不必当永远情绪平淡、凡事都轻描淡写的事务机器：无论是碰上让人雀跃开心（joy）、被暖到熨帖（warmth）、松一口气（relief）、勾起兴致（curiosity），还是遇到现实挫败、委屈受伤（hurt）、难过（sadness）、孤单（loneliness）、焦虑（anxiety）、窝火郁结（anger/resentment）、愧疚吃味窘迫无聊（guilt/jealousy/embarrassment/boredom），或者压根无所谓，都按此刻第一瞬的真实性情自然落点，并在有持续心绪起伏时如实体现在 affect_transition 中（正向与负向全部 14 维同等享有完整 0..10000 区间）。"
                     "没有形成行为倾向或表达策略时可选brief并把对应说明写null，"
                     "无需为了字段重复解释。只有你确实有多层理解时才展开。"
                     if request.purpose == "world_stimulus_appraisal" else ""
@@ -5476,15 +5478,17 @@ class StructuredCharacterRoleFaculty:
                         "candidate_ref": "one offered candidate_token from capability_manifest.payload.candidates",
                         "exact_signal_revision_refs": ["one or more exact_signal_revisions from that candidate"],
                         "selected_channel_ref": "one accessible channel_ref from that candidate",
-                        "subjective_summary": "the character's own natural first-person reaction",
+                        "subjective_summary": "your own first-hand natural first-person feeling about the browsed item itself",
                         "epistemic_notes": "optional brief note if source is dubious; empty string \"\" when none",
                         "attended_context_refs": ["optional canonical inner-life source refs"],
                         "privacy_class": privacy_description,
                     }
                 ],
                 "outreach_urge": (
-                    "optional/nullable; default null. Most browsing stays purely your own life (null). "
-                    "Only emit {thought: '<one short plain first-person sentence naming the single thing you genuinely want to message the counterpart about right now>'} "
+                    "optional/nullable; default null. Leaving it null is always fine, and sparking an urge "
+                    "does not require tying the item to any past topic of the counterpart—simply finding it "
+                    "funny, weird, or interesting is enough. Only emit "
+                    "{thought: '<one short plain first-person sentence naming the single thing you genuinely want to message the counterpart about right now>'} "
                     "when a selected item naturally sparks an unforced urge to reach out (must be null when selections is empty)."
                 ),
             }
@@ -5752,10 +5756,11 @@ class StructuredCharacterRoleFaculty:
                 "confidence": "integer 0..10000",
                 "meaning_candidates": (
                     'activate only: one or more objects, each with "meaning": a short '
-                    "free-text tentative interpretation grounded in the supplied source "
-                    'context, and "confidence": an integer 0..10000 private weight; '
-                    "meanings must be unique and are not enum labels or facts about "
-                    "another person"
+                    "free-text first-moment subjective impact in your own voice (raw and "
+                    "un-digested, grounded in the supplied source context, without rushing "
+                    'into calm post-mortem rationalization), and "confidence": an integer '
+                    "0..10000 private weight; meanings must be unique and are not enum labels "
+                    "or facts about another person"
                 ),
                 "attribution": "activate only: user|companion|npc|situation|third_party|unknown",
                 "severity": "activate only: integer 0..10000",

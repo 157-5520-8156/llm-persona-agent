@@ -17,7 +17,10 @@ _JSON_BLOCK_RE = re.compile(r"\{.*\}", re.S)
 _PASS1_UNIFIED_FLASH_SUFFIX = (
     "[开口前的瞬时念头]\n"
     "此刻刚看到消息，尚未进入正式回复函数。请站在当下真实处境与心情里，直接冒出 4 个彼此不同的第一瞬间念头"
-    "（覆盖不同自然走向：1. 极短的本能反应、随口应一句或丢个表情包；2. 顺着对方的话自然接茬、共鸣、好奇问一句或顺着玩梗；3. 随口带一点自己的想法或手边日常自然聊开；4. 此刻真没兴致、犯懒或心里别扭时才按真实心情淡淡应一声或隔会儿再用 come_back 聊），"
+    "（覆盖不同自然走向：1. 极短的本能反应、随口应一句或丢个表情包；"
+    "2. 顺着眼下真正勾起兴致的点自然接茬、共鸣、好奇追问或玩梗；"
+    "3. 不被旧话头牵着走，顺着自己此刻手边在做的事或新冒出的念头自然聊开或换个频道；"
+    "4. 顺着当下真实情绪（无论开心上头、委屈发火、心里憋着别扭强忍、还是犯懒）直接流露、收着应一声或隔会儿再用 come_back 聊），"
     "每条 4 到 16 字第一人称大白话，标出直觉概率 p（总和约 1.0）与当下说话篇幅感 shape（选 \"极短\" / \"随口\" / \"展开\"）。\n"
     '只输出一个合法 JSON 对象：{"flashes":[{"thought":"...","p":0.45,"shape":"极短"},{"thought":"...","p":0.27,"shape":"随口"},{"thought":"...","p":0.18,"shape":"随口"},{"thought":"...","p":0.10,"shape":"展开"}]}\n'
     "不编造未发生的新经历，不写点评或解释，绝对不要调用任何函数或工具。"
@@ -101,23 +104,39 @@ def _parse_unified_flashes(raw: str) -> list[UnifiedImpulseFlash]:
     return out
 
 
+def arousal_level_from_peak_bp(peak_arousal_bp: int | float) -> float:
+    """Map symmetric 14-emotion peak_arousal_bp in [3000, 6000] smoothly to [0.0, 1.0]."""
+    bp = float(peak_arousal_bp or 0.0)
+    if bp <= 3000.0:
+        return 0.0
+    if bp >= 6000.0:
+        return 1.0
+    return round((bp - 3000.0) / 3000.0, 4)
+
+
 def sample_tail_weighted_flash(
     flashes: list[UnifiedImpulseFlash],
     *,
     attenuation_level: float = 0.0,
+    arousal_level: float = 0.0,
     rng: Any | None = None,
 ) -> tuple[UnifiedImpulseFlash, float]:
     """Sample one flash from the character's own verbalized distribution.
 
-    Uses a smooth tail-flattening exponent:
-      - Healthy dialogue (attenuation_level=0.0): exp = +0.65
+    Uses a smooth symmetric tail-flattening exponent:
+      - Healthy calm dialogue (attenuation_level=0.0, arousal_level=0.0): exp = +0.65
         (for p=[0.55, 0.25, 0.12, 0.08] -> ~45% / 27% / 17% / 11%, keeping her
         natural primary reaction dominant without over-sampling quirky tails)
-      - Heavy self-repetition snowball (attenuation_level=1.0): exp = -0.15
-        (gently favors fresher tail angles ~22% / 24% / 26% / 28% to self-heal)
+      - Heavy self-repetition snowball (attenuation_level=1.0): attenuation_exp = -0.15
+      - High live affect arousal (arousal_level=1.0, >= 6000bp across ANY of the 14
+        emotions, positive OR negative identically): arousal_exp = -0.10
+      - Effective exponent = min(attenuation_exp, arousal_exp).
     """
-    clamped = max(0.0, min(1.0, float(attenuation_level)))
-    exponent = round(0.65 - 0.80 * clamped, 4)
+    attenuation_clamped = max(0.0, min(1.0, float(attenuation_level)))
+    arousal_clamped = max(0.0, min(1.0, float(arousal_level)))
+    attenuation_exp = 0.65 - 0.80 * attenuation_clamped
+    arousal_exp = 0.65 - 0.75 * arousal_clamped
+    exponent = round(min(attenuation_exp, arousal_exp), 4)
     weights = [max(0.05, item.probability) ** exponent for item in flashes]
     total = sum(weights)
     if total <= 0:
@@ -135,14 +154,14 @@ def sample_tail_weighted_flash(
 def format_pass2_flash_cue(thought: str, *, shape: str = "") -> str:
     clean = str(thought or "").strip().replace("\n", " ")[:72]
     if shape == "极短":
-        shape_tag = "（篇幅感：极短），顺手一两句短话或单个表情就行"
+        shape_tag = "（篇幅感：极短），一句短话或单个表情包自然落地就行"
     elif shape in _VALID_FLASH_SHAPES:
         shape_tag = f"（篇幅感：{shape}）"
     else:
         shape_tag = ""
     return (
         "此刻脑海里最先掠过的一闪念（只是你刚冒出的一个瞬时念头，"
-        f"你可以顺着它开口，也可以转弯、反驳或完全不管）：{clean}{shape_tag}"
+        f"你可以顺着它开口，也可以转弯或换种说法）：{clean}{shape_tag}"
     )
 
 
@@ -196,6 +215,7 @@ async def sample_unified_pre_impulse(
     temperature: float,
     tools: list[dict[str, object]] | None = None,
     attenuation_level: float = 0.0,
+    arousal_level: float = 0.0,
     timeout_seconds: float = 8.5,
     rng: Any | None = None,
 ) -> UnifiedImpulseResult | None:
@@ -275,14 +295,16 @@ async def sample_unified_pre_impulse(
     chosen, tail_exp = sample_tail_weighted_flash(
         flashes,
         attenuation_level=attenuation_level,
+        arousal_level=arousal_level,
         rng=rng,
     )
     logger.info(
-        "unified pre-impulse sampled count=%d chosen_p=%.2f tail_exp=%.2f attenuation=%.2f flash=%r",
+        "unified pre-impulse sampled count=%d chosen_p=%.2f tail_exp=%.2f attenuation=%.2f arousal=%.2f flash=%r",
         len(flashes),
         chosen.probability,
         tail_exp,
         attenuation_level,
+        arousal_level,
         chosen.thought,
     )
     return UnifiedImpulseResult(
@@ -298,6 +320,7 @@ async def sample_unified_pre_impulse(
 __all__ = [
     "UnifiedImpulseFlash",
     "UnifiedImpulseResult",
+    "arousal_level_from_peak_bp",
     "build_pass1_user_content",
     "build_pass2_user_content",
     "format_pass2_flash_cue",

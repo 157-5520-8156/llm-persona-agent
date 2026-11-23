@@ -210,7 +210,6 @@ def cache_ordered_background_material(material: dict[str, object]) -> dict[str, 
                 "relationship",
                 "unresolved",
                 "world_planning",
-                "perception",
             ),
         )
         snapshot["materials"] = _tail(
@@ -231,6 +230,7 @@ def cache_ordered_background_material(material: dict[str, object]) -> dict[str, 
                 "remembered_material",
                 "automatic_prefetch",
                 "selected_recall",
+                "perception",
                 "situation",
                 "affect",
                 "我最近留下的",
@@ -297,7 +297,6 @@ def cache_ordered_inbound_material(material: dict[str, object]) -> dict[str, obj
                         "unresolved",
                         "relationship",
                         "memory_understandings",
-                        "perception",
                         "capability_evidence",
                         "recent_self_experiences",
                         "relevant_facts",
@@ -327,6 +326,7 @@ def cache_ordered_inbound_material(material: dict[str, object]) -> dict[str, obj
                         "day_sheet",
                         "remembered_material",
                         "automatic_prefetch",
+                        "perception",
                         "situation",
                         "affect",
                         "我最近留下的",
@@ -1039,6 +1039,90 @@ def _compact_recent_dialogue_turn(item: object, ref_to_alias: Mapping[str, str])
     return out if out else item
 
 
+_LEADING_STAMP_RE = re.compile(r"^\[(\d{2,4}-\d{2}(?:-\d{2})?(?:\s+\d{2}:\d{2})?)\]")
+
+
+def _item_recency_stamp(item: object) -> str:
+    if isinstance(item, Mapping):
+        for key in ("ended_at", "settled_at", "occurred_to", "occurred_at", "completed_at", "date"):
+            val = item.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        return ""
+    if isinstance(item, str):
+        m = _LEADING_STAMP_RE.match(item.strip())
+        if m:
+            return m.group(1)
+    return ""
+
+
+def _keep_most_recent_items(
+    items: list[object],
+    limit: int,
+    *,
+    default_tail: bool,
+) -> list[object]:
+    if limit <= 0:
+        return []
+    if len(items) <= limit:
+        return items
+    stamps = [_item_recency_stamp(it) for it in items]
+    if sum(1 for st in stamps if st) >= 2:
+        ranked = sorted(
+            range(len(items)),
+            key=lambda idx: (stamps[idx], idx),
+            reverse=True,
+        )
+        chosen = sorted(ranked[:limit])
+        return [items[idx] for idx in chosen]
+    return items[-limit:] if default_tail else items[:limit]
+
+
+def _prune_high_arousal_neutral_clutter(mats: dict[str, object]) -> None:
+    """Symmetrically prune low-salience background clutter during high live arousal (>= 5000bp).
+
+    Driven strictly by peak_arousal_bp across all 14 emotions (positive & negative identically).
+    Never removes or alters stable_self, relationship, relevant_facts, affect, day_sheet,
+    recent_dialogue, conversation, memory_understandings, or current_activities.
+    """
+    from ..plugins.affect_relationship.walking_in import compute_peak_arousal_bp
+
+    peak_arousal_bp = compute_peak_arousal_bp(mats.get("affect"))
+    if peak_arousal_bp < 5_000:
+        return
+
+    if "week_diary" in mats:
+        if peak_arousal_bp >= 5_500:
+            mats.pop("week_diary", None)
+        else:
+            wd = mats["week_diary"]
+            if isinstance(wd, list):
+                mats["week_diary"] = _keep_most_recent_items(wd, 1, default_tail=True)
+            elif isinstance(wd, dict) and isinstance(wd.get("items"), list):
+                mats["week_diary"] = {
+                    **wd,
+                    "items": _keep_most_recent_items(wd["items"], 1, default_tail=True),
+                }
+
+    rse = mats.get("recent_self_experiences")
+    if isinstance(rse, list):
+        mats["recent_self_experiences"] = _keep_most_recent_items(rse, 3, default_tail=False)
+    elif isinstance(rse, dict) and isinstance(rse.get("items"), list):
+        mats["recent_self_experiences"] = {
+            **rse,
+            "items": _keep_most_recent_items(rse["items"], 3, default_tail=False),
+        }
+
+    rea = mats.get("recently_ended_activities")
+    if isinstance(rea, list):
+        mats["recently_ended_activities"] = _keep_most_recent_items(rea, 2, default_tail=True)
+    elif isinstance(rea, dict) and isinstance(rea.get("items"), list):
+        mats["recently_ended_activities"] = {
+            **rea,
+            "items": _keep_most_recent_items(rea["items"], 2, default_tail=True),
+        }
+
+
 def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]:
     result = dict(material)
     # Build canonical_ref -> Sxx alias map once from expression_hard_boundaries
@@ -1278,6 +1362,7 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
                     or mats.get("logical_time")
                 ),
             )
+            _prune_high_arousal_neutral_clutter(mats)
             if "day_sheet" in mats:
                 mats["day_sheet"] = _stabilize_slim4_day_sheet(mats["day_sheet"])
             has_live_win = bool(
@@ -1377,9 +1462,9 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
                             else:
                                 annotated_perc.append(pitem)
                         mats["perception"] = annotated_perc
-            # Keep query-dependent retrieval (remembered_material, automatic_prefetch) and decaying
-            # affect strictly after static/semi-static slim4 slices (biographical_context has
-            # logical_at stripped on slim4; activity slices & day_sheet stay stable before retrieval).
+            # Keep query-dependent retrieval (remembered_material, automatic_prefetch),
+            # turn-mutable perception (already_mentioned_just_now), and decaying affect
+            # strictly after static/semi-static slim4 slices & day_sheet to preserve KV prefix.
             mats = _tail(
                 mats,
                 (
@@ -1390,6 +1475,7 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
                     "day_sheet",
                     "remembered_material",
                     "automatic_prefetch",
+                    "perception",
                     "situation",
                     "affect",
                     "我最近留下的",

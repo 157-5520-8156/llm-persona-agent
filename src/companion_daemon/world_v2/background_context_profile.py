@@ -1,6 +1,7 @@
 from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
+from .associative_recall import _GENERIC_CONVERSATIONAL_NGRAMS, _recall_features
 from .present_prompt import (
     _MATERIAL_ORDER,
     appraisal_material_rows,
@@ -378,21 +379,14 @@ _PROFILES: tuple[BackgroundContextProfile, ...] = (
             "situation",
             "current_activities",
             "recently_ended_activities",
-            "relationship",
             "affect",
+            "relationship",
             "relevant_facts",
-            "recent_dialogue",
-            "since_he_last_spoke",
-            "private_impressions",
             "memory_understandings",
-            "moments_i_can_share",
-            "photos_i_shared",
-            "interaction_acts",
         ),
         snapshot_material_limits={
-            "recent_dialogue": 6,
-            "relevant_facts": 8,
-            "private_impressions": 4,
+            "relevant_facts": 6,
+            "memory_understandings": 6,
         },
     ),
     BackgroundContextProfile(
@@ -450,6 +444,98 @@ def collapse_presented_source_inventory(items, *, limit=_PRESENTED_INVENTORY_LIM
         if len(collapsed) >= limit:
             break
     return collapsed
+_DEDUP_EDGE_PARTICLES = frozenset("的了着过呢吧吗嘛啊呀啦哦噢喔哇唉哎诶嗯哈")
+_DEDUP_METADATA_KEYS = frozenset(
+    {
+        "source_ref",
+        "subject_ref",
+        "actor_ref",
+        "fact_id",
+        "understanding_id",
+        "facet",
+        "status",
+        "privacy_class",
+        "occurred_at",
+        "updated_at",
+        "selected_at",
+        "valid_from",
+        "valid_to",
+        "created_at",
+        "authority",
+        "epistemic_scope",
+        "contract",
+        "item_ref",
+    }
+)
+def _extract_item_readable_text(item: object) -> str:
+    parts: list[str] = []
+    def walk(value: object) -> None:
+        if isinstance(value, str):
+            text = value.strip()
+            if text:
+                parts.append(text)
+        elif isinstance(value, dict):
+            for key, inner in value.items():
+                if not isinstance(key, str):
+                    continue
+                if key in _DEDUP_METADATA_KEYS or key.endswith(
+                    ("_ref", "_refs", "_id", "_at", "_hash")
+                ):
+                    continue
+                walk(inner)
+        elif isinstance(value, (list, tuple)):
+            for inner in value:
+                walk(inner)
+    walk(item)
+    return " ".join(parts)
+def _content_ngram_buckets(text: str) -> tuple[frozenset[str], frozenset[str]]:
+    if not text or not text.strip():
+        return frozenset(), frozenset()
+    bigrams: set[str] = set()
+    trigrams: set[str] = set()
+    for token in _recall_features((text,)):
+        if token in _GENERIC_CONVERSATIONAL_NGRAMS:
+            continue
+        if token[0] in _DEDUP_EDGE_PARTICLES or token[-1] in _DEDUP_EDGE_PARTICLES:
+            continue
+        if len(token) == 2:
+            bigrams.add(token)
+        elif len(token) >= 3:
+            trigrams.add(token)
+    return frozenset(bigrams), frozenset(trigrams)
+def _material_list_items(value: object) -> tuple[list[object] | None, bool]:
+    if isinstance(value, list):
+        return value, False
+    if isinstance(value, dict) and isinstance(value.get("items"), list):
+        return value["items"], True
+    return None, False
+def _deduplicate_memory_understandings_against_facts(
+    memory_understandings: object,
+    relevant_facts: object,
+) -> object:
+    fact_items, _ = _material_list_items(relevant_facts)
+    mu_items, is_dict_wrapper = _material_list_items(memory_understandings)
+    if not fact_items or not mu_items:
+        return memory_understandings
+    fact_buckets = [
+        buckets
+        for fact in fact_items
+        if any(buckets := _content_ngram_buckets(_extract_item_readable_text(fact)))
+    ]
+    if not fact_buckets:
+        return memory_understandings
+    kept: list[object] = []
+    for item in mu_items:
+        mu_bigrams, mu_trigrams = _content_ngram_buckets(_extract_item_readable_text(item))
+        if (mu_bigrams or mu_trigrams) and any(
+            len(mu_bigrams & fact_bigrams) >= 3 or len(mu_trigrams & fact_trigrams) >= 2
+            for fact_bigrams, fact_trigrams in fact_buckets
+        ):
+            continue
+        kept.append(item)
+    if is_dict_wrapper and isinstance(memory_understandings, dict):
+        return {**memory_understandings, "items": kept}
+    return kept
 def slice_background_inner_life_snapshot(
     snapshot: Mapping[str, object],
     profile: BackgroundContextProfile,
@@ -477,6 +563,15 @@ def slice_background_inner_life_snapshot(
             kept = [item for item in items if isinstance(item, dict)
                     and item.get("kind") == "proactive_self_history"] if isinstance(items, list) else []
             value = {**value, "items": kept} if isinstance(value, dict) else kept
+        if (
+            key == "memory_understandings"
+            and profile.profile_id == "external_perception_attention"
+            and "relevant_facts" in filtered
+        ):
+            value = _deduplicate_memory_understandings_against_facts(
+                value,
+                filtered["relevant_facts"],
+            )
         limit = profile.snapshot_material_limits.get(key)
         if limit is not None:
             value = _limit_material_items(value, limit, key=key)

@@ -215,6 +215,28 @@ def _is_real_qq_message_id(raw: object) -> bool:
     return not val.startswith(_SYNTHETIC_MESSAGE_ID_PREFIXES)
 
 
+def _clip_working_memory_gist(clause: str, *, max_body: int = 46) -> str:
+    """Keep immediate working-memory spotlight at human gist granularity; full details stay in materials/recall.
+
+    Whenever clipping appends '…', balances/closes any unclosed opening brackets
+    (（, (, 【, [, 「, “) in LIFO order so downstream clause splitters never
+    swallow subsequent clauses.
+    """
+    if "：" not in clause:
+        return clause
+    prefix, body = clause.split("：", 1)
+    if len(body) <= max_body:
+        return clause
+    from .fuzzy_trace_hygiene import append_ellipsis_balanced
+
+    window = body[:max_body]
+    for sep in ("。", "；", "｜", "，", "！", "？"):
+        cut = window.rfind(sep)
+        if cut >= max_body // 2:
+            return f"{prefix}：{append_ellipsis_balanced(window[:cut])}"
+    return f"{prefix}：{append_ellipsis_balanced(window)}"
+
+
 def _sanitize_tail_prose(value: object, *, max_len: int = 160) -> str:
     text = " ".join(str(value or "").replace("「", "“").replace("」", "”").split()).strip()
     if len(text) <= max_len:
@@ -1322,6 +1344,23 @@ def bounded_inbound_context(
             omitted["superseded_private_impressions"] = omitted.get(
                 "superseded_private_impressions", 0
             ) + (len(impressions) - len(kept_impressions))
+    from ..plugins.affect_relationship.walking_in import (
+        _walking_in_residue,
+        compute_peak_arousal_bp,
+        project_containment_tension_carryover,
+    )
+
+    peak_arousal_for_window = compute_peak_arousal_bp(materials.get("affect"))
+    pre_prune_appraisals = (
+        deepcopy(materials.get("appraisals"))
+        if peak_arousal_for_window >= 4_500 and materials.get("appraisals") is not None
+        else None
+    )
+    pre_strip_affect = (
+        deepcopy(materials.get("affect"))
+        if peak_arousal_for_window >= 4_500 and materials.get("affect") is not None
+        else None
+    )
     appraisals = materials.get("appraisals")
     rows_key = (
         "stable_rows"
@@ -1720,20 +1759,6 @@ def bounded_inbound_context(
     )
     _SCHEDULE_QUERY_HINTS = ("课", "安排", "日程", "计划", "下午", "晚上", "忙", "有空", "几点", "课表")
     _DETAIL_QUERY_HINTS = ("具体", "怎么改", "要求", "哪条", "几页", "什么时候", "细节", "经过", "原话", "评语", "多少")
-
-    def _clip_working_memory_gist(clause: str, *, max_body: int = 46) -> str:
-        """Keep immediate working-memory spotlight at human gist granularity; full details stay in materials/recall."""
-        if "：" not in clause:
-            return clause
-        prefix, body = clause.split("：", 1)
-        if len(body) <= max_body:
-            return clause
-        window = body[:max_body]
-        for sep in ("。", "；", "｜", "，", "！", "？"):
-            cut = window.rfind(sep)
-            if cut >= max_body // 2:
-                return f"{prefix}：{window[:cut].rstrip('，；｜、 ')}…"
-        return f"{prefix}：{window.rstrip('，；｜、 ')}…"
 
     def _demote_recently_mentioned_ongoing_clauses(parts: list[str]) -> list[str]:
         """Salience-decay stale repeated clauses (with Novelty-Ratio guard) and trim reading-comp dumps."""
@@ -2183,6 +2208,8 @@ def bounded_inbound_context(
         from .fuzzy_trace_hygiene import (
             CURRENT_INNER_MOMENT_MAX_CHARS,
             _NON_PRESENT_INNER_MOMENT_PREFIXES,
+            _split_top_level_clauses,
+            append_ellipsis_balanced,
         )
 
         inner_now_str = str(cur_msg_palette.get("current_inner_moment") or "")
@@ -2231,9 +2258,84 @@ def bounded_inbound_context(
             else:
                 rem_budget = CURRENT_INNER_MOMENT_MAX_CHARS - len(inner_now_str) - 1
                 if rem_budget >= 28:
-                    clipped_somatic = somatic_clause[: rem_budget - 1].rstrip("，、；; ") + "…"
+                    clipped_somatic = append_ellipsis_balanced(
+                        somatic_clause[: rem_budget - 1]
+                    )
                     inner_now_str = f"{inner_now_str}；{clipped_somatic}"
                     updated_cur_msg["current_inner_moment"] = inner_now_str
+
+        # Symmetric full-spectrum high-arousal affect physics (pure read-time, zero scripts):
+        # 1) Acute Stage-1 (<= 2h, peak_arousal_bp >= 4500): prioritize raw stimulus excerpt
+        #    + direct felt affect texture (此刻情绪余波) ahead of rationalized hypotheses.
+        # 2) Containment tension carryover (>= 5000bp, un-discharged in recent <= 30m reply):
+        #    inject concise valence-neutral physiological line without clipping 此刻情绪余波.
+        if peak_arousal_for_window >= 4_500:
+            affect_for_physics = pre_strip_affect if pre_strip_affect is not None else materials.get("affect")
+            acute_residue = _walking_in_residue(
+                materials.get("appraisals"),
+                logical_dt_for_friction,
+                peak_arousal_bp=peak_arousal_for_window,
+                acute_only=True,
+            )
+            containment_clause = project_containment_tension_carryover(
+                affect=affect_for_physics,
+                appraisals=(
+                    pre_prune_appraisals
+                    if pre_prune_appraisals is not None
+                    else materials.get("appraisals")
+                ),
+                recent_dialogue=raw_diag_rows_for_tail,
+                recent_self_experiences=materials.get("recent_self_experiences"),
+                logical_time=logical_dt_for_friction,
+            )
+            clauses_now = _split_top_level_clauses(inner_now_str) if inner_now_str.strip() else []
+            if acute_residue:
+                replaced_residue = False
+                new_clauses: list[str] = []
+                for cl in clauses_now:
+                    if cl.startswith("还挂着"):
+                        if not replaced_residue:
+                            new_clauses.append(acute_residue)
+                            replaced_residue = True
+                    else:
+                        new_clauses.append(cl)
+                if not replaced_residue:
+                    new_clauses.append(acute_residue)
+                clauses_now = new_clauses
+            lead_prefixes = ("此刻时间：", "对方在你上次开口后", "物理现场约束：")
+            lead_clauses = [c for c in clauses_now if c.startswith(lead_prefixes)]
+            affect_clauses = [
+                c
+                for c in clauses_now
+                if not c.startswith(lead_prefixes) and c.startswith(("此刻情绪余波：", "还挂着"))
+            ]
+            other_clauses = [
+                c
+                for c in clauses_now
+                if not c.startswith(lead_prefixes) and not c.startswith(("此刻情绪余波：", "还挂着"))
+            ]
+            # Put 此刻情绪余波 before 还挂着 so direct felt texture leads raw stimulus impact
+            affect_clauses.sort(key=lambda c: 0 if c.startswith("此刻情绪余波：") else 1)
+            if containment_clause and all(containment_clause not in c for c in clauses_now):
+                insert_at = next(
+                    (i + 1 for i, c in enumerate(affect_clauses) if c.startswith("此刻情绪余波：")),
+                    len(affect_clauses),
+                )
+                affect_clauses.insert(insert_at, containment_clause)
+            reordered = [*lead_clauses, *affect_clauses, *other_clauses]
+            if reordered:
+                has_non_present = any(
+                    c.startswith(_NON_PRESENT_INNER_MOMENT_PREFIXES) for c in reordered
+                )
+                if not has_non_present:
+                    protected_count = len(lead_clauses) + len(affect_clauses)
+                    while (
+                        len(reordered) > protected_count
+                        and len("；".join(reordered)) > CURRENT_INNER_MOMENT_MAX_CHARS
+                    ):
+                        reordered.pop()
+                inner_now_str = "；".join(reordered)
+                updated_cur_msg["current_inner_moment"] = inner_now_str
         copresence_anchor = extract_shared_copresence_anchor(
             dialogue_rows=raw_diag_rows_for_tail,
             perception_items=materials.get("perception")

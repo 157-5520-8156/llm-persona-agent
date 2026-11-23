@@ -129,7 +129,7 @@ from .recall_attention import (
     select_recent_dialogue_for_automatic_recall,
 )
 from .recall_index import RecallCursor, RecallSourceBinding
-from .recall_runtime import RecallCoordinator
+from .recall_runtime import RecallCoordinator, is_low_info_automatic_recall_utterance
 from .schema_core import PrivacyClass
 from .schemas import (
     AffectEpisodeProjection,
@@ -3077,155 +3077,163 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
                     counterpart_burst_text = "\n".join(
                         [*trailing_counterpart_texts, trigger_dialogue.text]
                     ).strip()[:1024]
-                    recent_visible_event_refs = frozenset(
-                        str(claim.get("authority_event_ref") or "")
-                        for row in ordered_prior_dialogue[-6:]
-                        if isinstance(row, Mapping)
-                        and (
-                            not isinstance(row.get("occurred_at"), str)
-                            or (
-                                query.logical_time
-                                - datetime.fromisoformat(str(row["occurred_at"]).replace("Z", "+00:00"))
-                            ).total_seconds()
-                            < 7200
-                        )
-                        for claim in (row.get("source_claims") or ())
-                        if isinstance(claim, Mapping) and claim.get("authority_event_ref")
-                    ) | frozenset(
-                        claim.authority_event_ref for claim in trigger_dialogue.source_claims
-                    )
-                    semantic_prehistory_ids, counterpart_contrast_refs = (
-                        self._recall.semantic_association_seeds(
-                            expected_cursor=recall_cursor,
-                            trigger_ref=query.trigger_ref,
-                            actor_ref=query.actor_ref,
-                            query_text=counterpart_burst_text or trigger_dialogue.text,
-                            exclude_event_refs=recent_visible_event_refs,
-                        )
-                        if hasattr(self._recall, "semantic_association_seeds")
-                        else ((), ())
-                    )
-                    lexical_prehistory_links = _relevant_prehistory_memory_link_refs(
-                        memory_retrievals.items,
-                        actor_ref=query.actor_ref,
-                        logical_time=query.logical_time,
-                        query_text=counterpart_burst_text or trigger_dialogue.text,
-                        seed=f"{query.trigger_ref}:{query.ledger_sequence}",
-                    )
-                    trigger_prehistory_links = (
-                        tuple(semantic_prehistory_ids[:1])
-                        if semantic_prehistory_ids
-                        else tuple(lexical_prehistory_links[:2])
-                    )
-                    if self._promote_prehistory_story_clusters:
-                        inbound_prehistory_links = trigger_prehistory_links
-                        if not inbound_prehistory_links:
-                            recent_settled = sorted(
-                                recall_life.settled_items,
-                                key=lambda item: item.authority_world_revision,
-                            )[-3:]
-                            recent_exps = sorted(
-                                recall_experiences,
-                                key=lambda item: item.content.authority_world_revision,
-                            )[-2:]
-                            assoc_parts = [
-                                *(_excerpt_cue_text(item.content) for item in recent_exps),
-                                *(_excerpt_cue_text(item) for item in recent_settled),
-                            ]
-                            assoc_cue = "\n".join(
-                                dict.fromkeys(part for part in assoc_parts if part)
-                            ).strip()[:_LIVED_MOMENT_CUE_CHARACTERS]
-                            if assoc_cue:
-                                inbound_prehistory_links = _relevant_prehistory_memory_link_refs(
-                                    memory_retrievals.items,
-                                    actor_ref=query.actor_ref,
-                                    logical_time=query.logical_time,
-                                    query_text=assoc_cue,
-                                    seed=f"lived-assoc:{query.trigger_ref}:{query.ledger_sequence}",
-                                )
-                        if inbound_prehistory_links:
-                            existing_mem_ids = {item.candidate_id for item in context_memories}
-                            promoted_prehistory = _expand_prehistory_story_cluster_candidates(
-                                memory_retrievals.items,
-                                primary_candidate_ids=inbound_prehistory_links,
-                                existing_candidate_ids=existing_mem_ids,
-                                actor_ref=query.actor_ref,
+                    effective_utterance = counterpart_burst_text or trigger_dialogue.text
+                    if not is_low_info_automatic_recall_utterance(effective_utterance):
+                        recent_visible_event_refs = frozenset(
+                            str(claim.get("authority_event_ref") or "")
+                            for row in ordered_prior_dialogue[-6:]
+                            if isinstance(row, Mapping)
+                            and (
+                                not isinstance(row.get("occurred_at"), str)
+                                or (
+                                    query.logical_time
+                                    - datetime.fromisoformat(str(row["occurred_at"]).replace("Z", "+00:00"))
+                                ).total_seconds()
+                                < 7200
                             )
-                            if promoted_prehistory:
-                                context_memories = (*context_memories, *promoted_prehistory)
-                                continuity_rank_overrides = continuity_rank_overrides | frozenset(
-                                    ("active_memory_candidates", item.candidate_id)
-                                    for item in promoted_prehistory
+                            for claim in (row.get("source_claims") or ())
+                            if isinstance(claim, Mapping) and claim.get("authority_event_ref")
+                        ) | frozenset(
+                            claim.authority_event_ref for claim in trigger_dialogue.source_claims
+                        )
+                        semantic_prehistory_ids, counterpart_contrast_refs = (
+                            self._recall.semantic_association_seeds(
+                                expected_cursor=recall_cursor,
+                                trigger_ref=query.trigger_ref,
+                                actor_ref=query.actor_ref,
+                                query_text=effective_utterance,
+                                exclude_event_refs=recent_visible_event_refs,
+                            )
+                            if hasattr(self._recall, "semantic_association_seeds")
+                            else ((), ())
+                        )
+                        lexical_prehistory_links = _relevant_prehistory_memory_link_refs(
+                            memory_retrievals.items,
+                            actor_ref=query.actor_ref,
+                            logical_time=query.logical_time,
+                            query_text=effective_utterance,
+                            seed=f"{query.trigger_ref}:{query.ledger_sequence}",
+                        )
+                        trigger_prehistory_links = (
+                            tuple(semantic_prehistory_ids[:1])
+                            if semantic_prehistory_ids
+                            else tuple(lexical_prehistory_links[:2])
+                        )
+                        if self._promote_prehistory_story_clusters:
+                            inbound_prehistory_links = trigger_prehistory_links
+                            if not inbound_prehistory_links:
+                                recent_settled = sorted(
+                                    recall_life.settled_items,
+                                    key=lambda item: item.authority_world_revision,
+                                )[-3:]
+                                recent_exps = sorted(
+                                    recall_experiences,
+                                    key=lambda item: item.content.authority_world_revision,
+                                )[-2:]
+                                assoc_parts = [
+                                    *(_excerpt_cue_text(item.content) for item in recent_exps),
+                                    *(_excerpt_cue_text(item) for item in recent_settled),
+                                ]
+                                assoc_cue = "\n".join(
+                                    dict.fromkeys(part for part in assoc_parts if part)
+                                ).strip()[:_LIVED_MOMENT_CUE_CHARACTERS]
+                                if assoc_cue:
+                                    inbound_prehistory_links = _relevant_prehistory_memory_link_refs(
+                                        memory_retrievals.items,
+                                        actor_ref=query.actor_ref,
+                                        logical_time=query.logical_time,
+                                        query_text=assoc_cue,
+                                        seed=f"lived-assoc:{query.trigger_ref}:{query.ledger_sequence}",
+                                    )
+                            if inbound_prehistory_links:
+                                existing_mem_ids = {item.candidate_id for item in context_memories}
+                                promoted_prehistory = _expand_prehistory_story_cluster_candidates(
+                                    memory_retrievals.items,
+                                    primary_candidate_ids=inbound_prehistory_links,
+                                    existing_candidate_ids=existing_mem_ids,
+                                    actor_ref=query.actor_ref,
                                 )
-                    combined_priority_links = tuple(
-                        dict.fromkeys(
-                            (*trigger_prehistory_links[:2], *counterpart_contrast_refs[:2])
-                        )
-                    )[:5]
-                    attention_request = build_automatic_recall_request(
-                        observation_text=trigger_dialogue.text,
-                        recent_dialogue_values=recent_attention_dialogue,
-                        affect_values=tuple(
-                            item.model_dump(mode="json") for item in scoped_affect or ()
-                        ),
-                        appraisal_values=tuple(
-                            item.model_dump(mode="json") for item in scoped_appraisals
-                        ),
-                        relationship_values=tuple(
-                            item.model_dump(mode="json") for item in scoped_relationships
-                        ),
-                        situation_value=situation.model_dump(mode="json"),
-                        open_thread_values=tuple(
-                            item.values.model_dump(mode="json")
-                            for item in open_threads_for_continuity
-                        ),
-                        link_refs=_automatic_recall_link_refs(
-                            projection=projection,
-                            subject_refs=subject_refs,
-                            link_refs=(
-                                *(
-                                    str(getattr(item, "source_cluster_ref"))
-                                    for item in scoped_appraisals
-                                    if getattr(item, "source_cluster_ref", None)
-                                ),
-                                *(
-                                    str(getattr(component, "source_cluster_ref"))
-                                    for item in scoped_affect or ()
-                                    for component in getattr(item, "components", ())
-                                    if getattr(component, "source_cluster_ref", None)
-                                ),
-                                *(item.thread_id for item in open_threads_for_continuity),
+                                if promoted_prehistory:
+                                    context_memories = (*context_memories, *promoted_prehistory)
+                                    continuity_rank_overrides = continuity_rank_overrides | frozenset(
+                                        ("active_memory_candidates", item.candidate_id)
+                                        for item in promoted_prehistory
+                                    )
+                        combined_priority_links = tuple(
+                            dict.fromkeys(
+                                (*trigger_prehistory_links[:2], *counterpart_contrast_refs[:2])
+                            )
+                        )[:5]
+                        attention_request = build_automatic_recall_request(
+                            observation_text=trigger_dialogue.text,
+                            recent_dialogue_values=recent_attention_dialogue,
+                            affect_values=tuple(
+                                item.model_dump(mode="json") for item in scoped_affect or ()
                             ),
-                        ),
-                        priority_link_refs=combined_priority_links,
-                        limit=6,
-                    )
-                    try:
-                        self._recall.schedule_prefetch(
-                            expected_cursor=recall_cursor,
-                            query_text=attention_request.query_text,
-                            lexical_text=attention_request.lexical_text,
-                            occurred_from=attention_request.occurred_from,
-                            occurred_to=attention_request.occurred_to,
-                            link_refs=attention_request.link_refs,
-                            memory_kinds=attention_request.memory_kinds,
-                            accessibility_seed=(
-                                f"recall-prefetch:{query.trigger_ref}:{query.ledger_sequence}"
+                            appraisal_values=tuple(
+                                item.model_dump(mode="json") for item in scoped_appraisals
                             ),
-                            trigger_ref=query.trigger_ref,
-                            limit=attention_request.limit,
+                            relationship_values=tuple(
+                                item.model_dump(mode="json") for item in scoped_relationships
+                            ),
+                            situation_value=situation.model_dump(mode="json"),
+                            open_thread_values=tuple(
+                                item.values.model_dump(mode="json")
+                                for item in open_threads_for_continuity
+                            ),
+                            link_refs=_automatic_recall_link_refs(
+                                projection=projection,
+                                subject_refs=subject_refs,
+                                link_refs=(
+                                    *(
+                                        str(getattr(item, "source_cluster_ref"))
+                                        for item in scoped_appraisals
+                                        if getattr(item, "source_cluster_ref", None)
+                                    ),
+                                    *(
+                                        str(getattr(component, "source_cluster_ref"))
+                                        for item in scoped_affect or ()
+                                        for component in getattr(item, "components", ())
+                                        if getattr(component, "source_cluster_ref", None)
+                                    ),
+                                    *(item.thread_id for item in open_threads_for_continuity),
+                                ),
+                            ),
+                            priority_link_refs=combined_priority_links,
+                            limit=6,
                         )
-                    except Exception as exc:
-                        self._recall.discard_scheduled_prefetch(
-                            recall_cursor,
-                            trigger_ref=query.trigger_ref,
+                        prior_turn_texts = tuple(
+                            str(row.get("text") or "").strip()
+                            for row in ordered_prior_dialogue[-6:]
+                            if isinstance(row, Mapping) and str(row.get("text") or "").strip()
                         )
-                        _LOG.warning(
-                            "world v2 recall prefetch unavailable world=%s cursor=%s failure=%s",
-                            query.world_id,
-                            query.ledger_sequence,
-                            type(exc).__name__,
-                        )
+                        try:
+                            self._recall.schedule_prefetch(
+                                expected_cursor=recall_cursor,
+                                query_text=attention_request.query_text,
+                                lexical_text=attention_request.lexical_text,
+                                occurred_from=attention_request.occurred_from,
+                                occurred_to=attention_request.occurred_to,
+                                link_refs=attention_request.link_refs,
+                                memory_kinds=attention_request.memory_kinds,
+                                accessibility_seed=(
+                                    f"recall-prefetch:{query.trigger_ref}:{query.ledger_sequence}"
+                                ),
+                                trigger_ref=query.trigger_ref,
+                                limit=attention_request.limit,
+                                recent_dialogue_texts=prior_turn_texts,
+                            )
+                        except Exception as exc:
+                            self._recall.discard_scheduled_prefetch(
+                                recall_cursor,
+                                trigger_ref=query.trigger_ref,
+                            )
+                            _LOG.warning(
+                                "world v2 recall prefetch unavailable world=%s cursor=%s failure=%s",
+                                query.world_id,
+                                query.ledger_sequence,
+                                type(exc).__name__,
+                            )
                 elif _lived_moment_recall_trigger(query.trigger_ref):
                     lived_cue = lived_moment_recall_cue(
                         trigger_ref=query.trigger_ref,
@@ -3233,21 +3241,22 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
                         experience_items=recall_experiences,
                     )
                     if lived_cue:
+                        ordered_lived_dialogue = tuple(
+                            item.model_dump(mode="json")
+                            for item in sorted(
+                                dialogue_candidates,
+                                key=lambda candidate: (
+                                    candidate.sequence,
+                                    candidate.occurred_at,
+                                    candidate.dialogue_id,
+                                ),
+                            )
+                        )
                         lived_request = build_automatic_recall_request(
                             observation_text=lived_cue,
                             observation_label="她刚经历",
                             recent_dialogue_values=select_recent_dialogue_for_automatic_recall(
-                                tuple(
-                                    item.model_dump(mode="json")
-                                    for item in sorted(
-                                        dialogue_candidates,
-                                        key=lambda candidate: (
-                                            candidate.sequence,
-                                            candidate.occurred_at,
-                                            candidate.dialogue_id,
-                                        ),
-                                    )
-                                )
+                                ordered_lived_dialogue
                             ),
                             affect_values=tuple(
                                 item.model_dump(mode="json") for item in scoped_affect or ()
@@ -3271,6 +3280,11 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
                             ),
                             limit=6,
                         )
+                        lived_recent_texts = tuple(
+                            str(row.get("text") or "").strip()
+                            for row in ordered_lived_dialogue[-6:]
+                            if isinstance(row, Mapping) and str(row.get("text") or "").strip()
+                        )
                         try:
                             self._recall.schedule_prefetch(
                                 expected_cursor=recall_cursor,
@@ -3285,6 +3299,7 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
                                 ),
                                 trigger_ref=query.trigger_ref,
                                 limit=lived_request.limit,
+                                recent_dialogue_texts=lived_recent_texts,
                             )
                         except Exception as exc:
                             self._recall.discard_scheduled_prefetch(

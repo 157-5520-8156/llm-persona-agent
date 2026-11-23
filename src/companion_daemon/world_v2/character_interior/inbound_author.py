@@ -279,6 +279,32 @@ def _infer_recall_request_from_unpinned_past_claims(
     return CharacterRecallRequest(query_text=query, limit=6), dict(combined["expression_draft"])
 
 
+def _extract_arousal_level_from_snapshot(
+    *,
+    displayed: object = None,
+    snapshot: object = None,
+) -> float:
+    """Extract symmetric 14-emotion arousal_level in [0.0, 1.0] from active snapshot affect."""
+    from ..plugins.affect_relationship.walking_in import compute_peak_arousal_bp
+    from .unified_pre_impulse import arousal_level_from_peak_bp
+
+    peak_bp = 0
+    for candidate in (displayed, snapshot):
+        if not isinstance(candidate, Mapping):
+            continue
+        snap = candidate.get("inner_life_snapshot")
+        mats = (
+            snap.get("materials")
+            if isinstance(snap, Mapping)
+            else candidate.get("materials")
+        )
+        if isinstance(mats, Mapping):
+            if mats.get("contract") == "shared-string-view.1":
+                mats = unpack_shared_strings(mats)
+            peak_bp = max(peak_bp, compute_peak_arousal_bp(mats.get("affect")))
+    return arousal_level_from_peak_bp(peak_bp)
+
+
 class _InboundCharacterAuthor:
     VERSION = "character-interior-inbound-author.1"
     @property
@@ -1860,6 +1886,10 @@ class _InboundCharacterAuthor:
                 else post_window_companion_texts
             )
             rep_report = measure_self_repetition(rep_texts)
+            arousal_level = _extract_arousal_level_from_snapshot(
+                displayed=displayed,
+                snapshot=inner_snapshot,
+            )
             _impulse_timeout = (
                 15.0
                 if getattr(provider, "provider", "") in {"openrouter", "qwen", "tokenhub"}
@@ -1872,6 +1902,7 @@ class _InboundCharacterAuthor:
                 temperature=self._temperature,
                 tools=(cognition_tools if effective_forced_tool else None),
                 attenuation_level=rep_report.attenuation_level,
+                arousal_level=arousal_level,
                 timeout_seconds=_impulse_timeout,
             )
             if impulse_res is not None:

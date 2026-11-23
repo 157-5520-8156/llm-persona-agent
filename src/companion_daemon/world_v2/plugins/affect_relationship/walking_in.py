@@ -16,10 +16,248 @@ from ...affect_decay_runtime import (
 from ...affect_math import is_late_night_rumination_hour
 from ...mood_view import MOOD_LABELS
 
-def _walking_in_residue(appraisals: object, logical_time: datetime | None = None) -> str | None:
-    if not isinstance(appraisals, list):
+_ALL_AFFECT_DIMS: frozenset[str] = frozenset(
+    {
+        "hurt",
+        "anger",
+        "sadness",
+        "loneliness",
+        "anxiety",
+        "resentment",
+        "guilt",
+        "jealousy",
+        "embarrassment",
+        "boredom",
+        "warmth",
+        "joy",
+        "relief",
+        "curiosity",
+    }
+)
+_ACUTE_STAGE1_WINDOW_SECONDS = 2 * 3600
+_ACUTE_STAGE1_AROUSAL_THRESHOLD_BP = 4_500
+_CONTAINMENT_AROUSAL_THRESHOLD_BP = 5_000
+_CONTAINMENT_WINDOW_SECONDS = 30 * 60
+CONTAINMENT_TENSION_CARRYOVER_CLAUSE = (
+    "这股劲上一轮压着没露出来，此刻还在心里持续憋涌着，按住不露正在耗费心力"
+)
+_ANCHOR_CORE_GRAMMAR_CHARS = frozenset(
+    "我你他她它的了在是有不也又就都还一吗呢吧啊呀哦嗯么嘛着过没好"
+)
+_ANCHOR_GENERIC_BIGRAMS = frozenset(
+    {
+        "一个",
+        "这个",
+        "那个",
+        "什么",
+        "怎么",
+        "一下",
+        "就是",
+        "还是",
+        "可以",
+        "没有",
+        "不是",
+        "真的",
+        "觉得",
+        "有点",
+        "时候",
+        "刚才",
+        "今天",
+        "明天",
+        "昨天",
+        "今晚",
+        "昨晚",
+        "明晚",
+        "现在",
+        "其实",
+        "已经",
+        "因为",
+        "所以",
+        "但是",
+        "不过",
+        "一样",
+    }
+)
+_SEVERITY_RANK: dict[str, int] = {
+    "severe": 3,
+    "high": 2,
+    "moderate": 1,
+    "low": 0,
+}
+
+
+def _iter_active_affect_episodes(affect: object) -> list[Mapping[str, object]]:
+    raw_entries: list[object] = []
+    if isinstance(affect, Mapping):
+        if isinstance(affect.get("stable_entries"), list):
+            raw_entries.extend(affect["stable_entries"])
+        if isinstance(affect.get("volatile_last_entry"), Mapping):
+            raw_entries.append(affect["volatile_last_entry"])
+        if isinstance(affect.get("items"), list):
+            raw_entries.extend(affect["items"])
+        if not raw_entries and (
+            "components" in affect or ("dimension" in affect and "intensity_bp" in affect)
+        ):
+            raw_entries.append(affect)
+    elif isinstance(affect, Sequence) and not isinstance(affect, (str, bytes)):
+        raw_entries.extend(affect)
+
+    active: list[Mapping[str, object]] = []
+    for entry in raw_entries:
+        if not isinstance(entry, Mapping):
+            continue
+        if entry.get("privacy_class") == "withhold":
+            continue
+        status = entry.get("status")
+        if status not in {None, "", "active"}:
+            continue
+        if entry.get("closed_at"):
+            continue
+        active.append(entry)
+    return active
+
+
+def _episode_peak_arousal_bp(episode: Mapping[str, object]) -> int:
+    peak = 0
+    comps = episode.get("components")
+    if isinstance(comps, list):
+        for comp in comps:
+            if not isinstance(comp, Mapping):
+                continue
+            dim = str(comp.get("dimension") or "").strip()
+            val = comp.get("intensity_bp")
+            if (
+                dim in _ALL_AFFECT_DIMS
+                and isinstance(val, int)
+                and not isinstance(val, bool)
+                and val > peak
+            ):
+                peak = val
+    else:
+        dim = str(episode.get("dimension") or "").strip()
+        val = episode.get("intensity_bp")
+        if (
+            dim in _ALL_AFFECT_DIMS
+            and isinstance(val, int)
+            and not isinstance(val, bool)
+            and val > peak
+        ):
+            peak = val
+    return peak
+
+
+def compute_peak_arousal_bp(affect: object) -> int:
+    """Compute max active affect intensity_bp symmetrically across all 14 emotions."""
+    peak = 0
+    for ep in _iter_active_affect_episodes(affect):
+        ep_peak = _episode_peak_arousal_bp(ep)
+        if ep_peak > peak:
+            peak = ep_peak
+    return peak
+
+
+def _normalize_appraisal_entries(appraisals: object) -> list[dict[str, object]]:
+    """Normalize raw list[dict] OR compact literal-row-table appraisals into uniform dicts."""
+    if isinstance(appraisals, list):
+        return [dict(entry) for entry in appraisals if isinstance(entry, Mapping)]
+    if isinstance(appraisals, Mapping) and isinstance(appraisals.get("columns"), list):
+        cols = appraisals["columns"]
+        rows: list[object] = []
+        if isinstance(appraisals.get("stable_rows"), list):
+            rows.extend(appraisals["stable_rows"])
+        elif isinstance(appraisals.get("rows"), list):
+            rows.extend(appraisals["rows"])
+        if isinstance(appraisals.get("volatile_last_row"), list):
+            rows.append(appraisals["volatile_last_row"])
+        ref_i = cols.index("ref") if "ref" in cols else -1
+        since_i = cols.index("since") if "since" in cols else -1
+        read_i = cols.index("readings") if "readings" in cols else -1
+        exc_i = cols.index("excerpts") if "excerpts" in cols else -1
+        out: list[dict[str, object]] = []
+        for row in rows:
+            if not isinstance(row, list):
+                continue
+            hypos: list[dict[str, object]] = []
+            if 0 <= read_i < len(row) and isinstance(row[read_i], list):
+                for rd in row[read_i]:
+                    if isinstance(rd, list) and rd and isinstance(rd[0], str) and rd[0].strip():
+                        hypo: dict[str, object] = {"meaning": rd[0].strip()}
+                        if len(rd) >= 4 and isinstance(rd[3], str):
+                            hypo["severity"] = rd[3]
+                        if len(rd) >= 3 and isinstance(rd[2], str):
+                            hypo["controllability"] = rd[2]
+                        if len(rd) >= 5 and isinstance(rd[4], int) and not isinstance(rd[4], bool):
+                            hypo["weight_bp"] = rd[4]
+                        elif len(rd) >= 2 and isinstance(rd[1], int) and not isinstance(rd[1], bool):
+                            hypo["weight_bp"] = rd[1]
+                        hypos.append(hypo)
+                    elif isinstance(rd, Mapping) and isinstance(rd.get("meaning"), str) and rd["meaning"].strip():
+                        hypos.append(dict(rd))
+            excerpts: list[str] = []
+            if 0 <= exc_i < len(row) and isinstance(row[exc_i], list):
+                excerpts = [str(x).strip() for x in row[exc_i] if isinstance(x, str) and x.strip()]
+            elif len(row) > 5 and isinstance(row[5], list):
+                excerpts = [str(x).strip() for x in row[5] if isinstance(x, str) and x.strip()]
+            item: dict[str, object] = {
+                "hypotheses": hypos,
+            }
+            if 0 <= ref_i < len(row) and isinstance(row[ref_i], str):
+                item["source_ref"] = row[ref_i]
+            if 0 <= since_i < len(row) and isinstance(row[since_i], str):
+                item["accepted_at"] = row[since_i]
+            if excerpts:
+                item["stimulus_excerpts"] = excerpts
+            out.append(item)
+        return out
+    return []
+
+
+def _select_primary_hypothesis_meaning(
+    hypotheses: object,
+    *,
+    acute: bool,
+) -> str | None:
+    if not isinstance(hypotheses, list):
         return None
-    dict_entries = [entry for entry in appraisals if isinstance(entry, dict)]
+    valid: list[tuple[int, Mapping[str, object], str]] = []
+    for idx, hypo in enumerate(hypotheses):
+        if isinstance(hypo, Mapping):
+            raw = hypo.get("meaning")
+            if isinstance(raw, str) and raw.strip():
+                valid.append((idx, hypo, raw.strip()))
+    if not valid:
+        return None
+    if not acute:
+        return valid[0][2][:80]
+
+    def _acute_rank(item: tuple[int, Mapping[str, object], str]) -> tuple[int, int, int]:
+        idx, hypo, _ = item
+        w = hypo.get("weight_bp")
+        weight = w if isinstance(w, int) and not isinstance(w, bool) else 5_000
+        sev = _SEVERITY_RANK.get(str(hypo.get("severity") or "").strip().lower(), 1)
+        return (-weight, -sev, idx)
+
+    valid.sort(key=_acute_rank)
+    raw_primary = valid[0][2]
+    first_clause = re.split(r"[。；;]", raw_primary)[0].strip()
+    if not first_clause:
+        first_clause = raw_primary
+    if len(first_clause) > 32 and "，" in first_clause:
+        opening = first_clause.split("，", 1)[0].strip()
+        if len(opening) >= 8:
+            first_clause = opening
+    return first_clause[:48]
+
+
+def _walking_in_residue(
+    appraisals: object,
+    logical_time: datetime | None = None,
+    *,
+    affect: object = None,
+    peak_arousal_bp: int | None = None,
+    acute_only: bool = False,
+) -> str | None:
+    dict_entries = _normalize_appraisal_entries(appraisals)
     if not dict_entries:
         return None
     epoch = _instant("1970-01-01T00:00:00Z")
@@ -28,25 +266,27 @@ def _walking_in_residue(appraisals: object, logical_time: datetime | None = None
         key=lambda e: _instant(e.get("accepted_at")) or epoch,  # type: ignore[arg-type, return-value]
         reverse=True,
     )
+    arousal_bp = (
+        int(peak_arousal_bp)
+        if peak_arousal_bp is not None
+        else compute_peak_arousal_bp(affect)
+    )
     for entry in ordered_entries:
         accepted = _instant(entry.get("accepted_at"))
-        if (
-            accepted is not None
-            and logical_time is not None
-            and (logical_time - accepted).total_seconds() > 6 * 3600
-        ):
+        age_seconds = (
+            (logical_time - accepted).total_seconds()
+            if accepted is not None and logical_time is not None
+            else None
+        )
+        if age_seconds is not None and age_seconds > 6 * 3600:
             continue
-        meaning = None
-        hypotheses = entry.get("hypotheses")
-        if isinstance(hypotheses, list):
-            for hypo in hypotheses:
-                if (
-                    isinstance(hypo, dict)
-                    and isinstance(hypo.get("meaning"), str)
-                    and hypo["meaning"].strip()
-                ):
-                    meaning = hypo["meaning"].strip()[:80]
-                    break
+        in_acute_stage1 = (
+            arousal_bp >= _ACUTE_STAGE1_AROUSAL_THRESHOLD_BP
+            and age_seconds is not None
+            and 0 <= age_seconds <= _ACUTE_STAGE1_WINDOW_SECONDS
+        )
+        if acute_only and not in_acute_stage1:
+            continue
         excerpt = None
         excerpts = entry.get("stimulus_excerpts")
         if isinstance(excerpts, list):
@@ -54,18 +294,236 @@ def _walking_in_residue(appraisals: object, logical_time: datetime | None = None
                 if isinstance(item, str) and item.strip():
                     excerpt = item.strip()[:80]
                     break
+        meaning = _select_primary_hypothesis_meaning(
+            entry.get("hypotheses"),
+            acute=in_acute_stage1,
+        )
         age = (
             _elapsed_phrase(accepted, logical_time)
             if accepted is not None and logical_time is not None
             else None
         )
         age_prefix = f"（{age}）" if age and age != "刚刚" else ""
+        # Acute Stage-1 raw impact (<= 2h, high arousal >= 4500bp, positive OR negative):
+        # prioritize the raw stimulus excerpt directly without rationalized reappraisal caveats.
+        if in_acute_stage1:
+            if excerpt:
+                return f"还挂着{age_prefix}：{excerpt}"
+            if meaning:
+                return f"还挂着{age_prefix}：{meaning}"
+            continue
         if meaning and excerpt:
             return f"还挂着{age_prefix}：{excerpt} → {meaning}"
         if meaning:
             return f"还挂着{age_prefix}：{meaning}"
         if excerpt:
             return f"还挂着{age_prefix}：{excerpt}"
+    return None
+
+
+def _extract_content_anchors(texts: Sequence[str]) -> tuple[set[str], set[str], set[str]]:
+    bigrams: set[str] = set()
+    trigrams: set[str] = set()
+    ascii_tokens: set[str] = set()
+    for raw in texts:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        for run in re.findall(r"[\u4e00-\u9fff]{2,}", text):
+            for idx in range(len(run) - 1):
+                bg = run[idx : idx + 2]
+                if bg in _ANCHOR_GENERIC_BIGRAMS:
+                    continue
+                if bg[0] in _ANCHOR_CORE_GRAMMAR_CHARS and bg[1] in _ANCHOR_CORE_GRAMMAR_CHARS:
+                    continue
+                bigrams.add(bg)
+            for idx in range(len(run) - 2):
+                tg = run[idx : idx + 3]
+                non_core = sum(1 for ch in tg if ch not in _ANCHOR_CORE_GRAMMAR_CHARS)
+                if non_core >= 2:
+                    trigrams.add(tg)
+        for tok in re.findall(r"[A-Za-z0-9]{3,}", text):
+            ascii_tokens.add(tok.lower())
+    return bigrams, trigrams, ascii_tokens
+
+
+def project_containment_tension_carryover(
+    *,
+    affect: object,
+    appraisals: object = None,
+    recent_dialogue: object = None,
+    recent_self_experiences: object = None,
+    logical_time: datetime | None = None,
+    window_minutes: float = 30.0,
+    arousal_threshold_bp: int = _CONTAINMENT_AROUSAL_THRESHOLD_BP,
+) -> str | None:
+    """Read-only, valence-neutral physiological tension carryover when high affect remained un-vented.
+
+    Triggers symmetrically across all 14 emotions (positive OR negative) when:
+      1. Peak active affect intensity_bp >= arousal_threshold_bp (default 5000bp),
+      2. Companion sent a recent reply within <= window_minutes (default 30 min) before
+         logical_time (and not before the high-arousal episode opened),
+      3. That recent reply window matched < 2 content 2-gram/3-gram anchors from the
+         active affect/appraisal stimulus cause (emotion stayed held in / un-discharged).
+    """
+    if logical_time is None:
+        return None
+    active_episodes = _iter_active_affect_episodes(affect)
+    high_episodes = [
+        ep for ep in active_episodes if _episode_peak_arousal_bp(ep) >= arousal_threshold_bp
+    ]
+    if not high_episodes:
+        return None
+
+    episode_onset_dts: list[datetime] = []
+    high_appraisal_refs: set[str] = set()
+    high_cluster_refs: set[str] = set()
+    stimulus_texts: list[str] = []
+    for ep in high_episodes:
+        opened_dt = _instant(ep.get("opened_at"))
+        if opened_dt is not None:
+            episode_onset_dts.append(opened_dt)
+        for key in ("stimulus_excerpt", "cause_summary", "trigger_summary", "summary"):
+            val = ep.get(key)
+            if isinstance(val, str) and val.strip():
+                stimulus_texts.append(val.strip())
+        raw_excs = ep.get("stimulus_excerpts")
+        if isinstance(raw_excs, list):
+            for ex in raw_excs:
+                if isinstance(ex, str) and ex.strip():
+                    stimulus_texts.append(ex.strip())
+        for comp in ep.get("components") or ():
+            if not isinstance(comp, Mapping):
+                continue
+            cval = comp.get("intensity_bp")
+            cdim = str(comp.get("dimension") or "").strip()
+            if not (
+                cdim in _ALL_AFFECT_DIMS
+                and isinstance(cval, int)
+                and not isinstance(cval, bool)
+                and cval >= arousal_threshold_bp
+            ):
+                continue
+            cref = comp.get("source_cluster_ref")
+            if isinstance(cref, str) and cref.strip():
+                high_cluster_refs.add(cref.strip())
+            arefs = comp.get("appraisal_refs")
+            if isinstance(arefs, list):
+                for ref in arefs:
+                    if isinstance(ref, str) and ref.strip():
+                        high_appraisal_refs.add(ref.strip())
+
+    episode_onset_dt = min(episode_onset_dts) if episode_onset_dts else None
+
+    # Extract recent companion replies within <= window_minutes of logical_time
+    dialogue_rows: list[object] = []
+    if isinstance(recent_dialogue, Mapping):
+        dialogue_rows = _extract_recent_dialogue_rows({"recent_dialogue": recent_dialogue})
+    elif isinstance(recent_dialogue, Sequence) and not isinstance(recent_dialogue, (str, bytes)):
+        dialogue_rows = list(recent_dialogue)
+
+    window_seconds = max(60.0, float(window_minutes) * 60.0)
+    from ...character_interior.fuzzy_trace_hygiene import prettify_dialogue_history_text
+
+    recent_companion_replies: list[tuple[datetime, str]] = []
+    for row in dialogue_rows:
+        if not isinstance(row, Mapping):
+            continue
+        if row.get("speaker") != "companion":
+            continue
+        if row.get("delivery_state") == "unknown":
+            continue
+        raw_text = str(row.get("text") or "").strip()
+        if not raw_text:
+            continue
+        row_dt = _instant(row.get("occurred_at"))
+        if row_dt is None:
+            continue
+        delta_sec = (logical_time - row_dt).total_seconds()
+        if delta_sec < 0 or delta_sec > window_seconds:
+            continue
+        if episode_onset_dt is not None and row_dt < episode_onset_dt:
+            continue
+        pretty = prettify_dialogue_history_text(raw_text)
+        recent_companion_replies.append((row_dt, pretty or raw_text))
+
+    if not recent_companion_replies:
+        return None
+
+    # Gather stimulus cause texts from linked or recent active appraisals
+    appraisal_entries = _normalize_appraisal_entries(appraisals)
+    matched_appraisals: list[dict[str, object]] = []
+    recent_appraisals: list[dict[str, object]] = []
+    for entry in appraisal_entries:
+        sref = str(entry.get("source_ref") or "").strip()
+        acc_dt = _instant(entry.get("accepted_at"))
+        if acc_dt is not None:
+            age_sec = (logical_time - acc_dt).total_seconds()
+            if age_sec < 0 or age_sec > 6 * 3600:
+                continue
+        if high_appraisal_refs and sref and sref in high_appraisal_refs:
+            matched_appraisals.append(entry)
+        else:
+            recent_appraisals.append(entry)
+
+    source_appraisals = matched_appraisals if matched_appraisals else recent_appraisals
+    for entry in source_appraisals:
+        excerpts = entry.get("stimulus_excerpts")
+        added_excerpt = False
+        if isinstance(excerpts, list):
+            for ex in excerpts:
+                if isinstance(ex, str) and ex.strip():
+                    stimulus_texts.append(ex.strip())
+                    added_excerpt = True
+        if not added_excerpt:
+            meaning = _select_primary_hypothesis_meaning(entry.get("hypotheses"), acute=False)
+            if meaning:
+                stimulus_texts.append(meaning)
+
+    # Fallback: linked or recent self experience when episode/appraisals lacked prose excerpts
+    if not stimulus_texts and recent_self_experiences is not None:
+        exp_rows = (
+            _material_entries({"experiences": recent_self_experiences}, "experiences")
+            if isinstance(recent_self_experiences, Mapping)
+            else (
+                list(recent_self_experiences)
+                if isinstance(recent_self_experiences, Sequence)
+                and not isinstance(recent_self_experiences, (str, bytes))
+                else []
+            )
+        )
+        for row in exp_rows:
+            if not isinstance(row, Mapping):
+                continue
+            ref = str(row.get("source_ref") or row.get("experience_id") or "").strip()
+            occ_dt = _instant(
+                row.get("settled_at") or row.get("occurred_to") or row.get("occurred_at")
+            )
+            if high_cluster_refs and ref and ref in high_cluster_refs:
+                pass
+            elif occ_dt is not None and 0 <= (logical_time - occ_dt).total_seconds() <= 2 * 3600:
+                pass
+            else:
+                continue
+            txt = str(
+                row.get("text") or row.get("what_happened") or row.get("summary") or ""
+            ).strip()
+            if not txt and isinstance(row.get("content"), Mapping):
+                wc = row["content"].get("world_consequence")
+                if isinstance(wc, Mapping) and isinstance(wc.get("environment"), Mapping):
+                    txt = str(wc["environment"].get("text") or "").strip()
+            if txt:
+                stimulus_texts.append(txt)
+
+    stim_2g, stim_3g, stim_ascii = _extract_content_anchors(stimulus_texts)
+    if not (stim_2g or stim_3g or stim_ascii):
+        return None
+
+    reply_texts = [txt for _dt, txt in recent_companion_replies]
+    rep_2g, rep_3g, rep_ascii = _extract_content_anchors(reply_texts)
+    matched_anchors = (stim_2g & rep_2g) | (stim_3g & rep_3g) | (stim_ascii & rep_ascii)
+    if len(matched_anchors) < 2:
+        return CONTAINMENT_TENSION_CARRYOVER_CLAUSE
     return None
 _CORRUPTED_SAMPLING_SUBSTRINGS: tuple[str, ...] = (
     "被摸的鼻子",

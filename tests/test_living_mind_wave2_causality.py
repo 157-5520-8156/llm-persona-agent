@@ -740,11 +740,12 @@ def test_external_perception_attention_profile_excludes_perception_slice() -> No
         "relationship",
         "affect",
         "relevant_facts",
-        "recent_dialogue",
-        "private_impressions",
         "memory_understandings",
     ):
         assert required_key in ext_profile.snapshot_material_keys
+    # Wave 4 Depth-of-Field: verbatim chat transcript slices are excluded from self-browsing
+    for excluded_key in ("recent_dialogue", "private_impressions"):
+        assert excluded_key not in ext_profile.snapshot_material_keys
 
     # Other interaction purposes keep perception intact
     for other_purpose in ("media_selection", "qq_attachment_perception", "expression_reconsideration"):

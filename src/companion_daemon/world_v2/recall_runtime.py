@@ -1,6 +1,7 @@
 from __future__ import annotations
 import asyncio
 from collections import OrderedDict
+from collections.abc import Sequence
 from concurrent.futures import Future
 from contextvars import copy_context
 from dataclasses import dataclass
@@ -15,7 +16,9 @@ import secrets
 import threading
 import time
 from typing import Literal
+import unicodedata
 from pydantic import Field
+from .associative_recall import _GENERIC_CONVERSATIONAL_NGRAMS, _recall_features
 from .recall_corpus import RecallCorpusCompiler, RecallCorpusSources
 from .recall_audit import (
     CharacterRecallRequest,
@@ -27,6 +30,7 @@ from .recall_audit import (
 from .recall_index import (
     IncrementalSemanticRecallIndex,
     RecallCursor,
+    RecallDocument,
     RecallEmbedding,
     RecallEmbeddingUnavailable,
     RecallIndex,
@@ -35,6 +39,7 @@ from .recall_index import (
     RecallResult,
     document_time_bucket,
     evaluate_chinese_rerank_eligibility,
+    is_conversation_episode,
 )
 from .schema_core import FrozenModel
 logger = logging.getLogger(__name__)
@@ -46,6 +51,223 @@ def install_trace_authority_key(key: bytes) -> None:
     _TRACE_AUTHORITY_KEY = key
 _MAX_PINNED_RECALL_CONTEXTS = 16
 PREFETCH_FIRST_PASS_JOIN_SECONDS = 0.45
+_CQ_CODE_RE = re.compile(r"\[CQ:[^\]]+\]")
+_REPEAT_CHAR_RE = re.compile(r"(.)\1{2,}")
+_DEDUP_CHAR_RE = re.compile(r"(.)\1+")
+_CLAUSE_SPLIT_RE = re.compile(r"[\s,，。！？!?、;；~～…·—\-]+")
+_TRAILING_MODAL_PARTICLES = "啊呀吧呢吗嘛啦哇哦噢喔咯哟嘞呗"
+_TRIVIAL_NGRAM_EDGE_CHARS = frozenset("的了着过呢吧吗嘛啊呀啦哦噢喔哇唉哎诶嗯哈")
+_LOW_INFO_PHATIC_UTTERANCES = frozenset(
+    {
+        "嗯", "嗯嗯", "嗯哼", "嗯呐", "嗯哪", "哦", "哦哦", "噢", "噢噢", "喔",
+        "啊", "呀", "诶", "哎", "好", "好的", "好吧", "好啊", "好呀", "好哒",
+        "好滴", "好嘞", "好嘛", "好哦", "行", "行吧", "行啊", "行呀", "可以",
+        "可以的", "可以呀", "可以啊", "收到", "明白", "明白了", "懂", "懂了",
+        "了解", "知道", "知道了", "知道啦", "晓得了", "清楚了", "没问题", "没错",
+        "对", "对的", "对呀", "对啊", "是的", "是啊", "是呀", "是吧", "是吗",
+        "是么", "确实", "确实啊", "哈哈", "呵呵", "嘿嘿", "嘻嘻", "噗", "笑死",
+        "太好笑了", "好笑", "绝了", "离谱", "不错", "不错啊", "挺好的", "挺好",
+        "还行", "还行吧", "还好", "一般", "一般般", "没事", "没事儿", "没事的",
+        "没事啦", "没事啊", "没事吧", "没啥", "没什么", "没啥事", "没什么事",
+        "不用", "不用了", "不用谢", "不客气", "谢谢", "谢谢你", "多谢", "谢啦",
+        "辛苦了", "麻烦了", "抱歉", "不好意思", "对不起", "算了", "算了吧",
+        "随便", "都行", "都可以", "无所谓", "看你", "随你", "慢慢来", "加油",
+        "保重", "注意休息", "早点睡", "快睡吧", "去吧", "去忙吧", "忙吧", "先忙",
+        "回见", "拜拜", "再见", "溜了", "撤了", "走了", "来了", "回来啦", "回来了",
+        "到了", "到啦", "睡了", "睡啦", "早", "早安", "早上好", "上午好", "中午好",
+        "午安", "下午好", "晚上好", "晚安", "晚安安", "好梦", "嗨", "哈喽", "你好",
+        "您好", "在吗", "在么", "在嘛", "在不在", "在呢吗", "干嘛", "干嘛呢",
+        "干啥", "干啥呢", "在干嘛", "在干嘛呢", "在干啥", "在干啥呢", "你在干嘛",
+        "你在干嘛呢", "你在干啥", "你在干啥呢", "你干嘛呢", "你干啥呢", "做什么呢",
+        "在做什么", "你在做什么", "忙吗", "忙不忙", "忙啥呢", "在忙吗", "在忙啥",
+        "忙什么呢", "怎么了", "咋了", "怎么啦", "咋啦", "怎么回事", "咋回事",
+        "怎么说", "然后呢", "后来呢", "真的吗", "真的假的", "不会吧", "是这样吗",
+        "这样啊", "原来如此", "ok", "okay", "okk", "yes", "yeah", "yep", "no",
+        "nope", "nah", "hi", "hey", "hello", "morning", "goodmorning", "goodnight",
+        "gn", "gm", "bye", "byebye", "haha", "hahaha", "hehe", "lol", "lmao",
+        "omg", "wow", "hmm", "umm", "emm", "hh", "233", "666", "88", "886",
+    }
+)
+_LOW_INFO_FUNCTION_CHARS = frozenset(
+    "我你他她它咱这那哪谁啥什怎咋么的了呢吧吗嘛啊呀啦哦噢喔哇唉哎诶嗯哈呵嘿嘻呜噗咯哟嘞呗"
+    "是在有没不也就都很太挺还再又才只真好行对可以能要会去来干做忙说看问听想算随都"
+)
+_ACTIVE_MASK_STOP_NGRAMS = _GENERIC_CONVERSATIONAL_NGRAMS | frozenset(
+    {
+        "上午", "下午", "晚上", "早上", "中午", "凌晨", "最近", "刚刚", "以前",
+        "以后", "小时", "分钟", "有点", "感觉", "好像", "大概", "应该", "可能",
+        "肯定", "确实", "真的", "本来", "突然", "一直", "经常", "平时", "出来",
+        "进去", "回来", "回去", "过来", "过去", "开始", "结束", "地方", "东西",
+        "事情", "知道", "明白", "收到", "好的", "好吧", "行吧", "没事", "干嘛",
+        "干啥", "在吗", "晚安", "早安", "哈哈", "嗯哼",
+    }
+)
+def _strip_to_clean_utterance(text: str) -> str:
+    stripped = _CQ_CODE_RE.sub("", text or "")
+    normalized = unicodedata.normalize("NFKC", stripped).casefold()
+    return "".join(ch for ch in normalized if ch.isalnum())
+def _is_low_info_segment(text: str) -> bool:
+    clean = _strip_to_clean_utterance(text)
+    if not clean:
+        return True
+    if len(clean) > 10:
+        return False
+    if len(clean) <= 1 or clean.isdigit() or len(set(clean)) == 1:
+        return True
+    collapsed = _REPEAT_CHAR_RE.sub(r"\1\1", clean)
+    dedup1 = _DEDUP_CHAR_RE.sub(r"\1", clean)
+    candidates = {
+        clean,
+        collapsed,
+        dedup1,
+        clean.rstrip(_TRAILING_MODAL_PARTICLES),
+        collapsed.rstrip(_TRAILING_MODAL_PARTICLES),
+    }
+    if len(clean) % 2 == 0 and clean[: len(clean) // 2] == clean[len(clean) // 2 :]:
+        candidates.add(clean[: len(clean) // 2])
+    if any(candidate and candidate in _LOW_INFO_PHATIC_UTTERANCES for candidate in candidates):
+        return True
+    if len(clean) <= 4 and all(ch in _LOW_INFO_FUNCTION_CHARS for ch in clean):
+        return True
+    return False
+def is_low_info_automatic_recall_utterance(text: str) -> bool:
+    """Return True only when an inbound utterance is short and low-information.
+
+    Pure retrieval-side information-density gate (MemR3 / Adaptive Distraction):
+    never blocks explicit `recall` tool calls and never blocks utterances with
+    concrete topic/entity/event anchors.
+    """
+    raw = _CQ_CODE_RE.sub("", text or "").strip()
+    clean_all = _strip_to_clean_utterance(raw)
+    if not clean_all:
+        return True
+    if len(clean_all) > 10:
+        return False
+    if _is_low_info_segment(raw):
+        return True
+    segments = [seg for seg in _CLAUSE_SPLIT_RE.split(raw) if _strip_to_clean_utterance(seg)]
+    return len(segments) >= 2 and all(_is_low_info_segment(seg) for seg in segments)
+def extract_automatic_recall_current_utterance(
+    query_text: str,
+    lexical_text: str | None = None,
+) -> tuple[str, bool]:
+    """Extract (present_utterance, is_lived_moment) from an automatic recall query."""
+    first_line = next(
+        (line.strip() for line in (query_text or "").splitlines() if line.strip()),
+        "",
+    )
+    for prefix in ("她刚经历：", "她刚经历:"):
+        if first_line.startswith(prefix):
+            return first_line[len(prefix) :].strip(), True
+    for prefix in ("用户刚说：", "用户刚说:"):
+        if first_line.startswith(prefix):
+            return first_line[len(prefix) :].strip(), False
+    if isinstance(lexical_text, str) and lexical_text.strip():
+        return lexical_text.strip(), False
+    return (query_text or "").strip(), False
+def extract_content_ngrams(text: str) -> frozenset[str]:
+    """Extract substantive content 2-grams/3-grams (and ASCII words) for topic-echo masking."""
+    if not text or not text.strip():
+        return frozenset()
+    raw_features = _recall_features((text,))
+    kept: set[str] = set()
+    for token in raw_features:
+        if token in _ACTIVE_MASK_STOP_NGRAMS:
+            continue
+        if token[0] in _TRIVIAL_NGRAM_EDGE_CHARS or token[-1] in _TRIVIAL_NGRAM_EDGE_CHARS:
+            continue
+        if all(ch in _LOW_INFO_FUNCTION_CHARS for ch in token):
+            continue
+        kept.add(token)
+    return frozenset(kept)
+def extract_saturated_recent_dialogue_tokens(
+    *,
+    recent_dialogue_turns: Sequence[str],
+    current_utterance: str,
+    min_turn_frequency: int = 2,
+    max_recent_turns: int = 6,
+) -> frozenset[str]:
+    """Return content n-grams recurring in >= min_turn_frequency recent turns and absent from current_utterance."""
+    turns = [turn.strip() for turn in recent_dialogue_turns if isinstance(turn, str) and turn.strip()]
+    if len(turns) < min_turn_frequency:
+        return frozenset()
+    turn_freq: dict[str, int] = {}
+    for turn in turns[-max_recent_turns:]:
+        for token in extract_content_ngrams(turn):
+            turn_freq[token] = turn_freq.get(token, 0) + 1
+    saturated = {token for token, count in turn_freq.items() if count >= min_turn_frequency}
+    if not saturated:
+        return frozenset()
+    current_tokens = extract_content_ngrams(current_utterance)
+    return frozenset(saturated - current_tokens)
+def _parse_recent_dialogue_turns_from_query(query_text: str) -> tuple[str, ...]:
+    for line in (query_text or "").splitlines():
+        stripped = line.strip()
+        for prefix in ("最近对话：", "最近对话:"):
+            if stripped.startswith(prefix):
+                body = stripped[len(prefix) :].strip()
+                if not body:
+                    return ()
+                turns: list[str] = []
+                for segment in body.split(" / "):
+                    cleaned = segment.strip()
+                    for speaker_prefix in ("他：", "我：", "他:", "我:"):
+                        if cleaned.startswith(speaker_prefix):
+                            cleaned = cleaned[len(speaker_prefix) :].strip()
+                            break
+                    if cleaned:
+                        turns.append(cleaned)
+                return tuple(turns[-6:])
+    return ()
+def _recent_dialogue_turns_for_active_mask(
+    *,
+    context: "_PinnedRecallContext",
+    query_text: str,
+    current_utterance: str,
+    recent_dialogue_texts: tuple[str, ...] = (),
+) -> tuple[str, ...]:
+    explicit = tuple(
+        text.strip() for text in recent_dialogue_texts if isinstance(text, str) and text.strip()
+    )[-6:]
+    if len(explicit) >= 2:
+        return explicit
+    parsed = _parse_recent_dialogue_turns_from_query(query_text)
+    if len(parsed) >= 2:
+        return parsed
+    current_norm = current_utterance.strip()
+    dialogue_docs = [
+        doc
+        for doc in context.snapshot.documents
+        if doc.source_slice == "recent_dialogue"
+        and doc.authority == "dialogue_record"
+        and not is_conversation_episode(doc)
+        and doc.text.strip()
+        and doc.text.strip() != current_norm
+    ]
+    dialogue_docs.sort(key=lambda doc: (doc.occurred_from, doc.document_id))
+    snapshot_turns = tuple(doc.text.strip() for doc in dialogue_docs[-6:])
+    if len(snapshot_turns) >= 2:
+        return snapshot_turns
+    return explicit or parsed or snapshot_turns
+def _document_is_saturated_recent_echo(
+    document: RecallDocument,
+    *,
+    masked_tokens: frozenset[str],
+    current_tokens: frozenset[str],
+) -> bool:
+    if not masked_tokens:
+        return False
+    doc_text = " ".join(
+        part for part in (document.text, document.retrieval_text) if isinstance(part, str) and part
+    )
+    doc_tokens = extract_content_ngrams(doc_text)
+    if not doc_tokens:
+        return False
+    if not (doc_tokens & masked_tokens):
+        return False
+    if current_tokens and (doc_tokens & current_tokens):
+        return False
+    return True
 _RecallContextKey = tuple[RecallCursor, str | None]
 _RecallPrefetchKey = tuple[RecallCursor, str]
 @dataclass(frozen=True, slots=True)
@@ -539,6 +761,7 @@ class RecallCoordinator:
         accessibility_seed: str,
         trigger_ref: str,
         limit: int = 4,
+        recent_dialogue_texts: tuple[str, ...] = (),
     ) -> TrustedRecallTrace:
         context = self._context_for(expected_cursor, trigger_ref=trigger_ref)
         if context is None:
@@ -559,6 +782,7 @@ class RecallCoordinator:
             semantic=self._semantic_embedding is not None,
             focused_attention=True,
             automatic_attention=True,
+            recent_dialogue_texts=recent_dialogue_texts,
         )
         trace = self._issue_trace(
             mode="prefetch",
@@ -581,6 +805,7 @@ class RecallCoordinator:
         accessibility_seed: str,
         trigger_ref: str,
         limit: int = 4,
+        recent_dialogue_texts: tuple[str, ...] = (),
     ) -> PrefetchJobToken:
         with self._active_recall_guard:
             if self._closed:
@@ -598,6 +823,13 @@ class RecallCoordinator:
             memory_kinds=memory_kinds,
             limit=min(limit, 8),
         )
+        current_utterance, is_lived_moment = extract_automatic_recall_current_utterance(
+            request.query_text,
+            request.lexical_text,
+        )
+        gated_low_info = (not is_lived_moment) and is_low_info_automatic_recall_utterance(
+            current_utterance
+        )
         local_fallback = self._issue_trace(
             mode="prefetch",
             trigger_ref=trigger_ref,
@@ -608,12 +840,17 @@ class RecallCoordinator:
                 accessibility_seed=accessibility_seed,
                 semantic=False,
                 automatic_attention=True,
+                recent_dialogue_texts=recent_dialogue_texts,
             ),
             evaluated_cursor=expected_cursor,
         )
         with self._context_guard:
             self._prefetch_replays.pop(prefetch_key, None)
-        has_worker_slot = self._prefetch_slots.acquire(blocking=False)
+        has_worker_slot = (
+            False
+            if gated_low_info
+            else self._prefetch_slots.acquire(blocking=False)
+        )
         previous: _PrefetchJob | None = None
         evicted_jobs: list[_PrefetchJob] = []
         capacity_fallback = False
@@ -630,7 +867,9 @@ class RecallCoordinator:
                 future: Future[TrustedRecallTrace | None] = Future()
                 cancelled = threading.Event()
                 thread: threading.Thread | None = None
-                if has_worker_slot:
+                if gated_low_info:
+                    future.set_result(local_fallback)
+                elif has_worker_slot:
                     inherited_context = copy_context()
                     thread = threading.Thread(
                         target=inherited_context.run,
@@ -645,6 +884,7 @@ class RecallCoordinator:
                             "evaluated_cursor": expected_cursor,
                             "epoch": epoch,
                             "local_fallback": local_fallback,
+                            "recent_dialogue_texts": recent_dialogue_texts,
                         },
                         name="world-v2-recall-prefetch",
                         daemon=True,
@@ -679,7 +919,14 @@ class RecallCoordinator:
             previous.cancel()
         for evicted in evicted_jobs:
             evicted.cancel()
-        if capacity_fallback:
+        if gated_low_info:
+            self._set_prefetch_health(
+                epoch=epoch,
+                status="ready",
+                failure_code=None,
+                trace=local_fallback,
+            )
+        elif capacity_fallback:
             self._set_prefetch_health(
                 epoch=epoch,
                 status="degraded",
@@ -1509,6 +1756,7 @@ class RecallCoordinator:
         accessibility_seed: str,
         trigger_ref: str,
         evaluated_cursor: RecallCursor,
+        recent_dialogue_texts: tuple[str, ...] = (),
     ) -> TrustedRecallTrace:
         result = self._search(
             context=context,
@@ -1517,6 +1765,7 @@ class RecallCoordinator:
             semantic=self._semantic_embedding is not None,
             focused_attention=True,
             automatic_attention=True,
+            recent_dialogue_texts=recent_dialogue_texts,
         )
         return self._issue_trace(
             mode="prefetch",
@@ -1537,6 +1786,7 @@ class RecallCoordinator:
         evaluated_cursor: RecallCursor,
         epoch: int,
         local_fallback: TrustedRecallTrace,
+        recent_dialogue_texts: tuple[str, ...] = (),
     ) -> None:
         try:
             if not future.set_running_or_notify_cancel():
@@ -1549,6 +1799,7 @@ class RecallCoordinator:
                 accessibility_seed=accessibility_seed,
                 trigger_ref=trigger_ref,
                 evaluated_cursor=evaluated_cursor,
+                recent_dialogue_texts=recent_dialogue_texts,
             )
             if cancelled.is_set():
                 return
@@ -1763,6 +2014,7 @@ class RecallCoordinator:
         semantic: bool,
         focused_attention: bool = False,
         automatic_attention: bool = False,
+        recent_dialogue_texts: tuple[str, ...] = (),
     ) -> RecallResult:
         query = RecallQuery(
             automatic_attention="lived-moment-recall.1" if automatic_attention else None,
@@ -1784,8 +2036,42 @@ class RecallCoordinator:
             limit=request.limit,
             accessibility_seed=accessibility_seed,
         )
+        active_mask_allowed_doc_ids: frozenset[str] | None = None
+        if automatic_attention:
+            current_utterance, is_lived_moment = extract_automatic_recall_current_utterance(
+                query.query_text,
+                query.lexical_text,
+            )
+            if not is_lived_moment and is_low_info_automatic_recall_utterance(current_utterance):
+                return context.snapshot.restrict_document_ids(frozenset()).search(query)
+            recent_turns = _recent_dialogue_turns_for_active_mask(
+                context=context,
+                query_text=query.query_text,
+                current_utterance=current_utterance,
+                recent_dialogue_texts=recent_dialogue_texts,
+            )
+            masked_tokens = extract_saturated_recent_dialogue_tokens(
+                recent_dialogue_turns=recent_turns,
+                current_utterance=current_utterance,
+            )
+            if masked_tokens:
+                current_tokens = extract_content_ngrams(current_utterance)
+                active_mask_allowed_doc_ids = frozenset(
+                    doc.document_id
+                    for doc in context.snapshot.documents
+                    if not _document_is_saturated_recent_echo(
+                        doc,
+                        masked_tokens=masked_tokens,
+                        current_tokens=current_tokens,
+                    )
+                )
         if not semantic or self._semantic_embedding is None:
-            return context.snapshot.search(query)
+            search_snapshot = (
+                context.snapshot.restrict_document_ids(active_mask_allowed_doc_ids)
+                if active_mask_allowed_doc_ids is not None
+                else context.snapshot
+            )
+            return search_snapshot.search(query)
         try:
             documents = context.snapshot.documents
             needs_question_vector = (
@@ -1812,7 +2098,12 @@ class RecallCoordinator:
                 focused_query = (query.query_text, tuple(
                     (a + b) / 2 for a, b in zip(*normalized, strict=True)
                 ))
-            return prepared.with_query_embedding(_PinnedBatchRecallEmbedding(
+            search_prepared = (
+                prepared.restrict_document_ids(active_mask_allowed_doc_ids)
+                if active_mask_allowed_doc_ids is not None
+                else prepared
+            )
+            return search_prepared.with_query_embedding(_PinnedBatchRecallEmbedding(
                 source=self._semantic_embedding, texts=query_texts,
                 vectors=batch_vectors, focused_query=focused_query,
             )).search(query)
@@ -1823,7 +2114,12 @@ class RecallCoordinator:
                 else f"{type(exc).__name__}:{str(exc)}"[:128]
             )
             logger.warning("semantic recall degraded to local index: %s", failure_code)
-            local = context.snapshot.search(query)
+            fallback_snapshot = (
+                context.snapshot.restrict_document_ids(active_mask_allowed_doc_ids)
+                if active_mask_allowed_doc_ids is not None
+                else context.snapshot
+            )
+            local = fallback_snapshot.search(query)
             return local.model_copy(
                 update={
                     "embedding_status": "degraded",
@@ -2101,6 +2397,10 @@ __all__ = [
     "append_presented_prefetch",
     "augment_model_content_with_recall",
     "CharacterRecallRequest",
+    "extract_automatic_recall_current_utterance",
+    "extract_content_ngrams",
+    "extract_saturated_recent_dialogue_tokens",
+    "is_low_info_automatic_recall_utterance",
     "PREFETCH_FIRST_PASS_JOIN_SECONDS",
     "PrefetchJobToken",
     "PresentedPrefetchTrace",

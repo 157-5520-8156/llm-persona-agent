@@ -42,6 +42,10 @@
      - `media_conversation_window.active_declined_candidate_revisions()` 必须查 `DELIBERATION` 流的 `MediaSelectionAttemptRecorded`（而非 `committed_world_event_refs`），且 `platform_host.py` 必须保持挂载 `expire_media_candidates_once()`，防止永久拒发黑名单与过期僵尸媒体堆积。
      - `slim4` 的 `day_sheet` 严禁重新塞入 `当地HH:MM` 分钟级时钟（避免跨分钟对话打碎 KV 前缀）；`external_perception_attention` 必须使用不含 `"perception"` 槽位的独立后台档案，防止模型把上一条历史感知回声照抄到不相关的 `CAND 0`；QQ 生产 `event_ref` 长达 129 字符且前 **64 字符**完全是静态前缀，任何轮换种子（如 `qq_expressive_palette`）必须对完整 `event_ref` 做哈希，**严禁 `[:64]` 截断**。
      - `memory_consolidation` 真实批次含 `m*/k*/u*/p*/d*` 合计可达 `43–55` 条 `source_refs`：临时运行态上下文/请求契约（`InteriorPurposeContext.source_refs` 等）容量保持 `<= 64`，而持久化 `UnderstandingVersion.context_source_refs` 仅保留当前选中项（`<= 24`），确保 `RecallDocument.source_bindings` 永不突破 `32` 上限；`recall_corpus` 严禁把多主体 `subjective_relationship` 盲标 `'user:geoff'`（必须走来源溯源判定，零硬编码 NPC 姓名）。
+   - **Wave 4 景深注意力去噪与全谱情绪物理红线（2026-11 文献与实测防复发）**：
+     - **未闭合中文括号斩首 `此刻情绪余波` 坑**：任何截断函数（`_clip_working_memory_gist` / `_compact_world_gist`）在追加 `…` 时必须按栈闭合悬空 `（`/`(`/【`/`「`/`“`，且 `_split_top_level_clauses` 必须容错未闭合括号，严禁再次吞掉后面的 `此刻情绪余波` 与 `此刻身心底色`。
+     - **早段 `materials.perception` 翻转炸穿 KV 缓存坑**：`perception` 因跨轮写 `already_mentioned_just_now` 必须保持在 `_tail(...)` 的 `day_sheet` 之后，严禁移回静态前缀头部。
+     - **单点安静记忆（零失忆 + 去 5× 扩音）与防负向雪球**：`external_perception_attention` 保留 `relationship` + `relevant_facts` + 去重 `memory_understandings`（保证强相关如成都牙科仍瞬间共振想起对方），撤除 `recent_dialogue` 等逐字聊天考卷；短低信息句（如 `知道啦`、`你在干啥呢`）门控跳过自动 `prefetch`（保留显式 `recall` 工具）；**严禁引入负向情绪一致性检索放大（Emotional RAG）**，防止重演 *LLMs-CoA* 警告的负向自激死循环，高唤醒只收窄无关中性杂讯并走对称 `peak_arousal_bp` 物理。
 6. **线上运行与采样不可碰红线**
    - 模型与温度基线（Hot-Leaf / Cold-Writer）：当前 `.env` 默认主角色为 `tokenhub / hy4-flash`（`WORLD_V2_CHARACTER_TEMPERATURE=0.78`，`thinking=disabled`，`json_object`）；若切回 `deepseek-chat`，前台实时对话保持 `WORLD_V2_CHARACTER_TEMPERATURE=1.2`（`llm.py` 自动配 `top_p=0.78`），主动联系等叶子表达封顶 `<= 1.05`；所有持久化状态写入器（`memory_consolidation` / `private_impression_reflection` / 留存评审）统一封顶 `0.75`；GLM 系列封顶 `1.0`（状态写入器同样受 `0.75` 封顶）。
    - 线上诊断：`com.girl-agent.napcat` 运行时查 `data/companion.epoch2.sqlite` 必须加 `?mode=ro`，严禁外部脚本实例化 `SQLiteWorldLedger` 抢锁。

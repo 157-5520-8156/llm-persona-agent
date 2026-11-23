@@ -165,9 +165,49 @@ _HIGH_PRIORITY_INNER_MOMENT_PREFIXES = (
     "此刻所处日常时段：",
     "手边刚刷到的闲事：",
     "此刻情绪余波：",
+    "这股劲上一轮压着没露出来",
+    "还挂着",
+    "此刻身心底色：",
     "刚刚延续的心绪：",
     "此刻心里的关系拉扯：",
 )
+
+_OPEN_TO_CLOSE_BRACKET: dict[str, str] = {
+    "（": "）",
+    "(": ")",
+    "【": "】",
+    "[": "]",
+    "「": "」",
+    "“": "”",
+}
+_CLOSE_BRACKETS: frozenset[str] = frozenset(_OPEN_TO_CLOSE_BRACKET.values())
+
+
+def _unclosed_bracket_suffix(text: str) -> str:
+    """Return LIFO closing delimiters for any unclosed opening brackets in text."""
+    stack: list[str] = []
+    for ch in text:
+        closer = _OPEN_TO_CLOSE_BRACKET.get(ch)
+        if closer is not None:
+            stack.append(closer)
+        elif ch in _CLOSE_BRACKETS:
+            if stack and stack[-1] == ch:
+                stack.pop()
+            elif ch in stack:
+                for idx in range(len(stack) - 1, -1, -1):
+                    if stack[idx] == ch:
+                        del stack[idx:]
+                        break
+    return "".join(reversed(stack))
+
+
+def append_ellipsis_balanced(prefix_text: str) -> str:
+    """Append '…' and close any unclosed opening brackets in LIFO order."""
+    trimmed = prefix_text.rstrip("，；｜、 （([【「“")
+    if not trimmed:
+        trimmed = prefix_text.rstrip("，；｜、 ")
+    closing = _unclosed_bracket_suffix(trimmed)
+    return f"{trimmed}…{closing}"
 
 CURRENT_INNER_MOMENT_MAX_CHARS = 520
 
@@ -480,8 +520,10 @@ def _compact_world_gist(text: str, *, max_chars: int) -> str:
     for sep in ("。", "！", "？", "\n", "；"):
         cut = window.rfind(sep)
         if cut >= max(24, max_chars // 2):
-            return window[: cut + 1].strip()
-    return window.rstrip("，、 ") + "…"
+            candidate = window[: cut + 1].strip()
+            closing = _unclosed_bracket_suffix(candidate)
+            return f"{candidate}{closing}" if closing else candidate
+    return append_ellipsis_balanced(window.rstrip("，、 "))
 
 
 def measure_world_texture_health(
@@ -874,18 +916,32 @@ def _deduplicate_atlas_against_materials(
 
 
 def _split_top_level_clauses(text: str) -> list[str]:
-    """Split on Chinese semicolons only outside balanced parentheses （） / ()."""
+    """Split on top-level semicolons outside balanced parentheses （） / ().
+
+    If any opening delimiter is never closed (leaving depth > 0 at EOF),
+    unmatched openers are ignored so a clipped or malformed paren can never
+    swallow subsequent clauses (e.g. 此刻情绪余波 / 此刻身心底色).
+    """
+    open_stack: list[int] = []
+    for idx, ch in enumerate(text):
+        if ch in ("（", "("):
+            open_stack.append(idx)
+        elif ch in ("）", ")"):
+            if open_stack:
+                open_stack.pop()
+    unmatched_opens = set(open_stack)
+    split_chars = ("；", ";") if unmatched_opens else ("；",)
     clauses: list[str] = []
     buf: list[str] = []
     depth = 0
-    for ch in text:
-        if ch in ("（", "("):
+    for idx, ch in enumerate(text):
+        if ch in ("（", "(") and idx not in unmatched_opens:
             depth += 1
             buf.append(ch)
         elif ch in ("）", ")"):
             depth = max(0, depth - 1)
             buf.append(ch)
-        elif ch == "；" and depth == 0:
+        elif ch in split_chars and depth == 0:
             item = "".join(buf).strip().rstrip("。")
             if item:
                 clauses.append(item)
@@ -926,8 +982,10 @@ def clean_and_budget_current_inner_moment(
     normal: list[str] = []
     for clause in filtered:
         clipped = clause
-        cap = 220 if clipped.startswith("手边刚刷到的闲事：") else 155
-        if len(clipped) > cap and not clipped.startswith(("对方在你上次开口后", "物理现场约束：")):
+        cap = 220 if clipped.startswith(("手边刚刷到的闲事：", "此刻情绪余波：")) else 155
+        if len(clipped) > cap and not clipped.startswith(
+            ("对方在你上次开口后", "物理现场约束：", "这股劲上一轮压着没露出来")
+        ):
             clipped = _compact_world_gist(clipped, max_chars=cap)
         if clipped.startswith(_HIGH_PRIORITY_INNER_MOMENT_PREFIXES):
             high.append(clipped)
@@ -946,9 +1004,21 @@ def clean_and_budget_current_inner_moment(
             kept.append(_compact_world_gist(clause, max_chars=max_chars))
             used = len(kept[-1])
             break
-        elif clause.startswith(("物理现场约束：", "对方在你上次开口后", "此刻情绪余波：", "手边刚刷到的闲事：")):
+        elif clause.startswith(
+            (
+                "物理现场约束：",
+                "对方在你上次开口后",
+                "此刻情绪余波：",
+                "这股劲上一轮压着没露出来",
+                "此刻身心底色：",
+                "手边刚刷到的闲事：",
+            )
+        ):
             rem = max_chars - used - sep
-            if rem >= 48:
+            if clause.startswith("这股劲上一轮压着没露出来") and rem >= len(clause):
+                kept.append(clause)
+                used += sep + len(clause)
+            elif rem >= 48:
                 kept.append(_compact_world_gist(clause, max_chars=rem))
                 used += sep + len(kept[-1])
     return "；".join(kept)
@@ -1232,6 +1302,7 @@ __all__ = [
     "MIN_SAMPLES_FOR_SELF_REPETITION",
     "SelfRepetitionReport",
     "WorldTextureHealthReport",
+    "append_ellipsis_balanced",
     "apply_fuzzy_trace_live_window",
     "apply_world_texture_self_healing",
     "audit_slim4_context_health",
