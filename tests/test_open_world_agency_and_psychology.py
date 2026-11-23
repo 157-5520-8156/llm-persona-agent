@@ -515,3 +515,319 @@ def test_organic_private_mirror_outfit_moment_declares_recipient_scoped_without_
     ev = decls[0].payload()["image_evidence"]
     assert ev["activity"]["private_transition"] is True
     assert "mirror" in ev["character_media"]["capture_capabilities"]
+
+
+def test_day_open_continuation_recovers_after_same_day_technical_exhaustion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A 402/503 outage exhausting 3 quick retries must NOT deadlock the rest of the day."""
+    monkeypatch.setenv("WORLD_V2_ACTIVITY_MIN_INTERVAL_SECONDS", "900")
+    monkeypatch.setattr(
+        "companion_daemon.world_v2.schemas.validate_plan_authority_state",
+        lambda *_a, **_kw: None,
+    )
+
+    class _FakeLedger:
+        world_id = "world:test:day-open-recovery"
+
+    ledger = _FakeLedger()
+    store = day_open_store_for_ledger(ledger)
+    completed_ref = "event:activity-lifecycle-effect:deadbeef"
+    exhausted_at = datetime(2026, 11, 23, 2, 32, 31, tzinfo=UTC)  # 10:32 CST
+    import hashlib
+
+    sdi_payload = json.dumps(
+        {
+            "contract": "character-interior-activity-lifecycle-capability.9",
+            "self_directed_intent": {
+                "day_key": "2026-11-23",
+                "timezone_name": "Asia/Shanghai",
+            },
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    sdi_hash = "sha256:" + hashlib.sha256(sdi_payload.encode("utf-8")).hexdigest()
+
+    def _put_journal(*, terminal_reason: str, day_key: str = "2026-11-23") -> None:
+        raw_j = json.dumps(
+            {
+                "contract": "day-open-opportunity-journal.3",
+                "actor_ref": "agent:companion",
+                "day_key": day_key,
+                "completion_source": {
+                    "event_ref": completed_ref,
+                    "world_revision": 1,
+                    "payload_hash": "a" * 64,
+                    "plan_id": "plan:morning-class",
+                    "plan_revision": 2,
+                },
+                "attempts": [
+                    {
+                        "ordinal": 3,
+                        "opportunity": {
+                            "inner_turn_ref": "turn:3",
+                            "opportunity_ref": "opp:3",
+                            "world_id": ledger.world_id,
+                            "actor_ref": "agent:companion",
+                            "trigger_ref": "event:clock:3",
+                            "cursor": {
+                                "world_revision": 3,
+                                "deliberation_revision": 3,
+                                "ledger_sequence": 3,
+                            },
+                            "logical_time": exhausted_at.isoformat(),
+                            "purpose": "activity_lifecycle_choice",
+                            "source_refs": ["event:clock:3"],
+                            "capability_manifest": {
+                                "contract": "character-interior-capability-manifest.1",
+                                "capability_ref": "capability:day-open:test",
+                                "capability_kind": "activity_lifecycle_choice",
+                                "payload_json": sdi_payload,
+                                "payload_hash": sdi_hash,
+                                "source_refs": ["event:clock:3"],
+                            },
+                        },
+                        "failure_code": "role_faculty_unavailable",
+                        "next_retry_at": None,
+                    }
+                ],
+                "terminal": True,
+                "terminal_reason": terminal_reason,
+                "proposal_id": None,
+            }
+        )
+        store._memory[("agent:companion", f"continuation:{completed_ref}")] = (
+            DayOpenJournal.model_validate_json(raw_j).model_dump_json()
+        )
+
+    _put_journal(terminal_reason="technical_attempts_exhausted")
+
+    # 1. Within 900s recovery cooldown (only 10m elapsed) -> still waits
+    state_too_soon = _dummy_state_with_completion(
+        completed_event_ref=completed_ref,
+        logical_time=exhausted_at + timedelta(minutes=10),
+    )
+    assert (
+        pending_activity_continuation_source(
+            ledger, actor_ref="agent:companion", projection=state_too_soon
+        )
+        is None
+    )
+
+    # 2. After 900s cooldown on the same Asia/Shanghai day with no live agenda -> recovers!
+    state_recovered = _dummy_state_with_completion(
+        completed_event_ref=completed_ref,
+        logical_time=exhausted_at + timedelta(minutes=20),
+    )
+    recovered_src = pending_activity_continuation_source(
+        ledger, actor_ref="agent:companion", projection=state_recovered
+    )
+    assert recovered_src is not None
+    assert recovered_src.event_ref == completed_ref
+
+    # 3. Never resurrects next day (2026-11-24 CST = 2026-11-23T16:05Z)
+    state_next_day = _dummy_state_with_completion(
+        completed_event_ref=completed_ref,
+        logical_time=datetime(2026, 11, 23, 16, 5, 0, tzinfo=UTC),
+    )
+    assert (
+        pending_activity_continuation_source(
+            ledger, actor_ref="agent:companion", projection=state_next_day
+        )
+        is None
+    )
+
+    # 4. Never reopens genuine character decisions (role_no_op / plan_accepted)
+    for reason in ("plan_accepted", "role_no_op", "role_continued", "role_plan_response"):
+        _put_journal(terminal_reason=reason)
+        assert (
+            pending_activity_continuation_source(
+                ledger, actor_ref="agent:companion", projection=state_recovered
+            )
+            is None
+        )
+
+    # 5. Verify DayOpenLifeWorker.advance() actually CAS-replaces an exhausted continuation
+    #    with a fresh ordinal=1 attempt pinned to the new clock wake!
+    import asyncio
+    from zoneinfo import ZoneInfo
+    from companion_daemon.world_v2.day_open_life_worker import DayOpenLifeWorker
+
+    _put_journal(terminal_reason="technical_attempts_exhausted")
+    wake_time = exhausted_at + timedelta(minutes=20)
+    wake_ref = "event:trigger:clock:tick:recovery-1"
+    wake_hash = "d" * 64
+    wake_rev = max(10, getattr(state_recovered, "world_revision", 10)) + 1
+    state_wake = SimpleNamespace(
+        logical_time=wake_time,
+        world_revision=wake_rev,
+        deliberation_revision=wake_rev,
+        ledger_sequence=wake_rev,
+        plans=state_recovered.plans,
+        committed_world_event_refs=(
+            *state_recovered.committed_world_event_refs,
+            SimpleNamespace(
+                event_id=wake_ref,
+                event_type="ClockAdvanced",
+                logical_time=wake_time,
+                world_revision=wake_rev,
+                payload_hash=wake_hash,
+            ),
+        ),
+    )
+
+    captured_opps = []
+
+    class _FakeInterior:
+        def completed_considerations_for_source(self, **_kw):
+            return ()
+
+        async def consider(self, opp):
+            captured_opps.append(opp)
+            return SimpleNamespace(status="unavailable", failure_code="simulated_outage")
+
+    class _FakeDaily:
+        def spent(self, *_a):
+            return True
+
+    class _FakeSpends:
+        def spent(self, *_a):
+            return True
+
+    worker = DayOpenLifeWorker(
+        ledger=ledger,
+        interior=_FakeInterior(),
+        actor_ref="agent:companion",
+        daily=_FakeDaily(),
+        spends=_FakeSpends(),
+        timezone=ZoneInfo("Asia/Shanghai"),
+    )
+    catalog = SimpleNamespace(
+        status="no_openings",
+        catalog_version="activity-opening.10",
+        catalog_hash="e" * 64,
+    )
+    res = asyncio.run(
+        worker.advance(projection=state_wake, wake_event_ref=wake_ref, catalog=catalog)
+    )
+    assert res is not None
+    assert res.status == "technical_failure"
+    assert len(captured_opps) == 1
+    new_sdi = captured_opps[0].capability_manifest.payload["self_directed_intent"]
+    assert new_sdi["attempt_ordinal"] == 1
+    assert new_sdi["first_clock_ref"] == wake_ref
+    assert new_sdi["selected_clock_ref"] == wake_ref
+    # Journal is now non-terminal with ordinal=1 retry scheduled (+30s)
+    pending_row = worker.pending()
+    assert pending_row is not None
+    assert pending_row.terminal is False
+    assert len(pending_row.attempts) == 1
+    assert pending_row.attempts[0].ordinal == 1
+    assert pending_row.attempts[0].next_retry_at == wake_time + timedelta(seconds=30)
+
+
+def test_inbound_nl_first_silent_and_later_end_to_end_pipeline() -> None:
+    """Verify Pass 1 -> Pass 2 -> slim4 expand -> ExpressionDraft -> DecisionProposal -> SocialActionWorker."""
+    import asyncio
+    from companion_daemon.world_v2.character_interior.inbound_tool_contract import (
+        expand_atomic_slim_payload,
+    )
+    from companion_daemon.world_v2.character_interior.nl_first_wire import (
+        extract_nl_first_slim_envelope,
+        parse_nl_first_response,
+    )
+    from companion_daemon.world_v2.expression_draft import (
+        ExpressionDraft,
+        QQ_NAPCAT_EXPRESSION_CAPABILITIES,
+        validate_expression_draft_capabilities,
+    )
+    from companion_daemon.world_v2.social_action_worker import SocialActionWorker
+
+    packet = {
+        "logical_time": "2026-11-23T05:00:00+00:00",
+        "expression_hard_boundaries": {"world_claim_source_refs": {}},
+        "appraisal_affect_hard_boundaries": {
+            "active_affect_heads": [{"episode_id": "affect:ep:1"}]
+        },
+    }
+
+    class _FakePass2:
+        def __init__(self, payload: dict[str, object]) -> None:
+            self._payload = payload
+
+        async def complete_json(self, _messages, temperature=0.0) -> str:
+            return json.dumps(self._payload, ensure_ascii=False)
+
+    # 1. Pure silent (blank 【QQ发出】 AND bracketed sentinel like （暂不回复）)
+    for raw_qq in ("", "（暂不回复）", "（不回）", "[留空]"):
+        raw1 = f"【第一反应】\n挺冷的，不想接这个茬。\n\n【水下心思】\n先晾着，不想再解释了。\n\n【QQ发出】\n{raw_qq}"
+        parsed = parse_nl_first_response(
+            raw1, packet=packet, recall_available=False, media_request_available=False
+        )
+        assert parsed.messages == ()
+        outer, usage = asyncio.run(
+            extract_nl_first_slim_envelope(
+                provider=_FakePass2({}),
+                parsed=parsed,
+                packet=packet,
+                media_request_available=False,
+            )
+        )
+        assert usage is None  # zero-cost fast path skips Pass 2!
+        expanded = expand_atomic_slim_payload(
+            json.loads(outer), recall_allowed=False, allow_nontext=True
+        )
+        draft = ExpressionDraft.model_validate_json(
+            json.dumps(expanded["expression_draft"], ensure_ascii=False)
+        )
+        validate_expression_draft_capabilities(
+            draft=draft,
+            capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
+            provider_message_id=None,
+        )
+        assert draft.timing_choice == "silent"
+        assert draft.beats == ()
+
+    # 2. Delayed reply ("later": 180s with 2 text beats)
+    raw1_later = (
+        "【第一反应】\n老师在前排盯人，现在回就是自投罗网。\n\n"
+        "【水下心思】\n等老师转身写板书或者下课再发。\n\n"
+        "【QQ发出】\n刚上课没看手机\n晚上看几点，怎么啦？\n\n"
+        "【顺带打算】\n上面两条先晾三分钟再发。"
+    )
+    parsed_later = parse_nl_first_response(
+        raw1_later, packet=packet, recall_available=False, media_request_available=False
+    )
+    assert parsed_later.messages == ("刚上课没看手机", "晚上看几点，怎么啦？")
+    outer_later, _ = asyncio.run(
+        extract_nl_first_slim_envelope(
+            provider=_FakePass2({"world_claims": [], "ungrounded_claims": [], "later": 180}),
+            parsed=parsed_later,
+            packet=packet,
+            media_request_available=False,
+        )
+    )
+    expanded_later = expand_atomic_slim_payload(
+        json.loads(outer_later), recall_allowed=False, allow_nontext=True
+    )
+    draft_later = ExpressionDraft.model_validate_json(
+        json.dumps(expanded_later["expression_draft"], ensure_ascii=False)
+    )
+    validate_expression_draft_capabilities(
+        draft=draft_later,
+        capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
+        provider_message_id=None,
+    )
+    assert draft_later.timing_choice == "later"
+    assert draft_later.delay_seconds == 180
+    assert draft_later.expires_after_seconds is not None and draft_later.expires_after_seconds > 180
+    assert len(draft_later.beats) == 2
+
+    # 3. Verify SocialActionWorker routes silent -> no_reply and later -> defer
+    from companion_daemon.world_v2.proposal_envelope import DecisionProposal
+
+    p_silent = DecisionProposal.model_construct(timing_choice="silent", action_intents=())
+    p_later = DecisionProposal.model_construct(timing_choice="later", action_intents=())
+    assert SocialActionWorker._proposal_choice(p_silent) == "no_reply"
+    assert SocialActionWorker._proposal_choice(p_later) == "defer"

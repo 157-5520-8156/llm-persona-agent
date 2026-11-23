@@ -207,6 +207,15 @@ def append_nl_first_correction(
     }
 
 
+_SILENT_QQ_SENTINELS = frozenset({
+    "[沉默]", "（沉默）", "(沉默)", "沉默",
+    "[留空]", "（留空）", "(留空)", "留空",
+    "[不回]", "（不回）", "(不回)",
+    "[不回复]", "（不回复）", "(不回复)",
+    "[暂不回复]", "（暂不回复）", "(暂不回复)",
+    "[暂不接话]", "（暂不接话）", "(暂不接话)",
+    "（无）", "(无)", "（空）", "(空)",
+})
 _SECTION_HEADER_RE = re.compile(
     r"【\s*(第一反应|水下心思|QQ发出|顺带打算)(?:[^】]{0,20})】\s*"
 )
@@ -341,14 +350,14 @@ def parse_nl_first_response(
     photo_choice: bool | str = False
     invalid_media_tags: list[str] = []
 
-    if qq_raw and qq_raw not in {"[沉默]", "（沉默）", "(沉默)", "沉默", "（留空）", "(留空)"}:
+    if qq_raw and qq_raw not in _SILENT_QQ_SENTINELS:
         for raw_line in qq_raw.splitlines():
             line = raw_line.strip()
             if not line:
                 continue
             if line.startswith("- ") and not line.startswith("--"):
                 line = line[2:].strip()
-            if line in {"[沉默]", "（沉默）", "(沉默)", "（留空）", "(留空)"}:
+            if line in _SILENT_QQ_SENTINELS:
                 continue
 
             m_photo = _PHOTO_TAG_RE.match(line)

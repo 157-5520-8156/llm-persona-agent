@@ -229,22 +229,18 @@ class DayOpenLifeWorker:
             ))
         if row is None:
             import os
+            from .day_open_opportunity import (
+                has_live_self_directed_agenda,
+                technical_recovery_eligible,
+            )
             records = self.store.records(self.actor_ref)
             raw_interval = os.environ.get("WORLD_V2_ACTIVITY_MIN_INTERVAL_SECONDS", "").strip()
             try:
                 min_interval = int(raw_interval) if raw_interval else 0
             except ValueError:
                 min_interval = 0
-            has_live_agenda = min_interval > 0 and any(
-                x.owner_actor_ref == self.actor_ref
-                and x.status in {"planned", "active", "paused"}
-                and (
-                    x.scheduled_window is None
-                    or projection.logical_time is None
-                    or x.scheduled_window.closes_at > projection.logical_time
-                )
-                for x in projection.plans
-            )
+            live_agenda = has_live_self_directed_agenda(projection, actor_ref=self.actor_ref)
+            has_live_agenda = min_interval > 0 and live_agenda
             last_attempt_at = max(
                 (
                     attempt.opportunity.logical_time
@@ -271,19 +267,48 @@ class DayOpenLifeWorker:
                     allow_existing_plans=(min_interval <= 0),
                 )
             )
-            if completion is not None and any(
-                x.completion_source is not None and x.completion_source.event_ref == completion.event_ref
-                for x in records
-            ):
-                completion = None
+            exhausted_expected = None
+            if completion is not None:
+                existing_completion = next(
+                    (
+                        x
+                        for x in records
+                        if x.completion_source is not None
+                        and x.completion_source.event_ref == completion.event_ref
+                    ),
+                    None,
+                )
+                if existing_completion is not None:
+                    if not live_agenda and technical_recovery_eligible(
+                        existing_completion,
+                        logical_time=projection.logical_time,
+                        min_interval=min_interval,
+                        timezone=self.timezone,
+                    ):
+                        exhausted_expected = existing_completion
+                    else:
+                        completion = None
             if completion is None and (self.daily.spent("day_open", day) or self.spends.spent("occasion:day_open:" + day)):
                 return ActivityLifecycleFollowupResult(
                     status="no_op", reason_code="activity_lifecycle.day_open_already_spent"
                 )
-            if completion is None and any(x.day_key == day and x.completion_source is None for x in records):
-                return ActivityLifecycleFollowupResult(
-                    status="no_op", reason_code="day_open.already_terminal"
+            if completion is None:
+                existing_day = next(
+                    (x for x in records if x.day_key == day and x.completion_source is None),
+                    None,
                 )
+                if existing_day is not None:
+                    if not live_agenda and technical_recovery_eligible(
+                        existing_day,
+                        logical_time=projection.logical_time,
+                        min_interval=min_interval,
+                        timezone=self.timezone,
+                    ):
+                        exhausted_expected = existing_day
+                    else:
+                        return ActivityLifecycleFollowupResult(
+                            status="no_op", reason_code="day_open.already_terminal"
+                        )
             opportunity = self._opportunity(
                 projection=projection, wake_event_ref=wake_event_ref, catalog=catalog,
                 completion_source=completion,
@@ -295,7 +320,8 @@ class DayOpenLifeWorker:
                     day_key=day,
                     completion_source=completion,
                     attempts=(DayOpenAttempt(ordinal=1, opportunity=opportunity),),
-                )
+                ),
+                expected=exhausted_expected,
             )
         attempt = row.attempts[-1]
         result = self._recover(attempt)
