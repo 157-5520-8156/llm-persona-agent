@@ -4,8 +4,8 @@ import json
 from .weighted_table import inject_nothing_mass, pick_weighted_token
 NPC_DECISION_OPPORTUNITY_REF = "npc-ecology:decision-opportunity"
 NPC_DECISION_NOTHING_REF = "nothing:npc-ecology-decision"
-NPC_DECISION_OPPORTUNITY_MASS_BP = 1_600
-NPC_WEEKLY_ACTOR_DECISION_CAP = 8
+NPC_DECISION_OPPORTUNITY_MASS_BP = 2_800
+NPC_WEEKLY_ACTOR_DECISION_CAP = 21
 NPC_DECISION_WINDOW_DAYS = 7
 
 

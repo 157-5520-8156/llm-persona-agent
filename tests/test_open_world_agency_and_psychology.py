@@ -831,3 +831,144 @@ def test_inbound_nl_first_silent_and_later_end_to_end_pipeline() -> None:
     p_later = DecisionProposal.model_construct(timing_choice="later", action_intents=())
     assert SocialActionWorker._proposal_choice(p_silent) == "no_reply"
     assert SocialActionWorker._proposal_choice(p_later) == "defer"
+
+
+def test_world_outlook_voluntary_thread_closure_and_capacity_plus_npc_cadence() -> None:
+    """World Author can voluntarily pause/close stale threads without a naming world_change,
+    while silent prose rewrites of unaffected open threads remain rejected."""
+    from datetime import date
+    from pydantic import ValidationError
+    from companion_daemon.world_v2.npc_ecology_occasion import (
+        NPC_DECISION_OPPORTUNITY_MASS_BP,
+        NPC_WEEKLY_ACTOR_DECISION_CAP,
+    )
+    from companion_daemon.world_v2.world_outlook import (
+        OutlookChangeResponse,
+        OutlookStage,
+        OutlookThread,
+        WorldOutlookDraft,
+    )
+    from companion_daemon.world_v2.world_outlook_runtime import WorldOutlookRuntime
+
+    # 1. Named NPC ecology cadence raised from cramped 1/day (8/wk, 16%) to ~3/day (21/wk, 28%)
+    assert NPC_WEEKLY_ACTOR_DECISION_CAP == 21
+    assert NPC_DECISION_OPPORTUNITY_MASS_BP == 2_800
+
+    # 2. WorldOutlookDraft accepts 8 threads and rejects 9
+    now = datetime(2026, 11, 23, 5, 0, 0, tzinfo=UTC)
+    horizon = now + timedelta(days=30)
+    review = now + timedelta(days=3)
+
+    def _mk_thread(tid: str, status: str = "open", situation: str = "现状") -> OutlookThread:
+        return OutlookThread(
+            thread_id=tid,
+            situation=situation,
+            open_question="悬念？",
+            status=status,
+            developments=("走向一", "走向二"),
+        )
+
+    stage = OutlookStage(
+        stage_id="stage-1",
+        starts_on=date(2026, 11, 23),
+        ends_on=date(2027, 11, 23),
+        situation="年度阶段",
+        thread_refs=("t-1", "t-2"),
+    )
+    draft8 = WorldOutlookDraft(
+        world_id="world:test",
+        actor_ref="agent:companion",
+        revise_reason="test 8 threads",
+        review_at=review,
+        horizon_end=horizon,
+        threads=tuple(_mk_thread(f"t-{i}") for i in range(1, 9)),
+        long_term=(stage,),
+    )
+    assert len(draft8.threads) == 8
+    with pytest.raises(ValidationError):
+        WorldOutlookDraft(
+            world_id="world:test",
+            actor_ref="agent:companion",
+            revise_reason="too many threads",
+            review_at=review,
+            horizon_end=horizon,
+            threads=tuple(_mk_thread(f"t-{i}") for i in range(1, 10)),
+            long_term=(stage,),
+        )
+
+    # 3. _validate_story_revision permits voluntary open->closed & open->paused on unaffected threads
+    t_affected_old = _mk_thread("t-1", "open", "旧现状1")
+    t_stale_old = _mk_thread("t-2", "open", "拖了很久的老矛盾")
+    t_keep_old = _mk_thread("t-3", "open", "保留线")
+    pinned = {
+        "response_tool_contract": "world-outlook-native.10",
+        "draft_schema_contract": "world-outlook-author-schema.9",
+        "world_changes": [{"source_ref": "event:change:1"}],
+        "rolling_preparation": {"published": [], "known_publications": []},
+        "history_offer": {"items": []},
+        "current_outlook": {
+            "threads": [
+                t_affected_old.model_dump(mode="json"),
+                t_stale_old.model_dump(mode="json"),
+                t_keep_old.model_dump(mode="json"),
+            ],
+            "opportunities": [],
+            "long_term": [stage.model_dump(mode="json")],
+        },
+    }
+    rt = WorldOutlookRuntime.__new__(WorldOutlookRuntime)
+    stage_after = OutlookStage(
+        stage_id="stage-1",
+        starts_on=date(2026, 11, 23),
+        ends_on=date(2027, 11, 23),
+        situation="年度阶段",
+        thread_refs=("t-1", "t-3"),
+    )
+    for target_status in ("closed", "paused"):
+        cand = WorldOutlookDraft(
+            world_id="world:test",
+            actor_ref="agent:companion",
+            revise_reason="voluntary metabolism",
+            review_at=review,
+            horizon_end=horizon,
+            threads=(
+                _mk_thread("t-1", "open", "更新后的现状1"),
+                _mk_thread("t-2", target_status, "阶段性收尾"),
+                t_keep_old,
+            ),
+            long_term=(stage_after,),
+            change_responses=(
+                OutlookChangeResponse(
+                    source_ref="event:change:1",
+                    decision="revise",
+                    thread_refs=("t-1",),
+                    reason="t-1 updated",
+                ),
+            ),
+        )
+        rt._validate_story_revision(cand, pinned, kept_current=False)
+
+    # Silent prose rewrite of unaffected OPEN thread must STILL raise
+    cand_bad = WorldOutlookDraft(
+        world_id="world:test",
+        actor_ref="agent:companion",
+        revise_reason="silent open rewrite",
+        review_at=review,
+        horizon_end=horizon,
+        threads=(
+            _mk_thread("t-1", "open", "更新后的现状1"),
+            _mk_thread("t-2", "open", "偷偷改了开放线正文"),
+            t_keep_old,
+        ),
+        long_term=(stage_after,),
+        change_responses=(
+            OutlookChangeResponse(
+                source_ref="event:change:1",
+                decision="revise",
+                thread_refs=("t-1",),
+                reason="t-1 updated",
+            ),
+        ),
+    )
+    with pytest.raises(ValueError, match="changed without a change response naming it"):
+        rt._validate_story_revision(cand_bad, pinned, kept_current=False)

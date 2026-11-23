@@ -54,7 +54,7 @@ class OutlookStage(FrozenModel):
     ends_on: date
     situation: str = Field(min_length=1, max_length=600)
     planning_key: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_-]{0,95}$")
-    thread_refs: tuple[str, ...] = Field(default=(), max_length=6, exclude_if=lambda v: not v)
+    thread_refs: tuple[str, ...] = Field(default=(), max_length=8, exclude_if=lambda v: not v)
     conditions: tuple[OutlookDependency, ...] = Field(default=(), max_length=12, exclude_if=lambda v: not v)
     @model_validator(mode="after")
     def bounded_window(self):
@@ -112,7 +112,7 @@ class OutlookExecution(FrozenModel):
         return self
 class OutlookOpportunity(FrozenModel):
     opportunity_id: str = Field(min_length=1, max_length=96)
-    thread_refs: tuple[str, ...] = Field(min_length=1, max_length=6)
+    thread_refs: tuple[str, ...] = Field(min_length=1, max_length=8)
     external_possibility: str = Field(min_length=1, max_length=1000)
     lane: Literal["world", "npc"]
     npc_ref: str | None = Field(default=None, min_length=1, max_length=256)
@@ -134,7 +134,7 @@ class OutlookOpportunity(FrozenModel):
 class OutlookChangeResponse(FrozenModel):
     source_ref: str = Field(min_length=1, max_length=512)
     decision: Literal["revise", "retain"]
-    thread_refs: tuple[str, ...] = Field(max_length=6)
+    thread_refs: tuple[str, ...] = Field(max_length=8)
     planning_keys: tuple[str, ...] = Field(default=(), max_length=4)
     reason: str = Field(min_length=1, max_length=600)
 class WorldOutlookDraft(FrozenModel):
@@ -145,7 +145,7 @@ class WorldOutlookDraft(FrozenModel):
     revise_reason: str = Field(min_length=1, max_length=600)
     review_at: datetime
     horizon_end: datetime
-    threads: tuple[OutlookThread, ...] = Field(min_length=1, max_length=6)
+    threads: tuple[OutlookThread, ...] = Field(min_length=1, max_length=8)
     opportunities: tuple[OutlookOpportunity, ...] = Field(default=(), max_length=24)
     long_term: tuple[OutlookStage, ...] = Field(default=(), max_length=16, exclude_if=lambda v: not v)
     change_responses: tuple[OutlookChangeResponse, ...] = Field(default=(), max_length=32, exclude_if=lambda v: not v)
