@@ -1123,3 +1123,181 @@ async def test_proactive_runtime_audit_and_consumption_for_authored_outreach_imp
     with pytest.raises(_ProactiveSourceBindingError):
         await ProactiveDeliberationTurn.audit(turn_stub, opportunity=bad_opp, cursor=cursor)  # type: ignore[arg-type]
 
+
+@pytest.mark.asyncio
+async def test_inside_out_blocks_0700_spontaneous_alarm_care_fact_timer_and_post_silent_chain() -> None:
+    """Exact regression for 2026-11-23 07:00:00 alarm clock: late-night chat (01:37) +
+    active health.condition user fact + prior silent check must produce ZERO clockwork
+    proactive opportunities at 07:00, 10:00, or 19:00 unless she emits an outreach_urge."""
+    tz = ZoneInfo("Asia/Shanghai")
+    t_late_chat = datetime(2026, 11, 23, 1, 37, 25, tzinfo=tz).astimezone(UTC)
+    t_0700 = datetime(2026, 11, 23, 7, 0, 0, tzinfo=tz).astimezone(UTC)
+    t_1000 = datetime(2026, 11, 23, 10, 0, 0, tzinfo=tz).astimezone(UTC)
+    t_1900 = datetime(2026, 11, 23, 19, 0, 0, tzinfo=tz).astimezone(UTC)
+    world_id = "world:test:no-0700-alarm"
+
+    obs_ev = _event(
+        "event:observation:obs:late",
+        "ObservationRecorded",
+        {"observation_id": "obs:late", "text": "有点睡不着"},
+        world_id=world_id,
+        at=t_late_chat,
+        actor="user:primary",
+    )
+    clock_0700 = _event(
+        "event:clock:0700",
+        "ClockAdvanced",
+        {"advanced_to": t_0700.isoformat()},
+        world_id=world_id,
+        at=t_0700,
+    )
+    clock_1900 = _event(
+        "event:clock:1900",
+        "ClockAdvanced",
+        {"advanced_to": t_1900.isoformat()},
+        world_id=world_id,
+        at=t_1900,
+    )
+    events_by_id = {
+        obs_ev.event_id: (obs_ev, SimpleNamespace(world_revision=10, ledger_sequence=10)),
+        clock_0700.event_id: (clock_0700, SimpleNamespace(world_revision=11, ledger_sequence=11)),
+        clock_1900.event_id: (clock_1900, SimpleNamespace(world_revision=12, ledger_sequence=12)),
+    }
+    stub_ledger = SimpleNamespace(
+        world_id=world_id,
+        blocks_event_loop=False,
+        lookup_event_commit=lambda eid: events_by_id.get(eid),
+    )
+    store = InMemoryCharacterOutreachImpulseStore(world_id=world_id)
+    compiler = SocialInitiativeCompiler(
+        ledger=stub_ledger,
+        actor_ref="actor:companion",
+        policy=SocialInitiativePolicy(
+            inside_out_outreach_only=True,
+            hot_chat_continuation_seconds=(120, 240),
+        ),
+        outreach_impulse_store=store,
+    )
+
+    committed = tuple(
+        SimpleNamespace(
+            event_id=ev.event_id,
+            event_type=ev.event_type,
+            payload_hash=ev.payload_hash,
+            world_revision=meta.world_revision,
+            logical_time=ev.logical_time,
+        )
+        for ev, meta in events_by_id.values()
+    )
+    tooth_fact = SimpleNamespace(
+        fact_id="fact:user-toothache",
+        updated_at=t_late_chat - timedelta(minutes=6),
+        committed_at=t_late_chat - timedelta(minutes=6),
+        origin=SimpleNamespace(accepted_event_ref=obs_ev.event_id),
+        values=SimpleNamespace(
+            status="active",
+            privacy_class="private",
+            subject_ref="user:primary",
+            predicate_code="health.condition",
+        ),
+    )
+    prior_silent_proc = SimpleNamespace(
+        process_kind="proactive_action_deliberation",
+        state="terminal",
+        runtime_outcome_ref="proactive:silent",
+        source_evidence_ref=clock_0700.event_id,
+        trigger_id="trigger:proactive:prior-silent",
+        trigger_ref="proactive-consideration:consideration:social-initiative:legacy-clock",
+    )
+
+    for probe_time in (t_0700, t_1000, t_1900):
+        proj = SimpleNamespace(
+            world_id=world_id,
+            logical_time=probe_time,
+            message_observations=(SimpleNamespace(observation_id="obs:late", world_revision=10),),
+            committed_world_event_refs=committed,
+            actions=(),
+            trigger_processes=(prior_silent_proc,),
+            relationship_states=(),
+            affect_episodes=(),
+            plans=(),
+            threads=(),
+            commitments=(),
+            expression_plan_manifests=(),
+            response_expectations=(),
+            world_occurrences=(),
+            facts=(tooth_fact,),
+            private_impressions=(),
+            experiences=(),
+        )
+        assert await compiler._spontaneous_contact(proj, probe_time) is None  # noqa: SLF001
+        assert (
+            await compiler._counterpart_care_fact_contact(  # noqa: SLF001
+                proj, probe_time, excluded_consideration_ids=frozenset()
+            )
+            is None
+        )
+        assert await compiler._post_silent_consideration(proj, probe_time) is None  # noqa: SLF001
+        assert await compiler._post_silent_chain_active(proj) is False  # noqa: SLF001
+        assert await compiler.unrecorded_cadence_still_open(proj) is False
+        assert await compiler.next_opportunity(proj) is None
+        assert await compiler.peek_next_due(proj) is None
+
+
+def test_self_authored_proactive_focus_skips_random_brainstorm_and_dedups_deep_browsed_tidbit() -> None:
+    from companion_daemon.world_v2.character_interior.latent_impulse_sampling import (
+        _compact_sampling_context,
+    )
+
+    def _req_for(cand_ref: str):
+        cap = {"source_opportunity": {"candidate_ref": cand_ref}}
+        return SimpleNamespace(
+            purpose="proactive_contact",
+            capability_manifest=SimpleNamespace(payload=cap),
+        )
+
+    assert StructuredCharacterRoleFaculty._has_self_authored_proactive_focus(  # noqa: SLF001
+        _req_for("situation_change:authored-outreach-impulse:imp1")
+    ) is True
+    assert StructuredCharacterRoleFaculty._has_self_authored_proactive_focus(  # noqa: SLF001
+        _req_for("revisit_intention:rev1")
+    ) is True
+    assert StructuredCharacterRoleFaculty._has_self_authored_proactive_focus(  # noqa: SLF001
+        _req_for("expired_expectation:exp1")
+    ) is True
+    assert StructuredCharacterRoleFaculty._has_self_authored_proactive_focus(  # noqa: SLF001
+        _req_for("spontaneous_contact:obs1")
+    ) is False
+
+    # Already-mentioned Bilibili video buried 16 messages back behind stickers/toothache chat
+    # must NOT resurface as fresh_browsed_tidbit; local Shanghai time must be surfaced clearly.
+    rd = [
+        {"speaker": "companion", "text": "我刚刷完那个AI做的瑞莫视频，还在想那个粗糙感"},
+        {"speaker": "counterpart", "text": "Ai 视频都这样啦哈哈哈哈"},
+    ] + [
+        {"speaker": "companion", "text": '{"sticker_id":"meme:cat_eyeroll","version":"expression-sticker.1"}'}
+        if i % 3 == 0
+        else {"speaker": "companion", "text": f"[CQ:reply,id=100{i}]牙疼别硬扛第{i}条"}
+        for i in range(16)
+    ]
+    ctx = _compact_sampling_context(
+        purpose="proactive_contact",
+        full_materials={
+            "recent_dialogue": rd,
+            "perception": [
+                {
+                    "influence_id": "life-influence:external-perception:rm-1",
+                    "headline": "【动漫杂谈】有老观众自己出钱，给咱们做了一集《瑞克和莫蒂》！",
+                    "subjective_summary": "刷完那个AI做的瑞莫视频觉得动作粗糙感挺明显",
+                    "may_quote": True,
+                }
+            ],
+        },
+        inner_continuity_narrative="",
+        core_life_atlas={},
+        logical_time_iso="2026-11-22T23:00:00Z",
+    )
+    assert "fresh_browsed_tidbit" not in ctx
+    assert ctx.get("local_time_note") == "2026-11-23 07:00（早上）"
+
+

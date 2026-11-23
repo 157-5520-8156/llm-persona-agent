@@ -1054,6 +1054,11 @@ class SocialInitiativeCompiler:
             return declared_due
         return earliest(long_silence.scheduled_for)
     async def unrecorded_cadence_still_open(self, projection) -> bool:
+        if (
+            self._policy.inside_out_outreach_only
+            and self._policy.consideration_band_override_seconds is None
+        ):
+            return False
         logical_time = projection.logical_time
         if logical_time is None:
             return False
@@ -1342,6 +1347,11 @@ class SocialInitiativeCompiler:
             )
         return None
     async def _post_silent_chain_active(self, projection) -> bool:
+        if (
+            self._policy.inside_out_outreach_only
+            and self._policy.consideration_band_override_seconds is None
+        ):
+            return False
         logical_time = projection.logical_time
         if logical_time is not None:
             outstanding = await self._post_silent_consideration(
@@ -1406,6 +1416,11 @@ class SocialInitiativeCompiler:
         record_draw: bool = True,
         allow_future: bool = False,
     ) -> SocialInitiativeOpportunity | None:
+        if (
+            self._policy.inside_out_outreach_only
+            and self._policy.consideration_band_override_seconds is None
+        ):
+            return None
         if (
             not allow_future
             and is_overnight_local(logical_time)
@@ -3001,6 +3016,8 @@ class SocialInitiativeCompiler:
         excluded_consideration_ids: frozenset[str],
         allow_future: bool = False,
     ) -> SocialInitiativeOpportunity | None:
+        if self._policy.inside_out_outreach_only:
+            return None
         if not allow_future and is_overnight_local(logical_time):
             return None
         if self._policy.consideration_band_override_seconds is not None:
@@ -3166,6 +3183,11 @@ class SocialInitiativeCompiler:
         record_draw: bool = True,
         allow_future: bool = False,
     ):
+        if (
+            self._policy.inside_out_outreach_only
+            and self._policy.consideration_band_override_seconds is None
+        ):
+            return None
         if is_overnight_local(logical_time):
             return None
         if not projection.message_observations:

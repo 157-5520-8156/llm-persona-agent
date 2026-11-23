@@ -2428,6 +2428,24 @@ class StructuredCharacterRoleFaculty:
         candidate_ref = str(source_opp.get("candidate_ref") or "")
         return candidate_ref.startswith("situation_change:authored-outreach-impulse:")
 
+    @staticmethod
+    def _has_self_authored_proactive_focus(
+        request: _InteriorRoleRequest,
+    ) -> bool:
+        if request.purpose != "proactive_contact" or request.capability_manifest is None:
+            return False
+        source_opp = request.capability_manifest.payload.get("source_opportunity")
+        if not isinstance(source_opp, Mapping):
+            return False
+        candidate_ref = str(source_opp.get("candidate_ref") or "")
+        return candidate_ref.startswith(
+            (
+                "situation_change:authored-outreach-impulse:",
+                "revisit_intention:",
+                "expired_expectation:",
+            )
+        )
+
     async def _complete(self, request: _InteriorRoleRequest) -> Mapping[str, object]:
         from companion_daemon.llm import ProviderResultFormatError
         from .latent_impulse_sampling import (
@@ -2442,7 +2460,7 @@ class StructuredCharacterRoleFaculty:
             self._latent_impulse_sampling_enabled
             and self._living_frame_json is not None
             and request.purpose in LATENT_IMPULSE_PURPOSES
-            and not self._is_authored_outreach_impulse_proactive_request(request)
+            and not self._has_self_authored_proactive_focus(request)
             and request.correction_ordinal == 0
             and LATENT_IMPULSE_SPOTLIGHT.get() is None
         ):

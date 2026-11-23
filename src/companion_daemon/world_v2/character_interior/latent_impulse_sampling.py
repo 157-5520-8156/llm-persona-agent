@@ -1811,12 +1811,16 @@ def _compact_sampling_context(
     private_afterglow: list[str] = []
     special_date_cues: list[str] = []
     if purpose == "proactive_contact":
+        from .fuzzy_trace_hygiene import prettify_dialogue_history_text
+
         comp_texts = [
-            str(row.get("text") or "").strip()
-            for row in rd_rows[-12:]
+            cleaned_ct
+            for row in rd_rows[-30:]
             if isinstance(row, Mapping)
             and str(row.get("speaker") or "") == "companion"
             and str(row.get("text") or "").strip()
+            for cleaned_ct in (prettify_dialogue_history_text(str(row.get("text") or "")),)
+            if cleaned_ct and not cleaned_ct.startswith("[")
         ]
         if not comp_texts:
             comp_texts = [d["text"] for d in recent_dialogue if d.get("speaker") == "companion"]
@@ -1854,9 +1858,29 @@ def _compact_sampling_context(
             limit=2,
         )
 
+    local_time_note = ""
+    if now_dt is not None:
+        local_now = now_dt.astimezone(_SHANGHAI_TZ)
+        lh = local_now.hour
+        period = (
+            "凌晨"
+            if lh < 5
+            else "早上"
+            if lh < 9
+            else "上午"
+            if lh < 11
+            else "中午"
+            if lh < 13
+            else "下午"
+            if lh < 18
+            else "晚上"
+        )
+        local_time_note = f"{local_now.strftime('%Y-%m-%d %H:%M')}（{period}）"
+
     ctx_payload: dict[str, object] = {
         "purpose": purpose,
         "logical_time": logical_time_iso,
+        **({"local_time_note": local_time_note} if local_time_note else {}),
         "relationship": rel_summary,
         "inner_continuity_narrative": inner_continuity_narrative[:900],
         "recent_dialogue": recent_dialogue,

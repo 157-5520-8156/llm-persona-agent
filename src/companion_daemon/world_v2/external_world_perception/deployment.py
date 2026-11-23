@@ -3,9 +3,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 import hashlib
 import json
+import logging
 from pathlib import Path
 from typing import Callable, Literal
 import httpx
+
+logger = logging.getLogger(__name__)
 from companion_daemon.config import Settings
 from ..character_interior import CharacterInterior
 from ..character_interior.external_perception import (
@@ -232,6 +235,14 @@ def build_external_world_perception_deployment(
             registry_content_hash=registry_authority_hash,
         )
         if not automatic_channel.authority_is_available(actor_ref=actor_ref):
+            logger.warning(
+                "external world perception disabled (channel_not_configured): "
+                "ledger lacks active public_information_read grant for "
+                "registry_revision=%s registry_content_hash=%s enabled_sources=%s",
+                (registry.registry_revision if registry is not None else None),
+                registry_authority_hash,
+                list(accessible_source_ids),
+            )
             if owns_world_ledger:
                 world_ledger.close()
             return ExternalPerceptionDeployment(
