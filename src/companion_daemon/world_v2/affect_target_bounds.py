@@ -10,15 +10,27 @@ AffectDimension = Literal[
     "loneliness",
     "anxiety",
     "resentment",
+    "guilt",
+    "jealousy",
+    "embarrassment",
+    "boredom",
     "warmth",
     "joy",
+    "relief",
+    "curiosity",
 ]
 AFFECT_DIMENSIONS: tuple[AffectDimension, ...] = (
     "anger",
     "anxiety",
+    "boredom",
+    "curiosity",
+    "embarrassment",
+    "guilt",
     "hurt",
+    "jealousy",
     "joy",
     "loneliness",
+    "relief",
     "resentment",
     "sadness",
     "warmth",
@@ -33,13 +45,13 @@ SUSTAINED_DECAY_HALF_LIFE_SECONDS = 14_400
 DEEP_DECAY_OBJECT_REF = "policy:decay:deep"
 DEEP_DECAY_HALF_LIFE_SECONDS = 43_200
 HEART_WORRY_AFFECT_DIMENSIONS: frozenset[AffectDimension] = frozenset(
-    {"hurt", "resentment", "sadness", "loneliness"}
+    {"hurt", "resentment", "sadness", "loneliness", "guilt", "jealousy"}
 )
 ACUTE_RESET_AFFECT_DIMENSIONS: frozenset[AffectDimension] = frozenset(
-    {"anger", "anxiety"}
+    {"anger", "anxiety", "embarrassment", "boredom"}
 )
 POSITIVE_BUILDUP_AFFECT_DIMENSIONS: frozenset[AffectDimension] = frozenset(
-    {"warmth", "joy"}
+    {"warmth", "joy", "relief", "curiosity"}
 )
 HEART_WORRY_SUSTAINED_THRESHOLD_BP = 5_500
 HEART_WORRY_RUMINATION_FLOOR_BP = 4_200

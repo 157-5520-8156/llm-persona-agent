@@ -3504,7 +3504,20 @@ class AffectDecayProfileProjection(FrozenModel):
         return self
 class AffectBaselineProjection(FrozenModel):
     dimension: Literal[
-        "hurt", "anger", "sadness", "loneliness", "anxiety", "resentment", "warmth", "joy"
+        "hurt",
+        "anger",
+        "sadness",
+        "loneliness",
+        "anxiety",
+        "resentment",
+        "guilt",
+        "jealousy",
+        "embarrassment",
+        "boredom",
+        "warmth",
+        "joy",
+        "relief",
+        "curiosity",
     ]
     baseline_bp: int = Field(ge=0, le=10_000)
     calibration_revision: int = Field(ge=0)
@@ -3527,7 +3540,20 @@ class AffectCalibrationEpisodeRef(FrozenModel):
 class AffectComponentProjection(FrozenModel):
     component_id: str = Field(min_length=1)
     dimension: Literal[
-        "hurt", "anger", "sadness", "loneliness", "anxiety", "resentment", "warmth", "joy"
+        "hurt",
+        "anger",
+        "sadness",
+        "loneliness",
+        "anxiety",
+        "resentment",
+        "guilt",
+        "jealousy",
+        "embarrassment",
+        "boredom",
+        "warmth",
+        "joy",
+        "relief",
+        "curiosity",
     ]
     source_cluster_ref: str = Field(min_length=1)
     appraisal_refs: tuple[AppraisalMeaningRef, ...] = Field(min_length=1)

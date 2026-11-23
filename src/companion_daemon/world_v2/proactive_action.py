@@ -837,7 +837,17 @@ def _proactive_opportunity_context(
     if kind == "situation_change":
         authored_thought = getattr(opportunity, "authored_outreach_thought", None)
         if isinstance(authored_thought, str) and authored_thought.strip():
-            clean_thought = authored_thought.strip()[:130].strip()
+            from .web_search_executor import WEB_SEARCH_FOLLOWUP_PREFIX
+
+            stripped_thought = authored_thought.strip()
+            if stripped_thought.startswith(WEB_SEARCH_FOLLOWUP_PREFIX):
+                clean_search_thought = stripped_thought[:1550].strip()
+                return (
+                    f"{clean_search_thought}\n"
+                    "顺着刚搜到的这份结果自然决定发不发、怎么说（注意像刚查完手机那样自然带出，不要装作本来就知道）；"
+                    "转述刚搜到的公域公开信息可写 world_claims=[]；不想发也可以临时选 silent。"
+                )
+            clean_thought = stripped_thought[:130].strip()
             return (
                 f"你刚才自己动了想找他说一句的念头：“{clean_thought}”。"
                 "顺着这一个念头自然决定发不发、怎么说，不必拼凑别的话题；也可以临时选silent。"
@@ -1547,7 +1557,22 @@ def _materialize_interior_proactive_draft(
         affect_decision=affect_decision,
     )
     if draft.timing_choice == "silent" or grounding_outcome == "rejected":
-        return DecisionProposal(**common, proposed_changes=state_changes)
+        from .proposal_envelope import SilentRevisitSpec
+        return DecisionProposal(
+            **common,
+            proposed_changes=state_changes,
+            silent_revisit=(
+                SilentRevisitSpec(
+                    thought=draft.revisit.thought,
+                    wait_seconds=draft.revisit.wait_seconds,
+                    expires_after_seconds=draft.revisit.expires_after_seconds,
+                )
+                if draft.timing_choice == "silent"
+                and grounding_outcome != "rejected"
+                and draft.revisit is not None
+                else None
+            ),
+        )
     due_window = None
     if draft.timing_choice == "later":
         assert draft.delay_seconds is not None and draft.expires_after_seconds is not None
@@ -2529,6 +2554,39 @@ class ProactiveActionRuntime:
                 proposal=proposal, audit=audit, opportunity=opportunity
             )
             await self._complete(process=active, opportunity=opportunity, outcome="silent")
+            if proposal.silent_revisit is not None:
+                try:
+                    rev = proposal.silent_revisit
+                    proj_after = await self._project()
+                    comp_ref = next(
+                        (
+                            ref
+                            for ref in reversed(proj_after.committed_world_event_refs)
+                            if ref.event_type == "TriggerProcessCompleted"
+                        ),
+                        None,
+                    )
+                    base_time = proj_after.logical_time or opportunity.created_at
+                    if comp_ref is not None and base_time is not None:
+                        store = self._outreach_impulse_store or outreach_impulse_store_for_ledger(
+                            self.ledger
+                        )
+                        ttl = max(60, int(rev.expires_after_seconds) - int(rev.wait_seconds))
+                        kwargs = dict(
+                            actor_ref=self._policy.actor,
+                            source_purpose="silent_revisit",
+                            source_event_ref=comp_ref.event_id,
+                            source_event_hash=comp_ref.payload_hash,
+                            thought=rev.thought,
+                            created_at=base_time + timedelta(seconds=int(rev.wait_seconds)),
+                            ttl_seconds=ttl,
+                        )
+                        if getattr(self.ledger, "blocks_event_loop", False):
+                            await asyncio.to_thread(store.record, **kwargs)
+                        else:
+                            store.record(**kwargs)
+                except Exception:
+                    _LOG.warning("failed to record proactive silent_revisit impulse", exc_info=True)
             return ProactiveActionRunResult(
                 status="silent",
                 source_ref=opportunity.source_event_ref,

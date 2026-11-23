@@ -12,7 +12,18 @@ _FRESH_STIMULUS = timedelta(hours=3)
 _RETURNING_SHARE_BP = 8_000
 _RECOVERY_WINDOW = timedelta(hours=12)
 _HEAVY_DIMENSIONS = frozenset(
-    {"hurt", "anger", "sadness", "loneliness", "anxiety", "resentment"}
+    {
+        "hurt",
+        "anger",
+        "sadness",
+        "loneliness",
+        "anxiety",
+        "resentment",
+        "guilt",
+        "jealousy",
+        "embarrassment",
+        "boredom",
+    }
 )
 _PHASE_PROSE = {
     ("departing", True): "刚陷入{label}，情绪还在升起",

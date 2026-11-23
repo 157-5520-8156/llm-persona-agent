@@ -307,7 +307,7 @@ _VIOLATION_ZH_PREFIXES: tuple[tuple[str, str], ...] = (
     ),
     (
         "silent expression cannot smuggle visible beats",
-        "timing_choice=silent 时 beats 必须是空数组，不能夹带可见内容，且 delay_seconds、expires_after_seconds、response_expectation（waiting_for/wait）与 revisit（come_back）均须为空。",
+        "timing_choice=silent 时 beats 必须是空数组，不能夹带可见内容，且 delay_seconds、expires_after_seconds 与 response_expectation（waiting_for/wait）均须为空（如想过会儿再考虑要不要发消息，可配 revisit/come_back）。",
     ),
     (
         "immediate expression cannot select a due window",

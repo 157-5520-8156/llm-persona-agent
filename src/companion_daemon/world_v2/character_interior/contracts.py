@@ -45,8 +45,14 @@ _AffectDimension = Literal[
     "loneliness",
     "anxiety",
     "resentment",
+    "guilt",
+    "jealousy",
+    "embarrassment",
+    "boredom",
     "warmth",
     "joy",
+    "relief",
+    "curiosity",
 ]
 class InteriorAffectNewComponentTarget(FrozenModel):
     dimension: _AffectDimension

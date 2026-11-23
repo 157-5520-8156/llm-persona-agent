@@ -478,7 +478,7 @@ def test_materializer_can_represent_character_chosen_no_change() -> None:
             _appraisal(
                 affect="open",
                 components=[
-                    {"dimension": "jealousy", "target_intensity_bp": 3000}
+                    {"dimension": "ennui", "target_intensity_bp": 3000}
                 ],
             ),
             "component",

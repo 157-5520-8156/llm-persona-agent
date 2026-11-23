@@ -68,7 +68,7 @@ async def test_slim2_choices_deliver_through_original_qq_transport_and_reopen_on
     ({"sticker_id": "qq-face:unknown"}, {}, "qq"),
     ({"reaction_id": "unknown"}, {}, "qq"),
     ({"text": "hey", "sticker_id": "qq-face:179"}, {}, "qq"),
-    ({"sticker_id": "qq-face:179"}, {"later": 60}, "qq"),
+    ({"reaction_id": "like"}, {"later": 60}, "qq"),
     ({"sticker_id": "qq-face:179"}, {}, "text_only"),
     ({"typing": True}, {}, "qq"),
 ])

@@ -362,7 +362,9 @@ def _proactive_payload_schema(
     later_modality = later_beats["items"].get("properties", {}).get("modality")
     if not isinstance(later_modality, dict):
         raise ValueError("canonical proactive later beat schema has no modality")
-    later_modality["enum"] = ["text"]
+    later_modality["enum"] = [
+        m for m in ("text", "sticker") if m in modalities
+    ] or ["text"]
     later_beats["minItems"] = 1
     immediate_beats = deepcopy(beats)
     immediate_beats["minItems"] = 1
@@ -432,7 +434,6 @@ def _proactive_payload_schema(
                 "wait": {"type": "null"},
                 "pressure_bp": {"type": "null"},
                 "importance_bp": {"type": "null"},
-                "revisit": {"type": "null"},
                 "we_are": {"type": "null"},
                 "calling_it": {"type": "null"},
                 "said_as": {"type": "null"},

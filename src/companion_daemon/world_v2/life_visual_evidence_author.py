@@ -46,8 +46,19 @@ _PRIVACY_RANK = {
     "private": 3,
     "withhold": 4,
 }
-_POSITIVE_MOODS = ("warmth", "joy")
-_NEGATIVE_MOODS = ("hurt", "anger", "sadness", "loneliness", "anxiety", "resentment")
+_POSITIVE_MOODS = ("warmth", "joy", "relief", "curiosity")
+_NEGATIVE_MOODS = (
+    "hurt",
+    "anger",
+    "sadness",
+    "loneliness",
+    "anxiety",
+    "resentment",
+    "guilt",
+    "jealousy",
+    "embarrassment",
+    "boredom",
+)
 _BUCKET_COUNT = 40
 _BUCKET_WIDTH_BP = 10_000 // _BUCKET_COUNT
 _PRIVATE_ELIGIBLE_STAGES = frozenset(

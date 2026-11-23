@@ -3943,6 +3943,62 @@ class WorldRuntime:
                 projection_hint=f"world-revision:{current.world_revision}",
             )
         async def settle_recovered_inbound_state(audit) -> None:
+            # Flush any character-authored sidecar intents (Mode B web search followup / named NPC outreach)
+            try:
+                from .npc_outreach_store import (
+                    npc_outreach_store_for_ledger,
+                    pop_pending_npc_outreach,
+                )
+                from .web_search_executor import (
+                    execute_character_web_search,
+                    format_web_search_followup_thought,
+                    pop_pending_web_search_followup,
+                )
+
+                base_sidecar_time = projection.logical_time or observation.logical_time
+                actor_ref = (
+                    self._reply_policy.actor
+                    if self._reply_policy is not None
+                    else "agent:companion"
+                )
+                pending_ws = pop_pending_web_search_followup(observation.trace_id)
+                if pending_ws is not None and base_sidecar_time is not None:
+                    ws_query, ws_delay = pending_ws
+                    bundle = await execute_character_web_search(ws_query)
+                    from .outreach_impulse_store import outreach_impulse_store_for_ledger
+
+                    ws_store = outreach_impulse_store_for_ledger(self._ledger)
+                    ws_kwargs = dict(
+                        actor_ref=actor_ref,
+                        source_purpose="web_search_followup",
+                        source_event_ref=observation_event.event_id,
+                        source_event_hash=observation_event.payload_hash,
+                        thought=format_web_search_followup_thought(bundle),
+                        created_at=base_sidecar_time + timedelta(seconds=int(ws_delay)),
+                        ttl_seconds=1_800,
+                    )
+                    if getattr(self._ledger, "blocks_event_loop", False):
+                        await asyncio.to_thread(ws_store.record, **ws_kwargs)
+                    else:
+                        ws_store.record(**ws_kwargs)
+                pending_npc = pop_pending_npc_outreach(observation.trace_id)
+                if pending_npc is not None and base_sidecar_time is not None:
+                    target_npc_ref, intent_text = pending_npc
+                    npc_store = npc_outreach_store_for_ledger(self._ledger)
+                    npc_kwargs = dict(
+                        actor_ref=actor_ref,
+                        target_npc_ref=target_npc_ref,
+                        intent_text=intent_text,
+                        source_purpose="inbound_turn",
+                        source_event_ref=observation_event.event_id,
+                        created_at=base_sidecar_time,
+                    )
+                    if getattr(self._ledger, "blocks_event_loop", False):
+                        await asyncio.to_thread(npc_store.record, **npc_kwargs)
+                    else:
+                        npc_store.record(**npc_kwargs)
+            except Exception:
+                _LOG.warning("failed to record inbound sidecar intents", exc_info=True)
             if (
                 (self._appraisal_worker is None and self._chat_life_intent is None)
                 or audit.proposal_kind != "decision"
@@ -4187,6 +4243,32 @@ class WorldRuntime:
                 else "now"
             )
             if timing_choice == "silent":
+                if isinstance(proposal, DecisionProposal) and proposal.silent_revisit is not None:
+                    try:
+                        from .outreach_impulse_store import outreach_impulse_store_for_ledger
+
+                        rev = proposal.silent_revisit
+                        base_time = projection.logical_time or observation.logical_time
+                        if base_time is not None:
+                            store = outreach_impulse_store_for_ledger(self._ledger)
+                            ttl = max(60, int(rev.expires_after_seconds) - int(rev.wait_seconds))
+                            kwargs = dict(
+                                actor_ref=self._reply_policy.actor
+                                if self._reply_policy is not None
+                                else "agent:companion",
+                                source_purpose="silent_revisit",
+                                source_event_ref=observation_event.event_id,
+                                source_event_hash=observation_event.payload_hash,
+                                thought=rev.thought,
+                                created_at=base_time + timedelta(seconds=int(rev.wait_seconds)),
+                                ttl_seconds=ttl,
+                            )
+                            if getattr(self._ledger, "blocks_event_loop", False):
+                                await asyncio.to_thread(store.record, **kwargs)
+                            else:
+                                store.record(**kwargs)
+                    except Exception:
+                        _LOG.warning("failed to record silent_revisit impulse", exc_info=True)
                 await settle_recovered_inbound_state(audit)
                 await self._complete_expression_episode(
                     observation=observation,

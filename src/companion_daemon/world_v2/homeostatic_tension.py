@@ -25,8 +25,21 @@ _STAGE_AFFINITY_FLOOR: dict[str, float] = {
     "lover": 0.92,
 }
 
-_NEGATIVE_AFFECT_DIMS = frozenset({"hurt", "anger", "sadness", "loneliness", "anxiety", "resentment"})
-_POSITIVE_AFFECT_DIMS = frozenset({"warmth", "joy"})
+_NEGATIVE_AFFECT_DIMS = frozenset(
+    {
+        "hurt",
+        "anger",
+        "sadness",
+        "loneliness",
+        "anxiety",
+        "resentment",
+        "guilt",
+        "jealousy",
+        "embarrassment",
+        "boredom",
+    }
+)
+_POSITIVE_AFFECT_DIMS = frozenset({"warmth", "joy", "relief", "curiosity"})
 
 
 @dataclass(frozen=True, slots=True)

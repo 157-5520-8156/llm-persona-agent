@@ -596,7 +596,7 @@ def slim_consider_instruction(*, preserve_legacy_authoring: bool = False) -> str
             "省略或 false 就是让它散掉。\n"
             "没有什么东西真的沉下来就不写 affect；宿主永远不会从你的措辞里编出持续情绪，"
             "也不要求你有负面情绪。同样地，它也不偏好好受的维度："
-            "hurt、anger、sadness、loneliness、anxiety、resentment、warmth、joy 都只是你可选的维度。\n"
+            "hurt、anger、sadness、loneliness、anxiety、resentment、guilt、jealousy、embarrassment、boredom、warmth、joy、relief、curiosity 都只是你可选的维度。\n"
             "declared_display 是可选的。只在你决定让现在跟你说话的这个人看见带性意味的"
             "私密照片时才写：sexual_suggestive 是带性暗示、但仍遮着的；"
             "explicit_adult 是更明确的成人向。"
@@ -728,7 +728,7 @@ def slim_consider_instruction(*, preserve_legacy_authoring: bool = False) -> str
         "- come_back 是你心里搁着的一件事，与 come_back_in（5..86400 整数秒，或对象形式）成对写，到点叫醒你补充或换话头。\n"
         "- how_it_landed：有 pending 盼头时可写 fulfilled、superseded、still_pending 或 uncertain。\n"
         "- noticed 仅记本轮注意到的主观细节；想留成私人印象则写 stuck_with_me 并设 keep_impression=true。\n"
-        "- affect：可选 open、update、resolve 或 supersede（update/resolve/supersede 需 episode_id，resolve 需 resolution_summary，open/update/supersede 配 components=[{\"dimension\":\"warmth\",\"target_intensity_bp\":3200}]；维度可选 hurt、anger、sadness、loneliness、anxiety、resentment、warmth、joy）；matters_bp（1..10000）决定哪份读法会被再叫醒。\n"
+        "- affect：可选 open、update、resolve 或 supersede（update/resolve/supersede 需 episode_id，resolve 需 resolution_summary，open/update/supersede 配 components=[{\"dimension\":\"warmth\",\"target_intensity_bp\":3200}]；维度可选 hurt、anger、sadness、loneliness、anxiety、resentment、guilt、jealousy、embarrassment、boredom、warmth、joy、relief、curiosity）；matters_bp（1..10000）决定哪份读法会被再叫醒。\n"
         "- declared_display：可选 sexual_suggestive、explicit_adult 或 withdraw，同轮配 photo=true；也不偏好你写了比不写更好。\n"
         "- about_us、why_us、us_deltas（这件事只有你能定：trust_bp 是能不能信他，closeness_bp 是近不近，respect_bp 是感到被尊重，reliability_bp 是你觉得他靠不靠得住，mutuality_bp 是双向感，repair_confidence_bp 是闹别扭之后你觉得还能不能修好；单轮每轴截到 ±500，阶段门槛在两千、四千五量级，单次 +20 几乎未动）：三项必须一起写（不必先有承诺，也不必先有裂痕，三个得一起写，宿主也不会替你补上缺的字段，也从不建议你写大或写小，也从不建议你写哪几根轴）。\n"
         "- we_are 是你可以写的字段（acquaintance、friend、close_friend、ambiguous、lover，例如 we_are=friend 不必先经过 acquaintance）：只在字段里写 we_are，账本上的阶段不会动；必须与 calling_it、said_as（一字不差抄自实际送达的某条 messages，从不替你生成 said_as，从不从你的措辞里推断承诺，选了沉默也不算）三项同写。关系阶段与慢变量全都是证据而非指令，宿主没有目标阶段也没有偏好方向，被吸引、说不清、觉得没意思或想离远一点都由你自己读；不写、不说、维持现状、说出来都由你定。\n"
@@ -1325,8 +1325,14 @@ _SLIM_AFFECT_DIMENSIONS = frozenset(
         "loneliness",
         "anxiety",
         "resentment",
+        "guilt",
+        "jealousy",
+        "embarrassment",
+        "boredom",
         "warmth",
         "joy",
+        "relief",
+        "curiosity",
     }
 )
 _SLIM_APPRAISAL_DEFAULT_CONFIDENCE_BP = 5_000
@@ -1895,10 +1901,10 @@ def _raise_if_invalid_later(
             "不写 later 也可以，那就是现在发。"
         )
     if (not messages or media_request != "none"
-        or any(item["modality"] != "text" for item in messages)):
+        or any(item["modality"] not in {"text", "sticker"} for item in messages)):
         raise ValueError(
             SLIM_LATER_REQUIRES_TEXT
-            + "。later 只能配已经想好的文字气泡；沉默和 photo 都不能跟 later 一起写。"
+            + "。later 只能配已经想好的文字、语音或表情包气泡；沉默和 photo 都不能跟 later 一起写。"
             "宿主不会替你改成现在发，也不会把写坏的 later 丢掉后假装没写。"
         )
     return horizon
@@ -2192,9 +2198,9 @@ def compile_slim_consider_payload(
         expectation = _slim_response_expectation(value)
         if expectation is not None:
             expression["response_expectation"] = expectation
-        leftover = None if timing == "later" else _slim_revisit(value)
-        if leftover is not None:
-            expression["revisit"] = leftover
+    leftover = None if timing == "later" else _slim_revisit(value)
+    if leftover is not None:
+        expression["revisit"] = leftover
     assessment = _slim_response_expectation_assessment(value, reason=my_state)
     if assessment is not None:
         expression["response_expectation_assessment"] = assessment

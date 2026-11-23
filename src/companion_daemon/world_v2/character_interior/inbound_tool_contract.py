@@ -1138,7 +1138,9 @@ def _capability_expression_schema(
         later_properties.get("modality"), dict
     ):
         raise ValueError("ExpressionDraft later beat schema has no modality")
-    later_properties["modality"]["enum"] = ["text"]
+    later_properties["modality"]["enum"] = [
+        m for m in ("text", "sticker") if m in capabilities.modalities
+    ] or ["text"]
     required = required_authored_expression_fields(
         capabilities=capabilities,
         require_turn_posture=require_turn_posture,
@@ -1174,7 +1176,6 @@ def _capability_expression_schema(
                 "beats": {**deepcopy(beats), "maxItems": 0},
                 "turn_posture": {"enum": [None, "yield", "continue", "supersede"]},
                 "response_expectation": {"type": "null"},
-                "revisit": {"type": "null"},
                 **no_due_window,
             }
         },

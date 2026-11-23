@@ -642,7 +642,18 @@ def _build_proactive_attention_spotlight(
             pro_affect_rows.append(pro_affect["volatile_last_entry"])
     elif isinstance(pro_affect, list):
         pro_affect_rows.extend(pro_affect)
-    _pro_pain = {"hurt": "委屈受挫", "anger": "窝火烦躁", "sadness": "低落难受", "resentment": "闷气郁结", "anxiety": "悬心焦灼", "loneliness": "孤单空落"}
+    _pro_pain = {
+        "hurt": "委屈受挫",
+        "anger": "窝火烦躁",
+        "sadness": "低落难受",
+        "resentment": "闷气郁结",
+        "anxiety": "悬心焦灼",
+        "loneliness": "孤单空落",
+        "guilt": "心里愧疚",
+        "jealousy": "吃味介意",
+        "embarrassment": "窘迫放不下",
+        "boredom": "百无聊赖",
+    }
     for pae in pro_affect_rows:
         if not isinstance(pae, Mapping) or pae.get("privacy_class") == "withhold":
             continue
@@ -1629,6 +1640,45 @@ def _extract_outreach_urge_thought(value: object) -> str | None:
         if isinstance(raw, str) and raw.strip():
             return raw.strip()[:240].strip()
     return None
+
+
+class _CharacterNpcOutreachDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    npc_ref: str = Field(pattern=r"^npc:[A-Za-z0-9._:-]+$", max_length=256)
+    intent: str = Field(min_length=1, max_length=240)
+
+    @field_validator("npc_ref", mode="before")
+    @classmethod
+    def _strip_npc_ref(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("intent", mode="before")
+    @classmethod
+    def _strip_intent(cls, value: object) -> object:
+        if isinstance(value, str):
+            return " ".join(value.split()).strip()[:240].strip()
+        return value
+
+
+def _normalize_optional_contact_npc(value: object) -> object:
+    if value is None:
+        return None
+    if isinstance(value, _CharacterNpcOutreachDraft):
+        return value
+    if isinstance(value, Mapping):
+        raw_ref = value.get("npc_ref")
+        raw_intent = value.get("intent")
+        if (
+            isinstance(raw_ref, str)
+            and raw_ref.strip().startswith("npc:")
+            and isinstance(raw_intent, str)
+            and raw_intent.strip()
+        ):
+            return {
+                "npc_ref": raw_ref.strip()[:256],
+                "intent": " ".join(raw_intent.split()).strip()[:240],
+            }
+    return None
 class _PrivateImpressionProposal(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
     proposal_type: Literal["private_impression_transition"]
@@ -1811,10 +1861,17 @@ class _WorldStimulusAppraisalResult(BaseModel):
     outreach_urge: _CharacterOutreachUrge | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    contact_npc: _CharacterNpcOutreachDraft | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     @field_validator("outreach_urge", mode="before")
     @classmethod
     def _coerce_outreach_urge(cls, value: object) -> object:
         return _normalize_optional_outreach_urge(value)
+    @field_validator("contact_npc", mode="before")
+    @classmethod
+    def _coerce_contact_npc(cls, value: object) -> object:
+        return _normalize_optional_contact_npc(value)
     @field_validator("life_responses", mode="before")
     @classmethod
     def parse_response_array(cls, value):
@@ -3086,14 +3143,15 @@ class StructuredCharacterRoleFaculty:
                     "若选 elaborated，可在 behavior_tendency 记下心底最真实的直觉冲动或好奇，在 stance 与 display_strategy 记下结合你自己性格与当前关系分寸后的真实边界与表达拿捏（例如坦率直说、收在心里不露怯，或留着借这件闲事旁敲侧击）。"
                     "真正在意或牵动你的事（包括手头拮据、室友或社团冷战摩擦、兼职奔波、学业与材料受阻等现实生活小事带来的委屈、烦闷、焦虑或松一口气）"
                     "可选elaborated并按需通过affect_transition开启或更新持续情绪，让真实生活经历自然沉淀为心境起伏。"
-                    "若开启或更新affect_transition，维度可按真实心情选用（hurt/sadness/loneliness/resentment/anger/anxiety/warmth/joy），"
+                    "若开启或更新affect_transition，维度可按真实心情选用（hurt/sadness/loneliness/resentment/anger/anxiety/guilt/jealousy/embarrassment/boredom/warmth/joy/relief/curiosity），"
                     "其中 operation='update' 仅用于调整当前活跃情绪 episode 中已存在的 component_id 的强度（每个 component_id 在 component_targets 里最多出现一次）；若要新增或切换不同的情绪维度，请使用 operation='supersede'（不再携带旧 component_id），"
                     "target_intensity_bp 采用 0..10000 基点。"
                     "若填写 relationship_signal，其中的 signal_code 与 rationale_code 也请直接用第一人称日常口语写心意与原因，不要写生硬的心理或行政分类标签；若对方自上次扣分后并未发过新消息，不必为同一段沉默反复叠加扣分。"
                     "若眼下这段真实经历自然催生了你对未来一段时间的个人心愿、长期想做的事或人生阶段方向（如实习、求职、攒钱、旅行、练某项手艺或改变生活状态），或让你对 active_aspirations 里已有的心愿有了加深、修改或放下的念头，可按需通过 aspiration_transition（plant/reinforce/revise/abandon）记下；普通日常无此必要，保持 null。"
                     "当前感受不需要先有同样感受的历史记录；猜测不构成对方已经做过或想过的外部事实。"
                     "可选字段 outreach_urge 默认写 null：绝大多数普通日常、琐碎见闻与自处时刻都是你自己的生活，不必为了汇报日常或维持联系去打扰对方（此时 outreach_urge 保持 null）；"
-                    "只有当你此刻顺着这件具体事由衷冒出想马上找对方聊这一句的真实念头时，才写 {\"thought\": \"一句简短平实的第一人称念头，说清此刻想跟对方聊的那一件事\"}。",
+                    "只有当你此刻顺着这件具体事由衷冒出想马上找对方聊这一句的真实念头时，才写 {\"thought\": \"一句简短平实的第一人称念头，说清此刻想跟对方聊的那一件事\"}。"
+                    "可选字段 contact_npc 默认写 null：只有当你此刻真心想主动联系身边某个具名熟人/NPC（见 protagonist_npc_relationships 里的精确 npc:... 引用）时，才写 {\"npc_ref\": \"npc:...\", \"intent\": \"想联系对方做什么或问什么\"}；否则保持 null。",
                 }
                 purpose_view = user_payload["purpose_contract"]
                 purpose_view.pop("proposal_example_activate", None)
@@ -3174,7 +3232,7 @@ class StructuredCharacterRoleFaculty:
                 "对话 beat 不是 current_world；current_world 只能引用此刻正在进行的当前生活/世界来源。"
                 "来源只写 citeable_sources 里的 id（如 s0）或原样抄 ref，不要手写拼接。"
                 "盼头只用完整 response_expectation 对象表达，不需要时写 null。"
-                "timing_choice='silent' 时 beats 必须为 []，且 delay_seconds、expires_after_seconds、response_expectation、revisit、we_are、calling_it、said_as 均须写 null（沉默时不对外声明关系阶段）。"
+                "timing_choice='silent' 时 beats 必须为 []，且 delay_seconds、expires_after_seconds、response_expectation、we_are、calling_it、said_as 均须写 null（沉默时不对外声明关系阶段）；但若此刻先不发、打算过一会儿再自己看情况决定要不要找他，可以带上 revisit（wait_seconds: 5..86400）。"
                 "payload 顶层 waiting_for、wait、pressure_bp、importance_bp 是旧版字段，全部写 null。"
                 "response_expectation 若写，pressure_bp 与 importance_bp 是 0 到 10000 的基点，"
                 "不是百分制：5000 才是一半，30 不是百分之三十。"
@@ -3848,6 +3906,13 @@ class StructuredCharacterRoleFaculty:
                                     proposal.get("outreach_urge")
                                 ),
                             }
+                        if "contact_npc" in proposal:
+                            proposal = {
+                                **proposal,
+                                "contact_npc": _normalize_optional_contact_npc(
+                                    proposal.get("contact_npc")
+                                ),
+                            }
                     restored.append(proposal)
                 if "outreach_urge" in normalized:
                     root_urge = _normalize_optional_outreach_urge(normalized.pop("outreach_urge"))
@@ -3858,6 +3923,15 @@ class StructuredCharacterRoleFaculty:
                         and restored[0].get("outreach_urge") is None
                     ):
                         restored[0] = {**restored[0], "outreach_urge": root_urge}
+                if "contact_npc" in normalized:
+                    root_npc = _normalize_optional_contact_npc(normalized.pop("contact_npc"))
+                    if (
+                        root_npc is not None
+                        and len(restored) == 1
+                        and isinstance(restored[0], dict)
+                        and restored[0].get("contact_npc") is None
+                    ):
+                        restored[0] = {**restored[0], "contact_npc": root_npc}
                 normalized["proposals"] = restored
         if contract.purpose == "private_impression_reflection":
             root_urge = None
@@ -5482,7 +5556,7 @@ class StructuredCharacterRoleFaculty:
                     "operation": "open",
                     "component_targets": [
                         {
-                            "dimension": "<sadness|hurt|loneliness|anxiety|anger|resentment|warmth|joy>",
+                            "dimension": "<sadness|hurt|loneliness|anxiety|anger|resentment|guilt|jealousy|embarrassment|boredom|warmth|joy|relief|curiosity>",
                             "target_intensity_bp": 4500,
                         }
                     ],
@@ -5542,7 +5616,8 @@ class StructuredCharacterRoleFaculty:
                     "open": (
                         "component_targets with unique dimension and target_intensity_bp; "
                         "dimension must be one exact token of hurt, anger, sadness, "
-                        "loneliness, anxiety, resentment, warmth, joy; targets must "
+                        "loneliness, anxiety, resentment, guilt, jealousy, embarrassment, "
+                        "boredom, warmth, joy, relief, curiosity; targets must "
                         "satisfy affect_target_lower_bounds"
                     ),
                     "update": (
@@ -5612,6 +5687,10 @@ class StructuredCharacterRoleFaculty:
                     "optional/nullable; default null. Most ordinary life moments stay purely your own life (null). "
                     "Only emit {thought: '<one short plain first-person sentence naming the single thing you genuinely want to message the counterpart about right now>'} "
                     "when an unforced desire to reach out arose naturally from this moment."
+                ),
+                "contact_npc": (
+                    "optional/nullable; default null. Only emit {npc_ref: '<exact npc:... from protagonist_npc_relationships>', intent: '<what you genuinely want to reach out to that NPC about>'} "
+                    "when you genuinely want to initiate contact with an active named NPC; otherwise null."
                 ),
             }
             if capability_manifest is not None and capability_manifest.payload.get('world_plan_management') is not None:

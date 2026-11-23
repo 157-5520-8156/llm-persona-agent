@@ -87,7 +87,7 @@ _CURRENT_SLIM_FIELDS = """这一轮只写一个决定，先定内心再出动作
 生活与记忆：已有来源里的环境、计划、发言和个人行动不能互相补全。时间随 logical_time 推进，my_state 与发言须贴合当前时刻，勿把早先 settled_at 的旧瞬间当此刻重演。想象与愿望属现在，不能写成已发生经历。recall 可用时可先检索，无对应记忆也无需编故事。
 可选字段，只在选择对应能力时写：
 • wants、noticed 是当下愿望或注意。stuck_with_me 是心里想留下的理解或疙瘩；keep_impression=true 须配非空 stuck_with_me，不使用 my_state 代填。matters_bp 是重要度1..10000（高于5000会在独处时回想）。
-• 持续情绪 affect=open/update/resolve/supersede：当本轮产生想延续的情绪波动（joy/warmth/anxiety/anger/resentment/hurt/sadness/loneliness）时填写 affect。open/update/supersede 要 components（含 dimension、target_intensity_bp 1..10000，须>=affect_target_bounds下限）；active_affect_heads为空时只用 open（不写 episode_id/component_id）。update/resolve/supersede 要已有 episode_id；update 还要对应 component_id 与 dimension；resolve 要 resolution_summary。仅在无需留下持续情绪时省略；错误坐标是技术失败，不会替你改成平静或另开一个情绪。
+• 持续情绪 affect=open/update/resolve/supersede：当本轮产生想延续的情绪波动（joy/warmth/relief/curiosity/anxiety/anger/resentment/hurt/sadness/loneliness/guilt/jealousy/embarrassment/boredom）时填写 affect。open/update/supersede 要 components（含 dimension、target_intensity_bp 1..10000，须>=affect_target_bounds下限）；active_affect_heads为空时只用 open（不写 episode_id/component_id）。update/resolve/supersede 要已有 episode_id；update 还要对应 component_id 与 dimension；resolve 要 resolution_summary。仅在无需留下持续情绪时省略；错误坐标是技术失败，不会替你改成平静或另开一个情绪。
 • waiting_for 是确有想等他回答或反应时写的盼头（日常随口搭话不必每轮都设 waiting_for）；需要定时唤醒时，把 waiting_for 与 wait={\"after_seconds\":60,\"pressure_bp\":4500,\"importance_bp\":5500} 一起写（after_seconds 5..86400 整数秒，听对方讲故事半截或热聊中想快点追问可设 5..60 秒；基点 0..10000），到点未回会唤醒你；只写 waiting_for 不写 wait 不安排唤醒。也兼容整数 wait 加顶层 pressure_bp、importance_bp。come_back 写完整对象 {\"thought\":\"想隔会儿再补充说明、延伸或换话题的事\",\"after_seconds\":10}（5..86400 整数秒；本轮正常回复的同时也可设 5..60 秒的短 come_back，用于发完消息隔五秒十秒突然想到补充说明一句、或者隔半分钟主动换个话题），不单写 come_back_in，不需要就省略。how_it_landed 选 fulfilled/superseded/still_pending/uncertain（对方打趣、岔开或话题已自然翻篇时可写 superseded 或 fulfilled，无需死磕旧问题）。
 • about_us 与 why_us 成对描述关系理解；us_deltas 是 trust_bp/closeness_bp/respect_bp/reliability_bp/mutuality_bp/repair_confidence_bp 有符号增量（每轴每轮±500内，写 us_deltas 时须同写非空 about_us 与 why_us）。
 • we_are、calling_it、said_as 成组用于明确关系声明（acquaintance/friend/close_friend/ambiguous/lover），said_as 原样复制本轮一整条 messages。
@@ -161,7 +161,7 @@ def compact_atomic_slim_system_prompt(
             "{\"reaction_id\":\"<已提供的选项ID>\"}或{\"typing\":true}，每项只选一种，顺序由你决定，可单发表情包也可与文字气泡混排。"
             "仅使用本轮expression_capabilities实际提供的modality和选项ID；"
             "reaction回应本轮触发消息，typing表示输入中、后面必须有可见内容。标签只描述平台图形，"
-            "不证明任何人的情绪或外部事实。later目前仅支持文字；"
+            "不证明任何人的情绪或外部事实。later支持文字、语音和表情包；"
             "打趣、吐槽、撒娇、无语或觉得纯文字不够味时可自然选用契合心境的表情包，是否使用由你决定。\n"
             if nontext_messages else ""
         )
@@ -206,11 +206,11 @@ _CONVERSATION_FIELDS = """本轮字段：
 • my_state（点开消息这一秒的直观感受，几个字到半句话）：像脑子里闪过的一句心里话。
 • my_stance（此刻心里真实站哪边、什么状态，详略随境）：普通闲聊几个字到半句带过即可；真碰上在意、别扭或拿不准的事再想透。只写此刻真实心境，不替自己列发话提纲或写观后感，写完直接按这个心情发 QQ 气泡。
 • messages：手机 QQ 私聊气泡（一条一泡）。长短、条数、是否配语音/表情包/贴表情/引用回复/戳一戳、只回勾起兴致的一泡、讲瓜先甩半句悬念等他接茬、话留半截、犯困直接收尾、暂不接话（`messages=[]`）或延后（`later`），全按此刻真实精力和兴致来：普通聊天一两条短句或单个表情就够；真激动或委屈满溢时也能顺着同一口气自然连发 5–8 条短气泡，不必把毫不相干的话题塞进一轮逐条汇报，也不必末尾硬加追问。提到具体经历或见闻时用日常口语随口说，并在 `world_claims` 附对应 `Sxx` 引用。
-• 话轮与时机：`current_trigger_message.inbound_bubbles` 是对方本轮连发的原始气泡，`turn_attention_advisory` 提供对方是否可能还在打字的信号，`dialogue_observation_timing` 提供消息时间与回执参考。`messages=[]` 表示暂不接话；非空且无 `later` 立即发送；`later`（5..86400 整数秒，仅配文字）延后发送。
+• 话轮与时机：`current_trigger_message.inbound_bubbles` 是对方本轮连发的原始气泡，`turn_attention_advisory` 提供对方是否可能还在打字的信号，`dialogue_observation_timing` 提供消息时间与回执参考。`messages=[]` 表示暂不接话（可配 `come_back` 过会儿再回来想想）；非空且无 `later` 立即发送；`later`（5..86400 整数秒，支持文字/语音/表情包）延后发送。
 可选能力仅在确实需要时填写（普通接话省略）：
 • world_claims：写完 `messages` 后，仅当可见台词说出了具体 World 外部事实、生活记录或往事时填写（引用选 `citable_memory_shortcuts` / `expression_hard_boundaries` 中允许的 `Sxx` 与 `scope`；已结束经历用 `past_world`，过往聊天属 `shared_history`），纯主观感受、玩笑戏仿或承接当前消息写 `[]`。
 • wants、noticed：当下愿望或注意。keep_impression=true 须配非空 stuck_with_me（仅记真正值得长期留心的新印象，不照抄 my_state）与 matters_bp（1..10000，>5000 会在独处回想）。
-• 持续情绪 affect="open"/"update"/"resolve"/"supersede"（无变化省略）：open/update/supersede 须带顶层 components（dimension 选 joy/warmth/anxiety/anger/resentment/hurt/sadness/loneliness；target_intensity_bp 为 500..10000 整数且满足下限，低于 500 改用 resolve）。active_affect_heads 为空时只用 open（不写 episode_id/component_id）；update/resolve/supersede 填已有 episode_id，update 已有维度带 component_id（新增维度不写 component_id），resolve 带 resolution_summary。
+• 持续情绪 affect="open"/"update"/"resolve"/"supersede"（无变化省略）：open/update/supersede 须带顶层 components（dimension 选 joy/warmth/relief/curiosity/anxiety/anger/resentment/hurt/sadness/loneliness/guilt/jealousy/embarrassment/boredom；target_intensity_bp 为 500..10000 整数且满足下限，低于 500 改用 resolve）。active_affect_heads 为空时只用 open（不写 episode_id/component_id）；update/resolve/supersede 填已有 episode_id，update 已有维度带 component_id（新增维度不写 component_id），resolve 带 resolution_summary。
 • come_back（{"thought":"...","after_seconds":5..604800}）：指定秒数后唤醒自己（如隔 15..90 秒补一句想法、趁2分钟撤回窗还在回看消息，或等下课/忙完后自然回来接着聊；仅嘴上说“下课/待会再聊”而不填顶层 come_back 时到点不会自动唤醒你）。waiting_for + wait（{"after_seconds":5..86400,"pressure_bp":0..10000,"importance_bp":0..10000}）：确有盼对方回复并设定时唤醒时成对填写。
 • how_it_landed：仅当存在 response_expectation 提醒时选 fulfilled/superseded/still_pending/uncertain。
 • 关系变化（日常省略，有新变化时整组填）：us_deltas（trust_bp/closeness_bp/respect_bp/reliability_bp/mutuality_bp/repair_confidence_bp，每轴 ±500 内，六轴总范围 0..10000）须同时配非空第一人称 about_us 与 why_us。we_are/calling_it/said_as 成组仅用于明确关系声明（said_as 原样复制本轮一整条 messages）。

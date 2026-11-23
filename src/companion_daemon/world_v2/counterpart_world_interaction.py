@@ -49,12 +49,18 @@ _SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
 _AFFECT_LABELS: dict[str, str] = {
     "warmth": "暖意",
     "joy": "开心",
+    "relief": "松口气",
+    "curiosity": "好奇",
     "sadness": "低落",
     "hurt": "委屈",
     "anger": "生气",
     "loneliness": "孤单",
     "anxiety": "挂心",
     "resentment": "别扭",
+    "guilt": "愧疚",
+    "jealousy": "吃味",
+    "embarrassment": "窘迫",
+    "boredom": "无聊",
 }
 _REVISIT_KIND_LABELS: dict[str, str] = {
     "topic_open": "话还没聊透",

@@ -32,7 +32,9 @@ def validate_materialized_expression_payload(
     body: str,
     expected_provider_message_id: str | None,
 ) -> None:
-    if action_kind in {"reply", "followup", "proactive_message"}:
+    if action_kind in {"reply", "proactive_message"} or (
+        action_kind == "followup" and content_type == "text/plain"
+    ):
         if content_type != "text/plain":
             raise ValueError("text expression content type is invalid")
         return
@@ -52,7 +54,10 @@ def validate_materialized_expression_payload(
         if value.get("reaction_id") not in {item[0] for item in QQ_REACTION_OPTIONS}:
             raise ValueError("reaction payload token is not installed")
         return
-    if action_kind == "sticker":
+    if action_kind == "sticker" or (
+        action_kind == "followup"
+        and content_type == "application/vnd.world-v2.sticker+json"
+    ):
         from .sticker_vault import is_valid_sticker_vault_id
         sticker_id = value.get("sticker_id")
         valid_token = isinstance(sticker_id, str) and (

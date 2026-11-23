@@ -27,7 +27,22 @@ from ..relationship_reducers import RELATIONSHIP_COMMITMENT_STAGE_TRANSITIONS
 from ..schema_core import FrozenModel
 _ATTRIBUTIONS = frozenset({"user", "companion", "npc", "situation", "third_party", "unknown"})
 _AFFECT_DIMENSIONS = frozenset(
-    {"hurt", "anger", "sadness", "loneliness", "anxiety", "resentment", "warmth", "joy"}
+    {
+        "hurt",
+        "anger",
+        "sadness",
+        "loneliness",
+        "anxiety",
+        "resentment",
+        "guilt",
+        "jealousy",
+        "embarrassment",
+        "boredom",
+        "warmth",
+        "joy",
+        "relief",
+        "curiosity",
+    }
 )
 _AFFECT_OPERATIONS = frozenset(
     {"no_change", "open", "update", "resolve", "supersede"}
@@ -84,7 +99,20 @@ class AppraisalMeaningWire(FrozenModel):
 class AppraisalAffectComponentWire(FrozenModel):
     component_id: str | None = Field(default=None, min_length=1, max_length=256)
     dimension: Literal[
-        "hurt", "anger", "sadness", "loneliness", "anxiety", "resentment", "warmth", "joy"
+        "hurt",
+        "anger",
+        "sadness",
+        "loneliness",
+        "anxiety",
+        "resentment",
+        "guilt",
+        "jealousy",
+        "embarrassment",
+        "boredom",
+        "warmth",
+        "joy",
+        "relief",
+        "curiosity",
     ]
     target_intensity_bp: int = Field(ge=1, le=10_000)
 class RelationshipSuggestedDeltasWire(FrozenModel):

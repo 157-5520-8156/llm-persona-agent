@@ -308,7 +308,6 @@ class ExpressionDraft(FrozenModel):
                 or self.delay_seconds is not None
                 or self.expires_after_seconds is not None
                 or self.response_expectation is not None
-                or self.revisit is not None
             ):
                 raise ValueError("silent expression cannot smuggle visible beats or a due window")
             return self
@@ -347,8 +346,10 @@ def validate_expression_draft_capabilities(
         raise ValueError("media request is unavailable in this deployment")
     if draft.timing_choice == "later" and len(draft.beats) > capabilities.max_later_beats:
         raise ValueError("later expression exceeds the installed deferred-effect limit")
-    if draft.timing_choice == "later" and any(item.modality != "text" for item in draft.beats):
-        raise ValueError("later expression supports only the installed text modality")
+    if draft.timing_choice == "later" and any(
+        item.modality not in {"text", "sticker"} for item in draft.beats
+    ):
+        raise ValueError("later expression supports only the installed text or sticker modality")
     available = set(capabilities.modalities)
     if any(item.modality not in available for item in draft.beats):
         raise ValueError("expression modality is not available in this deployment")
@@ -2731,6 +2732,7 @@ def materialize_expression_draft(
     evidence_by_ref = {item.ref_id: item for item in (*world_evidence, *media_evidence)}
     evidence = (trigger_evidence, *evidence_by_ref.values())
     if draft.timing_choice == "silent":
+        from .proposal_envelope import SilentRevisitSpec
         return DecisionProposal(
             proposal_id=proposal_id,
             trigger_ref=request.trigger_ref,
@@ -2746,6 +2748,15 @@ def materialize_expression_draft(
             stance=draft.stance,
             display_strategy="withhold_for_now",
             timing_choice="silent",
+            silent_revisit=(
+                SilentRevisitSpec(
+                    thought=draft.revisit.thought,
+                    wait_seconds=draft.revisit.wait_seconds,
+                    expires_after_seconds=draft.revisit.expires_after_seconds,
+                )
+                if draft.revisit is not None
+                else None
+            ),
             turn_posture=draft.turn_posture,
             episode_disposition=(
                 "supersede_pending" if draft.turn_posture == "supersede" else None
@@ -2909,7 +2920,7 @@ def _payload_for(
         return (
             _canonical_json({"sticker_id": choice.sticker_id, "version": "expression-sticker.1"}),
             "application/vnd.world-v2.sticker+json",
-            "sticker",
+            "followup" if timing_choice == "later" else "sticker",
         )
     return (
         _canonical_json({"state": "composing", "version": "expression-typing.1"}),

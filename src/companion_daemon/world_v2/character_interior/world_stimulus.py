@@ -301,6 +301,8 @@ class _PreparedWorldStimulusAudit:
     opportunity_identity: CausalOpportunityIdentity
     plan_response: bool = False
     outreach_urge_thought: str | None = None
+    contact_npc_ref: str | None = None
+    contact_npc_intent: str | None = None
     considered_at: datetime | None = None
 @dataclass(frozen=True, slots=True)
 class _WorldStimulusOpportunityBatch:
@@ -1232,6 +1234,12 @@ class _WorldStimulusInteriorAuthorityHandler:
             outreach_urge_thought=(
                 result.outreach_urge.thought if result.outreach_urge is not None else None
             ),
+            contact_npc_ref=(
+                result.contact_npc.npc_ref if getattr(result, "contact_npc", None) is not None else None
+            ),
+            contact_npc_intent=(
+                result.contact_npc.intent if getattr(result, "contact_npc", None) is not None else None
+            ),
             considered_at=pinned.logical_time or source_event.logical_time,
         )
     async def submit(
@@ -1384,21 +1392,50 @@ class _WorldStimulusInteriorAuthorityHandler:
     async def _record_outreach_urge(
         self, *, actor_ref: str, item: _PreparedWorldStimulusAudit
     ) -> None:
-        if not item.outreach_urge_thought:
-            return
-        store = self._outreach_impulse_store or outreach_impulse_store_for_ledger(self._ledger)
-        kwargs = dict(
-            actor_ref=actor_ref,
-            source_purpose=PURPOSE,
-            source_event_ref=item.source_event.event_id,
-            source_event_hash=item.source_event.payload_hash,
-            thought=item.outreach_urge_thought,
-            created_at=item.considered_at or item.source_event.logical_time,
-        )
-        if getattr(self._ledger, "blocks_event_loop", False):
-            await asyncio.to_thread(store.record, **kwargs)
-        else:
-            store.record(**kwargs)
+        if item.outreach_urge_thought:
+            store = self._outreach_impulse_store or outreach_impulse_store_for_ledger(self._ledger)
+            kwargs = dict(
+                actor_ref=actor_ref,
+                source_purpose=PURPOSE,
+                source_event_ref=item.source_event.event_id,
+                source_event_hash=item.source_event.payload_hash,
+                thought=item.outreach_urge_thought,
+                created_at=item.considered_at or item.source_event.logical_time,
+            )
+            if getattr(self._ledger, "blocks_event_loop", False):
+                await asyncio.to_thread(store.record, **kwargs)
+            else:
+                store.record(**kwargs)
+        if item.contact_npc_ref and item.contact_npc_intent:
+            try:
+                from ..npc_outreach_store import npc_outreach_store_for_ledger
+
+                projection = (
+                    await asyncio.to_thread(self._ledger.project)
+                    if getattr(self._ledger, "blocks_event_loop", False)
+                    else self._ledger.project()
+                )
+                active_npc_refs = {
+                    f"npc:{npc.npc_id}"
+                    for npc in getattr(projection, "npcs", ())
+                    if getattr(npc, "status", None) == "active"
+                }
+                if item.contact_npc_ref in active_npc_refs:
+                    npc_store = npc_outreach_store_for_ledger(self._ledger)
+                    npc_kwargs = dict(
+                        actor_ref=actor_ref,
+                        target_npc_ref=item.contact_npc_ref,
+                        intent_text=item.contact_npc_intent,
+                        source_purpose="world_stimulus_appraisal",
+                        source_event_ref=item.source_event.event_id,
+                        created_at=item.considered_at or item.source_event.logical_time,
+                    )
+                    if getattr(self._ledger, "blocks_event_loop", False):
+                        await asyncio.to_thread(npc_store.record, **npc_kwargs)
+                    else:
+                        npc_store.record(**npc_kwargs)
+            except Exception:
+                pass
     def _event(
         self,
         *,

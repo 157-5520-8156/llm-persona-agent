@@ -253,7 +253,7 @@ class QQC2CPlatformTransport:
                 )
             )
         if (
-            request.kind == "sticker"
+            request.kind in {"sticker", "followup"}
             and request.content_type == "application/vnd.world-v2.sticker+json"
         ):
             try:

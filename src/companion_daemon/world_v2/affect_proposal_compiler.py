@@ -73,8 +73,14 @@ _DIMENSIONS = {
     "loneliness",
     "anxiety",
     "resentment",
+    "guilt",
+    "jealousy",
+    "embarrassment",
+    "boredom",
     "warmth",
     "joy",
+    "relief",
+    "curiosity",
 }
 def _canonical(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))

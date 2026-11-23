@@ -681,6 +681,10 @@ def _build_attention_spotlight(
         "resentment": "闷气郁结",
         "anxiety": "悬心焦灼",
         "loneliness": "孤单空落",
+        "guilt": "心里愧疚",
+        "jealousy": "有点吃味介意",
+        "embarrassment": "有点窘迫放不下",
+        "boredom": "百无聊赖",
     }
     max_affect_bp = 0
     sore_affect_bits: list[str] = []

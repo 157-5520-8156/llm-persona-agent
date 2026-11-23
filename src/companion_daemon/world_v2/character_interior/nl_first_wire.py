@@ -76,13 +76,14 @@ class NlFirstUngroundedClaimError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class ParsedNlFirstResponse:
-    kind: str  # "decision" | "recall"
+    kind: str  # "decision" | "recall" | "web_search"
     my_state: str
     my_stance: str
     messages: tuple[object, ...]
     photo: bool | str
     intent_notes: str
     recall_query: str | None = None
+    web_search_query: str | None = None
     invalid_media_tags: tuple[str, ...] = ()
 
 
@@ -92,6 +93,7 @@ def conversation_nl_first_system_prompt(
     recall_available: bool,
     private_cognition_scope: bool = False,
     media_request_available: bool = False,
+    web_search_available: bool = False,
 ) -> str:
     """Build Pass 1 pure natural-language character system prompt (zero JSON/tool bureaucracy)."""
     authority = _CONVERSATION_AUTHORITY
@@ -131,6 +133,13 @@ def conversation_nl_first_system_prompt(
         if recall_available
         else ""
     )
+    web_search_line = (
+        "\n• 主动联网搜索（本轮可用）：只有当你**确实不知道**某个外界公开信息（如新闻、电影、地点、常识冷知识、实时资讯）且真的想用手机查一下时才用；绝不要把刚搜到的结果说成自己本来就知道的。两种自然方式任你按此刻心情选：\n"
+        "  1) 先查再回：在【QQ发出】里**只写一行** `[上网查:<搜索关键词>]`（不写其他气泡），系统搜完把新资料交给你后，你再自然像刚查完手机那样回复；\n"
+        "  2) 先说一声再去查：在【QQ发出】正常写你眼下想先发的气泡（如“这个我还真不太清楚，等我顺手搜一下”），同时另起一行写 `[上网查:<搜索关键词>]`（或在【顺带打算】写明待会儿查什么词），眼下这句会立刻发出去，后台搜完过十几秒再把新资料交给你另发一轮。"
+        if web_search_available
+        else ""
+    )
 
     output_guide = f"""输出格式（纯中文自然文本，不要输出 JSON，不要加代码块标记）：
 请按以下段落标记自然写出你的内心与本轮 QQ 回复：
@@ -143,7 +152,7 @@ def conversation_nl_first_system_prompt(
 
 【QQ发出】
 （实际发到手机 QQ 私聊里的消息，**一行一个气泡**，最多 8 条；若本轮暂不接话或等对方说完，这一段直接留空。）
-• 节奏完全由你自主决定：结合 `current_trigger_message.inbound_bubbles`、`turn_attention_advisory`、`current_inner_moment` 与此刻心境，自由选择**立刻发出**、**留空沉默**，或在【顺带打算】写明**延后多久再发**（如先晾两分钟、或等下课/忙完后隔多久回来接）。
+• 节奏完全由你自主决定：结合 `current_trigger_message.inbound_bubbles`、`turn_attention_advisory`、`current_inner_moment` 与此刻心境，自由选择**立刻发出**、**留空沉默**（暂不接话时也可在【顺带打算】写明过多久再回来想想或补一句），或在【顺带打算】写明**延后多久再发**（如先晾两分钟、或等下课/忙完后再发；延后回复同样支持文字、语音和表情包）。
 • 保持二十岁大学女生平时跟熟人打字的普通日常口语（语句通顺自然，用“你”或省主语）；单泡长短、条数、是否只接对方话里的一个小点、是否顺手吐槽接梗、是否留白，全随此刻心情和精力，不必每轮工整凑三条或末尾硬加反问。
 • 引用单条消息时在气泡开头写 `[CQ:reply,id=<消息ID>] 回复内容`。
 • 非文字气泡（按需单独占一行，可与文字混排；**标签后面不要附带括号解释**，精确复制 `expression_capabilities` 中的 ID）：
@@ -153,10 +162,10 @@ def conversation_nl_first_system_prompt(
   - 戳一戳：`[戳一戳]`
   - 撤回本人近2分钟已发消息：`[撤回:<recallable_own_messages中的精确ID>]`
   - 输入中提示：`[输入中]`（后面必须紧跟可见气泡）
-{media_line}{recall_line}
+{media_line}{recall_line}{web_search_line}
 
 【顺带打算】
-（完全可选，没有额外打算就整段省略，不要写“无”：仅当你明确要做以下某项时，用一两句大白话写清具体时间和内容——例如：①把上面气泡延后发送（如“先晾 90 秒再发”）；②发完后隔几十秒或等下课后主动回来补一句/另起话头；③确实想等对方回复并设到点唤醒；④开启/更新/收尾一段持续情绪波动；⑤留下一条值得长期记在心里的新印象或关系新感受；⑥待会儿线下打算自主去做什么活动。）"""
+（完全可选，没有额外打算就整段省略，不要写“无”：仅当你明确要做以下某项时，用一两句大白话写清具体时间和内容——例如：①把上面气泡延后发送（如“先晾 90 秒再发”，支持文字/语音/表情包）；②发完后或本轮沉默后隔一阵主动回来补一句/另起话头/再想想；③确实想等对方回复并设到点唤醒；④开启/更新/收尾一段持续情绪波动；⑤留下一条值得长期记在心里的新印象或关系新感受；⑥待会儿线下打算自主去做什么活动；⑦想主动联系身边某个熟人/NPC（写明 `protagonist_npc_relationships` 里的对象及打算聊/问什么）。）"""
 
     return (
         f"{NL_FIRST_PROMPT_VERSION}\n"
@@ -226,6 +235,8 @@ _RECALL_MSG_TAG_RE = re.compile(r"^\[撤回[:：]\s*([^\]]+?)\s*\](.*)$")
 _PHOTO_TAG_RE = re.compile(r"^\[(?:发图|照片)(?:[:：]\s*([^\]]+?)\s*)?\](.*)$")
 _VOICE_TAG_RE = re.compile(r"^\[语音\]\s*(.+)$")
 _MEMORY_RECALL_RE = re.compile(r"^\[回忆查询[:：]\s*([^\]]+?)\s*\]$")
+_WEB_SEARCH_RE = re.compile(r"^\[(?:上网查|联网搜索|搜一下)[:：]\s*([^\]]+?)\s*\]$")
+_NPC_REF_RE = re.compile(r"\bnpc:[A-Za-z0-9._:-]+")
 
 
 def _extract_valid_option_ids(
@@ -286,6 +297,7 @@ def parse_nl_first_response(
     packet: Mapping[str, object],
     recall_available: bool,
     media_request_available: bool,
+    web_search_available: bool = False,
     max_beats: int = 8,
 ) -> ParsedNlFirstResponse:
     """Deterministically parse Pass 1 plain-text output without altering any authored wording."""
@@ -326,7 +338,7 @@ def parse_nl_first_response(
 
     valid_stickers, valid_reactions, valid_recallable = _extract_valid_option_ids(packet)
 
-    # Check recall-first directive inside 【QQ发出】
+    # Check recall-first or web-search-first directive inside 【QQ发出】
     non_empty_lines = [ln.strip() for ln in qq_raw.splitlines() if ln.strip()]
     if len(non_empty_lines) == 1:
         m_recall = _MEMORY_RECALL_RE.match(non_empty_lines[0])
@@ -345,9 +357,26 @@ def parse_nl_first_response(
                 intent_notes="",
                 recall_query=query_txt,
             )
+        m_web_only = _WEB_SEARCH_RE.match(non_empty_lines[0])
+        if m_web_only:
+            if not web_search_available:
+                raise NlFirstFormatError("本轮不可用联网搜索，请直接写出本轮 QQ 回复或留空沉默。")
+            query_txt = m_web_only.group(1).strip()
+            if not query_txt:
+                raise NlFirstFormatError("联网搜索关键词不能为空。")
+            return ParsedNlFirstResponse(
+                kind="web_search",
+                my_state=my_state,
+                my_stance=my_stance,
+                messages=(),
+                photo=False,
+                intent_notes="",
+                web_search_query=query_txt,
+            )
 
     messages: list[object] = []
     photo_choice: bool | str = False
+    inline_web_search_query: str | None = None
     invalid_media_tags: list[str] = []
 
     if qq_raw and qq_raw not in _SILENT_QQ_SENTINELS:
@@ -358,6 +387,13 @@ def parse_nl_first_response(
             if line.startswith("- ") and not line.startswith("--"):
                 line = line[2:].strip()
             if line in _SILENT_QQ_SENTINELS:
+                continue
+
+            m_web_inline = _WEB_SEARCH_RE.match(line)
+            if m_web_inline:
+                query_txt = m_web_inline.group(1).strip()
+                if web_search_available and query_txt and inline_web_search_query is None:
+                    inline_web_search_query = query_txt
                 continue
 
             m_photo = _PHOTO_TAG_RE.match(line)
@@ -445,6 +481,7 @@ def parse_nl_first_response(
         messages=tuple(messages),
         photo=photo_choice,
         intent_notes=intent_notes,
+        web_search_query=inline_web_search_query,
         invalid_media_tags=tuple(invalid_media_tags),
     )
 
@@ -460,17 +497,19 @@ PASS2_EXTRACTOR_SYSTEM_PROMPT = """你是静默结构化提取与严格事实来
      * **严格反当下位置/动作脑补**：核对 `current_trigger_message.current_inner_moment`（特别是『眼前环境余光』）。如果眼前环境是宿舍且并无记录表明她此刻已在食堂/队列里/手里拿着空餐盘或书/眼前看到某菜单牌子或几个人排队，哪怕顺着对方提问回答，只要 messages 把这些当成此刻正在发生的事实说出，必须全部记入 `ungrounded_claims`！
      * **严格反张冠李戴与乱引用**：严禁拿对方发来的消息（`observation:qq:...`）去背书对方从未说过的事实；严禁拿年度总日程/泛背景（如《华东师大校园学期日常安排》《嘉兴家里书店经营季安排》）去背书具体的当下动作、食物、地点或昨晚发生的事！
      * **严格主客体核查**：凡标有『【对方本人自述】』或 `subject_ref` 为对方的记录，说的是**对方本人**（不是他的室友或朋友）；若 messages 把对方本人的事实张冠李戴说成“你朋友”或“你室友”，必须记入 ungrounded_claims！
-     * 所有在给定材料中都找不到明确依据的具体外部事实陈述，记入 ungrounded_claims（简洁中文字符串数组）；全部有依据或纯主观闲聊时写 []。
+     * 所有在给定材料中都找不到明确依据的具体外部事实陈述，记入 ungrounded_claims（简洁中文字符串数组）；全部有依据或纯主观闲聊时写 []。若本轮刚提供了『你刚用手机搜到的新资料』，仅转述搜到的公域公开信息不计入 ungrounded_claims（也不必强填 world_claims，写 []），但编造搜索结果里未出现的细节仍须记入 ungrounded_claims。
 3. 仅当 intent_notes（角色本尊写的【顺带打算】）非空且明确表达了对应意图时，才填写以下可选顶层字段，否则一律省略：
-   - later: <5..86400整数秒>（仅当 intent_notes 明确要把上面气泡延后发送，且 messages 全为非空纯文字、未发图时填写）
-   - come_back: {"thought":"...","after_seconds":<5..604800整数秒>}
+   - later: <5..86400整数秒>（仅当 intent_notes 明确要把上面气泡延后发送，且 messages 全为非空文字/语音/表情包、未发图时填写）
+   - come_back: {"thought":"...","after_seconds":<5..604800整数秒>}（正常回复或本轮留空沉默后皆可填）
    - waiting_for (非空字符串) + wait: {"after_seconds":<5..86400>,"pressure_bp":<0..10000>,"importance_bp":<0..10000>}
-   - affect: "open"|"update"|"resolve"|"supersede"（active_affect_heads 为空时只能 open 且不写 episode_id/component_id；update/resolve/supersede 须复制 active_affect_heads 中已有 episode_id；components 含合法 dimension[joy/warmth/anxiety/anger/resentment/hurt/sadness/loneliness] 与 target_intensity_bp[500..10000]；resolve 须带非空 resolution_summary）
+   - affect: "open"|"update"|"resolve"|"supersede"（active_affect_heads 为空时只能 open 且不写 episode_id/component_id；update/resolve/supersede 须复制 active_affect_heads 中已有 episode_id；components 含合法 dimension[joy/warmth/relief/curiosity/anxiety/anger/resentment/hurt/sadness/loneliness/guilt/jealousy/embarrassment/boredom] 与 target_intensity_bp[500..10000]；resolve 须带非空 resolution_summary）
    - keep_impression: true + stuck_with_me (非空，不照抄 my_state) + matters_bp (1..10000)
    - about_us (非空) + why_us (非空) + us_deltas（trust_bp/closeness_bp/respect_bp/reliability_bp/mutuality_bp/repair_confidence_bp 各在 -500..500）
    - how_it_landed: "fulfilled"|"superseded"|"still_pending"|"uncertain"（仅当 advisories 存在 response_expectation 时按需填）
    - life_intent: {"execution_scope":"self_directed","intention":"...","start_after_seconds":<非负整数>,"duration_seconds":<整数>,"importance_bp":<0..10000>}
    - plan_response: {"operation":"continue"|"revise"|"end","plan_id":"<exact offered ID>"}（仅当 plan_management 存在且 intent_notes 明确说明时）
+   - web_search_followup: {"query":"<要上网搜的关键词>","after_seconds":<5..180整数秒>}（仅当 intent_notes 明确说要顺手上网搜一下稍后回来告诉对方时填写）
+   - contact_npc: {"npc_ref":"<protagonist_npc_relationships中存在的精确npc:...>","intent":"<主动联系该熟人/NPC做什么或聊什么>"}（仅当 intent_notes 明确打算主动联系某个具名 NPC 时填写）
 4. 输出且仅输出一个合法 JSON 对象，至少包含 "world_claims" 和 "ungrounded_claims" 两个键。"""
 
 
@@ -526,7 +565,22 @@ _VALID_SCOPES = frozenset(
     }
 )
 _VALID_AFFECT_DIMENSIONS = frozenset(
-    {"joy", "warmth", "anxiety", "anger", "resentment", "hurt", "sadness", "loneliness"}
+    {
+        "joy",
+        "warmth",
+        "relief",
+        "curiosity",
+        "anxiety",
+        "anger",
+        "resentment",
+        "hurt",
+        "sadness",
+        "loneliness",
+        "guilt",
+        "jealousy",
+        "embarrassment",
+        "boredom",
+    }
 )
 _OPTIONAL_PROTOCOL_KEYS = (
     "come_back",
@@ -629,14 +683,24 @@ def _sanitize_optional_fields(
             out["how_it_landed"] = hil
         return out
 
-    # later: only valid for non-empty text-only beats with photo=False
+    # later: valid for non-empty text / voice / sticker beats with photo=False
     later_val = extracted.get("later")
     if (
         isinstance(later_val, int)
         and not isinstance(later_val, bool)
         and 5 <= later_val <= 86400
         and parsed.messages
-        and all(isinstance(m, str) for m in parsed.messages)
+        and all(
+            isinstance(m, str)
+            or (
+                isinstance(m, Mapping)
+                and (
+                    (isinstance(m.get("voice"), str) and bool(m["voice"].strip()))
+                    or (isinstance(m.get("sticker_id"), str) and bool(m["sticker_id"].strip()))
+                )
+            )
+            for m in parsed.messages
+        )
         and parsed.photo is False
     ):
         out["later"] = later_val
@@ -821,10 +885,87 @@ def _sanitize_affect_components(
     return out
 
 
+def _extract_allowed_npc_refs(packet: Mapping[str, object]) -> set[str]:
+    allowed: set[str] = set()
+    snap = packet.get("inner_life_snapshot")
+    mats = snap.get("materials") if isinstance(snap, Mapping) else None
+    if not isinstance(mats, Mapping):
+        return allowed
+    npc_entries = mats.get("protagonist_npc_relationships")
+    if isinstance(npc_entries, list):
+        for item in npc_entries:
+            if isinstance(item, str):
+                allowed.update(_NPC_REF_RE.findall(item))
+            elif isinstance(item, Mapping):
+                for key in ("subject_ref", "npc_ref"):
+                    val = item.get(key)
+                    if isinstance(val, str) and val.strip().startswith("npc:"):
+                        allowed.add(val.strip())
+    att_entries = mats.get("npc_observable_attitudes")
+    if isinstance(att_entries, list):
+        for item in att_entries:
+            if isinstance(item, Mapping):
+                val = item.get("npc_ref")
+                if isinstance(val, str) and val.strip().startswith("npc:"):
+                    allowed.add(val.strip())
+    return allowed
+
+
+def _sanitize_sidecar_intents(
+    extracted: Mapping[str, object],
+    parsed: ParsedNlFirstResponse,
+    packet: Mapping[str, object],
+    *,
+    web_search_available: bool,
+) -> dict[str, object]:
+    sidecar: dict[str, object] = {}
+    if web_search_available:
+        # Mode B Way 1 (inline [上网查:...] tag alongside normal reply bubbles)
+        if isinstance(parsed.web_search_query, str) and parsed.web_search_query.strip():
+            sidecar["web_search_followup"] = {
+                "query": parsed.web_search_query.strip()[:120],
+                "after_seconds": 12,
+            }
+        # Mode B Way 2 (natural language in 【顺带打算】 extracted by Pass 2)
+        elif parsed.intent_notes:
+            ws = extracted.get("web_search_followup")
+            if (
+                isinstance(ws, Mapping)
+                and isinstance(ws.get("query"), str)
+                and ws["query"].strip()
+            ):
+                raw_sec = ws.get("after_seconds", 12)
+                after_sec = (
+                    max(5, min(180, raw_sec))
+                    if isinstance(raw_sec, int) and not isinstance(raw_sec, bool)
+                    else 12
+                )
+                sidecar["web_search_followup"] = {
+                    "query": ws["query"].strip()[:120],
+                    "after_seconds": after_sec,
+                }
+    if parsed.intent_notes:
+        cn = extracted.get("contact_npc")
+        if (
+            isinstance(cn, Mapping)
+            and isinstance(cn.get("npc_ref"), str)
+            and isinstance(cn.get("intent"), str)
+            and cn["intent"].strip()
+        ):
+            npc_ref = cn["npc_ref"].strip()
+            allowed_npcs = _extract_allowed_npc_refs(packet)
+            if npc_ref in allowed_npcs:
+                sidecar["contact_npc"] = {
+                    "npc_ref": npc_ref,
+                    "intent": " ".join(cn["intent"].split()).strip()[:240],
+                }
+    return sidecar
+
+
 _SAME_PREFIX_PASS2_EXTRACT_INSTRUCTION = (
     "【协议提取（静默结构化绑定，不改写上一条回复任何字）】\n"
     "请仅依据上文已提供的 `expression_hard_boundaries`、`citable_memory_shortcuts`、`appraisal_affect_hard_boundaries` 和上一条回复里的【QQ发出】与【顺带打算】，输出一个合法 JSON 对象：\n"
-    '1. "world_claims": 数组。仅当【QQ发出】实际说出了具体外部事实、生活记录、个人习惯、共同经历或已完成通信时，为每条写出 {"claim_text":"<实际说出的具体事实>","scope":"<current_world|past_world|counterpart_history|shared_history|stable_identity>","source_refs":["<精确复制允许的Sxx或完整ref>"]}；纯感受、态度、公域文化常识、玩笑戏仿或承接对方本轮消息原意一律写 []（严禁使用 subjective_or_hypothetical）。\n'
+    '1. "world_claims": 数组。仅当【QQ发出】实际说出了具体外部事实、生活记录、个人习惯、共同经历或已完成通信时，为每条写出 {"claim_text":"<实际说出的具体事实>","scope":"<current_world|past_world|counterpart_history|shared_history|stable_identity>","source_refs":["<精确复制允许的Sxx或完整ref>"]}；纯感受、态度、公域文化常识、刚用手机联网搜到的公域新资料、玩笑戏仿或承接对方本轮消息原意一律写 []（严禁使用 subjective_or_hypothetical）。\n'
     '2. "ungrounded_claims": []。\n'
     "3. 仅当上一条回复存在非空【顺带打算】且明确表达了对应意图时，按需补充以下顶层可选字段（无则省略）：\n"
     "   - later (5..86400整数秒)\n"
@@ -836,6 +977,8 @@ _SAME_PREFIX_PASS2_EXTRACT_INSTRUCTION = (
     '   - how_it_landed ("fulfilled"|"superseded"|"still_pending"|"uncertain")\n'
     '   - life_intent ({"execution_scope":"self_directed","intention":"...","start_after_seconds":整数,"duration_seconds":整数,"importance_bp":0..10000})\n'
     '   - plan_response ({"operation":"continue"|"revise"|"end","plan_id":"..."})\n'
+    '   - web_search_followup ({"query":"<待会儿要上网搜的词>","after_seconds":5..180})\n'
+    '   - contact_npc ({"npc_ref":"<protagonist_npc_relationships中存在的精确npc:...>","intent":"<主动联系该NPC做什么>"})\n'
     "只输出这一个合法 JSON 对象，不要输出任何额外解释。"
 )
 
@@ -849,6 +992,8 @@ async def extract_nl_first_slim_envelope(
     strict_entailment: bool = True,
     same_prefix_messages: list[dict[str, str]] | None = None,
     raw_pass1: str | None = None,
+    web_search_available: bool = False,
+    sidecar_out: dict[str, object] | None = None,
 ) -> tuple[str, dict[str, object] | None]:
     """Run Pass 2 silent zero-temp extraction and wrap verbatim Pass 1 into slim4 outer JSON.
 
@@ -888,6 +1033,7 @@ async def extract_nl_first_slim_envelope(
     if (
         not parsed.messages
         and not parsed.intent_notes
+        and not parsed.web_search_query
         and parsed.photo is False
         and not has_expectation_advisory
     ):
@@ -976,6 +1122,15 @@ async def extract_nl_first_slim_envelope(
 
     world_claims = _sanitize_world_claims(extracted.get("world_claims"), packet)
     optional_fields = _sanitize_optional_fields(extracted, parsed, packet)
+    if sidecar_out is not None:
+        sidecar_out.update(
+            _sanitize_sidecar_intents(
+                extracted,
+                parsed,
+                packet,
+                web_search_available=web_search_available,
+            )
+        )
 
     merged_inner: dict[str, object] = {
         "my_state": parsed.my_state,

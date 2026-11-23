@@ -1508,6 +1508,12 @@ class ProposalEnvelope(FrozenModel):
         value = self.model_dump(mode="json")
         value.pop("private_turn_state", None)
         return _sha256(_canonical_json(value))
+class SilentRevisitSpec(FrozenModel):
+    thought: str = Field(min_length=1, max_length=160)
+    wait_seconds: int = Field(ge=5, le=604_800)
+    expires_after_seconds: int = Field(ge=10, le=691_200)
+
+
 class DecisionProposal(ProposalEnvelope):
     proposal_kind: Literal["decision"] = "decision"
     private_turn_state: PrivateTurnState | None = Field(
@@ -1536,6 +1542,9 @@ class DecisionProposal(ProposalEnvelope):
     stance: BoundedLabel
     display_strategy: BoundedLabel
     timing_choice: Literal["now", "later", "silent"] = "now"
+    silent_revisit: SilentRevisitSpec | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     turn_posture: Literal["yield", "continue", "interject", "supersede"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

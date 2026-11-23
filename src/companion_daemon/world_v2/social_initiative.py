@@ -844,6 +844,14 @@ class SocialInitiativeCompiler:
             return await self._hitch_situation_materials(
                 projection, logical_time, declared
             )
+        declared_authored = await self._authored_outreach_impulse_contact(
+            projection,
+            logical_time,
+            excluded_consideration_ids=excluded_consideration_ids,
+            allowed_purposes=frozenset({"silent_revisit", "web_search_followup"}),
+        )
+        if declared_authored is not None:
+            return declared_authored
         counterpart_ix = await self._counterpart_interaction_situation_contact(
             projection,
             logical_time,
@@ -968,6 +976,15 @@ class SocialInitiativeCompiler:
             if counterpart_ix.scheduled_for <= logical_time:
                 return counterpart_ix.scheduled_for
             declared_due = earliest(counterpart_ix.scheduled_for)
+        declared_authored_due = await self._authored_outreach_impulse_contact(
+            projection,
+            logical_time,
+            excluded_consideration_ids=frozenset(),
+            allow_future=True,
+            allowed_purposes=frozenset({"silent_revisit", "web_search_followup"}),
+        )
+        if declared_authored_due is not None:
+            declared_due = earliest(declared_authored_due.scheduled_for)
         recent_contact = max(
             (
                 item.logical_time
@@ -989,6 +1006,7 @@ class SocialInitiativeCompiler:
             projection,
             logical_time,
             excluded_consideration_ids=frozenset(),
+            allow_future=True,
         )
         if authored_impulse is not None:
             return earliest(authored_impulse.scheduled_for)
@@ -2598,6 +2616,8 @@ class SocialInitiativeCompiler:
         logical_time: datetime,
         *,
         excluded_consideration_ids: frozenset[str],
+        allow_future: bool = False,
+        allowed_purposes: frozenset[str] | None = None,
     ) -> SocialInitiativeOpportunity | None:
         store = self._resolved_outreach_impulse_store()
         active = (
@@ -2610,7 +2630,9 @@ class SocialInitiativeCompiler:
         if not active:
             return None
         for impulse in active:
-            if impulse.created_at > logical_time:
+            if allowed_purposes is not None and impulse.source_purpose not in allowed_purposes:
+                continue
+            if not allow_future and impulse.created_at > logical_time:
                 continue
             committed = _committed_ref_by_id(projection, impulse.source_event_ref)
             if committed is None or committed.payload_hash != impulse.source_event_hash:

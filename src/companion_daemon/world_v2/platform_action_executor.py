@@ -23,7 +23,7 @@ USER_VISIBLE_PLATFORM_ACTION_KINDS = frozenset(
 )
 CONTENT_TYPES_BY_KIND = {
     "reply": frozenset({"text/plain"}),
-    "followup": frozenset({"text/plain"}),
+    "followup": frozenset({"text/plain", "application/vnd.world-v2.sticker+json"}),
     "proactive_message": frozenset({"text/plain"}),
     "reaction": frozenset({"application/vnd.world-v2.reaction+json"}),
     "typing": frozenset({"application/vnd.world-v2.typing+json"}),

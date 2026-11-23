@@ -121,6 +121,15 @@ class NpcEcologyStimulus(FrozenModel):
     epoch_ref: str = Field(min_length=1, max_length=256)
     focus_npc_ref: str | None = Field(default=None, pattern=r"^npc:")
     focus_plan_ref: str | None = Field(default=None, min_length=1)
+    outreach_npc_ref: str | None = Field(
+        default=None, pattern=r"^npc:", exclude_if=lambda value: value is None
+    )
+    outreach_intent_text: str | None = Field(
+        default=None, min_length=1, max_length=240, exclude_if=lambda value: value is None
+    )
+    outreach_request_id: str | None = Field(
+        default=None, min_length=1, max_length=128, exclude_if=lambda value: value is None
+    )
     @model_validator(mode="after")
     def refs_are_canonical(self) -> "NpcEcologyStimulus":
         if self.source_event_refs != tuple(sorted(set(self.source_event_refs))):
@@ -417,13 +426,26 @@ class NpcEcology:
             for item in getattr(projection, "npcs", ())
             if item.status == "active" and f"npc:{item.npc_id}" in available
         }
-        return any(
+        if any(
             item.status == "planned"
             and item.owner_actor_ref in active_npc_refs
             and item.scheduled_window is not None
             and item.scheduled_window.opens_at <= logical_time
             for item in getattr(projection, "plans", ())
-        )
+        ):
+            return True
+        try:
+            from .npc_outreach_store import npc_outreach_store_for_ledger
+
+            pending_outreach = npc_outreach_store_for_ledger(self._ledger).next_pending(
+                as_of=logical_time,
+                available_npc_refs=active_npc_refs,
+            )
+            if pending_outreach is not None:
+                return True
+        except Exception:
+            pass
+        return False
     def has_stimulus(self, *, projection: object) -> bool:
         available = self._available_actor_refs(projection)
         if not available:
@@ -709,6 +731,44 @@ class NpcEcology:
             )
         if not available:
             return NpcEcologyResult(status="no_npcs", reason_code="npc_ecology.no_registered_npc")
+        # Single-shot event-machine bridge for character-initiated named-NPC outreach
+        if projection.logical_time is not None:
+            try:
+                from .npc_outreach_store import npc_outreach_store_for_ledger
+
+                outreach_store = npc_outreach_store_for_ledger(self._ledger)
+                pending_outreach = outreach_store.next_pending(
+                    as_of=projection.logical_time,
+                    available_npc_refs=active_npc_refs,
+                )
+            except Exception:
+                outreach_store = None
+                pending_outreach = None
+            if pending_outreach is not None:
+                outreach_result = await self.advance(
+                    NpcEcologyStimulus(
+                        cursor=_cursor(projection),
+                        wake_event_ref=wake_event_ref,
+                        source_event_refs=(wake_event_ref,),
+                        epoch_ref=f"outreach:{pending_outreach.request_id}",
+                        focus_npc_ref=None,
+                        focus_plan_ref=None,
+                        outreach_npc_ref=pending_outreach.target_npc_ref,
+                        outreach_intent_text=pending_outreach.intent_text,
+                        outreach_request_id=pending_outreach.request_id,
+                    )
+                )
+                if outreach_store is not None and outreach_result.status not in {
+                    "technical_failure",
+                    "stale_prefix",
+                    "rejected",
+                }:
+                    outreach_store.mark_consumed(
+                        request_id=pending_outreach.request_id,
+                        outcome_status=outreach_result.status,
+                        consumed_at=projection.logical_time,
+                    )
+                return outreach_result
         last_considered_at = max(
             (
                 item.subjective_state.evolved_at
@@ -1029,6 +1089,17 @@ class NpcEcology:
                 ),
             },
         }
+        if stimulus.outreach_intent_text:
+            payload["protagonist_outreach"] = {
+                "from": self._protagonist,
+                "intent": stimulus.outreach_intent_text,
+                "note": (
+                    "The protagonist initiated this outreach to you. As an independent person "
+                    "with your own mood, schedule and personality, freely decide how (or whether) "
+                    "you react or respond — proposing an immediate reply/action, scheduling a "
+                    "later response, deflecting, or choosing no_op are all valid."
+                ),
+            }
         actor_schema = NpcActorDecision.model_json_schema(mode="validation")
         actor_schema["properties"]["source_refs"]["items"]["enum"] = list(payload["authority"]["input_event_refs"])
         proposal_schema = actor_schema["$defs"]["NpcActorProposal"]
@@ -1046,7 +1117,14 @@ class NpcEcology:
             "Act as the exact selected NPC in this source-bound social world. Freely decide "
             "what they currently feel and want, and whether they propose doing anything. "
             "No motive catalogue or preferred social behavior exists. A no_op is valid. "
-            "Return JSON matching NpcActorDecision: decision, npc_ref, impulse_summary, "
+            + (
+                "If protagonist_outreach is present in the payload, the protagonist just reached "
+                "out to you with that exact intent — react honestly in character (respond now, "
+                "plan a later follow-up, deflect, or stay busy/no_op as fits your own life). "
+                if stimulus.outreach_intent_text
+                else ""
+            )
+            + "Return JSON matching NpcActorDecision: decision, npc_ref, impulse_summary, "
             "inner_state_summary, "
             "source_refs, relationship_to_protagonist (eight 0..10000 fields), "
             "current_goal_summaries and proposal. If proposing, the proposal must contain "
@@ -1377,6 +1455,10 @@ class NpcEcology:
             if stimulus.focus_npc_ref not in available:
                 raise ValueError("NPC ecology focused plan owner is unavailable")
             return stimulus.focus_npc_ref
+        if stimulus.outreach_npc_ref is not None:
+            if stimulus.outreach_npc_ref not in available:
+                raise ValueError("NPC ecology outreach actor is unavailable")
+            return stimulus.outreach_npc_ref
         offset = int(
             _digest(
                 {
@@ -1495,7 +1577,9 @@ class NpcEcology:
         )
         if not raw_active:
             raise ValueError("NPC ecology has no active source-closed actor")
-        selected_ref = preferred_npc_ref or stimulus.focus_npc_ref
+        selected_ref = (
+            preferred_npc_ref or stimulus.focus_npc_ref or stimulus.outreach_npc_ref
+        )
         if selected_ref is not None:
             if selected_ref not in raw_active:
                 raise ValueError("NPC ecology focused actor is unavailable")

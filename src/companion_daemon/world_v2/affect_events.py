@@ -196,8 +196,14 @@ class AffectBaselineAdjustedPayload(AffectAuthorizedMutationPayload):
         "loneliness",
         "anxiety",
         "resentment",
+        "guilt",
+        "jealousy",
+        "embarrassment",
+        "boredom",
         "warmth",
         "joy",
+        "relief",
+        "curiosity",
     ]
     baseline_before_bp: int = Field(ge=0, le=10_000)
     proposed_delta_bp: int = Field(ge=-10_000, le=10_000)

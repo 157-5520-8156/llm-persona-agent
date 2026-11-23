@@ -1,7 +1,9 @@
 from __future__ import annotations
 MOOD_LABELS = {
     "hurt": "受伤", "anger": "生气", "sadness": "低落", "loneliness": "孤独",
-    "anxiety": "不安", "resentment": "郁结", "warmth": "温暖", "joy": "愉快",
+    "anxiety": "不安", "resentment": "郁结", "guilt": "愧疚", "jealousy": "吃味",
+    "embarrassment": "窘迫", "boredom": "无聊", "warmth": "温暖", "joy": "愉快",
+    "relief": "释然", "curiosity": "好奇",
 }
 _NOTICEABLE_BP = 600
 def active_mood_intensities(

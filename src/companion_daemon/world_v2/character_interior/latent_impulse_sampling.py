@@ -684,7 +684,18 @@ _STRONG_AFFECT_DEFAULT_THRESHOLD_BP = 3_000
 _STRONG_AFFECT_NEGATIVE_THRESHOLD_BP = 2_500
 _STRONG_AFFECT_POSITIVE_THRESHOLD_BP = 3_500
 _NEGATIVE_RELATIONAL_AFFECT_DIMS = frozenset(
-    {"hurt", "resentment", "anger", "loneliness", "sadness", "anxiety"}
+    {
+        "hurt",
+        "resentment",
+        "anger",
+        "loneliness",
+        "sadness",
+        "anxiety",
+        "guilt",
+        "jealousy",
+        "embarrassment",
+        "boredom",
+    }
 )
 _AFFECT_FALLBACK_CN_LABELS: dict[str, str] = {
     "hurt": "委屈/受伤",
@@ -693,8 +704,14 @@ _AFFECT_FALLBACK_CN_LABELS: dict[str, str] = {
     "loneliness": "孤单/想念",
     "anxiety": "悬心/不安",
     "resentment": "郁结/闷气",
+    "guilt": "愧疚/过意不去",
+    "jealousy": "吃味/介意",
+    "embarrassment": "窘迫/不好意思",
+    "boredom": "无聊/提不起劲",
     "warmth": "温暖/熨帖",
     "joy": "雀跃/愉快",
+    "relief": "松口气/释然",
+    "curiosity": "好奇/挂念想看",
 }
 _SPECIAL_DATE_ADVISORY_TOKENS = (
     "special_date",

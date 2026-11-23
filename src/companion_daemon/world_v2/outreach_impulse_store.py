@@ -19,6 +19,8 @@ OutreachImpulsePurpose = Literal[
     "world_stimulus_appraisal",
     "external_perception_attention",
     "private_impression_reflection",
+    "silent_revisit",
+    "web_search_followup",
 ]
 
 DEFAULT_OUTREACH_IMPULSE_TTL_SECONDS = 43_200  # 12 hours
@@ -28,6 +30,8 @@ AUTHORED_OUTREACH_PURPOSES = frozenset(
         "world_stimulus_appraisal",
         "external_perception_attention",
         "private_impression_reflection",
+        "silent_revisit",
+        "web_search_followup",
     }
 )
 
@@ -42,6 +46,8 @@ AUTHORED_OUTREACH_SOURCE_EVENT_TYPES = frozenset(
         "ActivityAbandoned",
         "PerceptionResultAccepted",
         "ExecutionReceiptRecorded",
+        "ObservationRecorded",
+        "TriggerProcessCompleted",
     }
 )
 
@@ -123,7 +129,7 @@ class CharacterOutreachImpulse(FrozenModel):
     source_purpose: OutreachImpulsePurpose
     source_event_ref: str = Field(min_length=1, max_length=512)
     source_event_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-    thought: str = Field(min_length=1, max_length=240)
+    thought: str = Field(min_length=1, max_length=1_600)
     created_at: datetime
     expires_at: datetime
     consumed_at: datetime | None = None
@@ -189,7 +195,8 @@ def _validate_record_inputs(
         raise ValueError(f"unsupported outreach impulse purpose: {source_purpose!r}")
     if not source_event_ref or not source_event_ref.strip():
         raise ValueError("outreach impulse requires source_event_ref")
-    cleaned_thought = thought.strip()[:240].strip()
+    max_thought = 1_600 if source_purpose == "web_search_followup" else 240
+    cleaned_thought = thought.strip()[:max_thought].strip()
     if not cleaned_thought:
         raise ValueError("outreach impulse thought cannot be blank")
     if ttl_seconds <= 0:

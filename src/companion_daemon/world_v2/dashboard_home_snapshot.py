@@ -272,12 +272,18 @@ _STATUS_LABELS: Mapping[str, str] = MappingProxyType(
         "social_capacity": "社交力气",
         "warmth": "暖",
         "joy": "开心",
+        "relief": "松口气",
+        "curiosity": "好奇",
         "sadness": "难过",
         "hurt": "委屈",
         "anger": "生气",
         "loneliness": "孤单",
         "anxiety": "担心",
         "resentment": "怨气",
+        "guilt": "愧疚",
+        "jealousy": "吃味",
+        "embarrassment": "窘迫",
+        "boredom": "无聊",
     }
 )
 _STAGE_LABELS: Mapping[str, str] = MappingProxyType(

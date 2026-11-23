@@ -1574,7 +1574,7 @@ def test_later_branch_carries_the_stricter_capability_beat_limit() -> None:
     assert later_branches[0]["properties"]["beats"]["maxItems"] == 2
     assert later_branches[0]["properties"]["beats"]["items"]["properties"]["modality"][
         "enum"
-    ] == ["text"]
+    ] == ["text", "sticker"]
 def test_stream_later_head_preserves_the_full_deferred_beat_budget() -> None:
     capabilities = QQ_NAPCAT_EXPRESSION_CAPABILITIES.model_copy(
         update={"max_beats": 6, "max_later_beats": 2}

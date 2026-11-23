@@ -191,7 +191,8 @@ def derive_expression_plan_material(
             and not (is_on_cadence_immediate and position > 0)
             and (
                 not isinstance(draft, dict)
-                or draft.get("content_type") != "text/plain"
+                or draft.get("content_type")
+                not in {"text/plain", "application/vnd.world-v2.sticker+json"}
                 or getattr(intent, "kind", None) != "followup"
             )
         ):

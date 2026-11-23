@@ -225,8 +225,14 @@ _AFFECT_CN_LABELS: dict[str, str] = {
     "loneliness": "孤单/想念",
     "anxiety": "悬心/不安",
     "resentment": "郁结/闷气",
+    "guilt": "愧疚/过意不去",
+    "jealousy": "吃味/介意",
+    "embarrassment": "窘迫/不好意思",
+    "boredom": "无聊/提不起劲",
     "warmth": "温暖/熨帖",
     "joy": "雀跃/愉快",
+    "relief": "释然/松口气",
+    "curiosity": "好奇/挂念",
 }
 _AFFECT_FELT_TEXTURE: dict[str, tuple[str, str]] = {
     "hurt": ("轻度委屈余波", "较强委屈余波"),
@@ -235,11 +241,28 @@ _AFFECT_FELT_TEXTURE: dict[str, tuple[str, str]] = {
     "loneliness": ("轻度孤单余波", "较强孤单余波"),
     "anxiety": ("轻度不安余波", "较强不安余波"),
     "resentment": ("轻度闷气余波", "较强闷气余波"),
+    "guilt": ("轻度愧疚余波", "较强愧疚余波"),
+    "jealousy": ("轻度吃味余波", "较强吃味余波"),
+    "embarrassment": ("轻度窘迫余波", "较强窘迫余波"),
+    "boredom": ("轻度无聊倦怠", "较强无聊倦怠"),
     "warmth": ("轻度暖意余波", "较强暖意余波"),
     "joy": ("轻度愉悦余波", "较强愉悦余波"),
+    "relief": ("轻度松气余波", "较强释然余波"),
+    "curiosity": ("轻度好奇兴致", "较强好奇挂念"),
 }
 _NEGATIVE_REGULATION_DIMS: frozenset[str] = frozenset(
-    {"hurt", "anger", "sadness", "loneliness", "anxiety", "resentment"}
+    {
+        "hurt",
+        "anger",
+        "sadness",
+        "loneliness",
+        "anxiety",
+        "resentment",
+        "guilt",
+        "jealousy",
+        "embarrassment",
+        "boredom",
+    }
 )
 
 

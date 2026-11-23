@@ -1622,6 +1622,7 @@ class _InboundCharacterAuthor:
         cognition_tool_choice = cognition_transport.tool_choice
         cognition_contract_identity = dict(cognition_transport.identity)
         use_nl_first = False
+        web_search_available = False
         if compact_atomic_prompt:
             from ..visible_review_protocols import GROUNDED_REVIEW_PROTOCOLS, PRIVATE_COGNITION_PROTOCOLS
             requirement = json.loads(request.visible_source_requirement_json or "{}")
@@ -1641,12 +1642,15 @@ class _InboundCharacterAuthor:
                     and not compact_gate
                 )
                 if use_nl_first:
+                    from ..web_search_executor import is_web_search_enabled
                     from .nl_first_wire import conversation_nl_first_system_prompt
+                    web_search_available = is_web_search_enabled()
                     messages[0]["content"] = conversation_nl_first_system_prompt(
                         identity_instruction=expression_adapter._identity_instruction(compact=True),  # noqa: SLF001
                         recall_available=bool(cognition_contract.recall_allowed),
                         private_cognition_scope=private_cognition_scope,
                         media_request_available=self._capabilities.media_request_mode == "candidate_only",
+                        web_search_available=web_search_available,
                     )
                 elif conversation_prompt:
                     messages[0]["content"] = conversation_atomic_slim_system_prompt(
@@ -1913,6 +1917,7 @@ class _InboundCharacterAuthor:
         returned_candidate_audit: AuthoredCandidateInvocationAudit | None = None
         forced_transport_error: ValueError | None = None
         pending_collect_stickers: tuple[CollectStickerRequest, ...] = ()
+        pending_nl_sidecar: dict[str, object] = {}
         exact_request_emission = bool(getattr(provider, "reports_exact_request_emission", False))
         if not exact_request_emission:
             mark_first_role_provider_entry(winning_provider_identity.model_call_id)
@@ -2006,6 +2011,10 @@ class _InboundCharacterAuthor:
                 raw_nl_pass1 = raw
                 try:
                     from ..reference_wire import expand_inbound_arguments
+                    from ..web_search_executor import (
+                        execute_character_web_search,
+                        render_web_search_pass1b_prompt,
+                    )
                     from .nl_first_wire import (
                         extract_nl_first_slim_envelope,
                         parse_nl_first_response,
@@ -2015,8 +2024,65 @@ class _InboundCharacterAuthor:
                         packet=displayed,
                         recall_available=bool(cognition_contract.recall_allowed),
                         media_request_available=self._capabilities.media_request_mode == "candidate_only",
+                        web_search_available=web_search_available,
                         max_beats=self._capabilities.max_beats,
                     )
+                    pass2_prefix_messages = messages
+                    pass2_raw_pass1 = raw_nl_pass1
+                    if (
+                        parsed_nl.kind == "web_search"
+                        and parsed_nl.web_search_query
+                        and web_search_available
+                    ):
+                        with model_call_scope("inbound_web_search", actor="agent:companion"):
+                            search_bundle = await execute_character_web_search(
+                                parsed_nl.web_search_query
+                            )
+                        pass1b_messages = [
+                            *messages,
+                            {"role": "assistant", "content": raw_nl_pass1},
+                            {
+                                "role": "user",
+                                "content": render_web_search_pass1b_prompt(search_bundle),
+                            },
+                        ]
+                        with model_call_scope("inbound_turn_web_followup", actor="agent:companion"):
+                            plain_metered_ws = getattr(provider, "complete_with_usage", None)
+                            if callable(plain_metered_ws):
+                                ws_res = await plain_metered_ws(
+                                    pass1b_messages,
+                                    temperature=self._temperature,
+                                )
+                                if (
+                                    not isinstance(ws_res, tuple)
+                                    or len(ws_res) != 2
+                                    or not isinstance(ws_res[0], str)
+                                ):
+                                    raise ValueError(
+                                        "metered nl_first web-search followup result must be (text, usage)"
+                                    )
+                                raw_nl_pass1b, ws_usage_raw = ws_res
+                                usage = _combine_usage(
+                                    usage,
+                                    ModelUsageProvenance.model_validate(ws_usage_raw),
+                                    request.call_id,
+                                )
+                            else:
+                                raw_nl_pass1b = await provider.complete(
+                                    pass1b_messages,
+                                    temperature=self._temperature,
+                                )
+                        parsed_nl = parse_nl_first_response(
+                            raw_nl_pass1b,
+                            packet=displayed,
+                            recall_available=bool(cognition_contract.recall_allowed),
+                            media_request_available=self._capabilities.media_request_mode == "candidate_only",
+                            web_search_available=False,
+                            max_beats=self._capabilities.max_beats,
+                        )
+                        pass2_prefix_messages = pass1b_messages
+                        pass2_raw_pass1 = raw_nl_pass1b
+                    pending_nl_sidecar.clear()
                     with model_call_scope("inbound_turn_extract", actor="agent:companion"):
                         outer_slim_json, p2_usage_raw = await extract_nl_first_slim_envelope(
                             provider=provider,
@@ -2024,8 +2090,10 @@ class _InboundCharacterAuthor:
                             packet=displayed,
                             media_request_available=self._capabilities.media_request_mode == "candidate_only",
                             strict_entailment=(correction is None),
-                            same_prefix_messages=messages,
-                            raw_pass1=raw_nl_pass1,
+                            same_prefix_messages=pass2_prefix_messages,
+                            raw_pass1=pass2_raw_pass1,
+                            web_search_available=web_search_available,
+                            sidecar_out=pending_nl_sidecar,
                         )
                     if p2_usage_raw is not None:
                         usage = _combine_usage(
@@ -2332,8 +2400,10 @@ class _InboundCharacterAuthor:
                                 packet=fup_packet,
                                 recall_available=False,
                                 media_request_available=self._capabilities.media_request_mode == "candidate_only",
+                                web_search_available=web_search_available,
                                 max_beats=self._capabilities.max_beats,
                             )
+                            pending_nl_sidecar.clear()
                             with model_call_scope("inbound_turn_extract", actor="agent:companion"):
                                 outer_fup_json, p2_fup_usage = await extract_nl_first_slim_envelope(
                                     provider=provider,
@@ -2341,6 +2411,8 @@ class _InboundCharacterAuthor:
                                     packet=fup_packet,
                                     media_request_available=self._capabilities.media_request_mode == "candidate_only",
                                     strict_entailment=(correction is None),
+                                    web_search_available=web_search_available,
+                                    sidecar_out=pending_nl_sidecar,
                                 )
                             if p2_fup_usage is not None:
                                 second_usage = _combine_usage(
@@ -2693,6 +2765,27 @@ class _InboundCharacterAuthor:
                     pending_collect_stickers,
                     observed_summaries=observed_inbound_images,
                 )
+            if pending_nl_sidecar:
+                ws_spec = pending_nl_sidecar.get("web_search_followup")
+                if isinstance(ws_spec, Mapping) and isinstance(ws_spec.get("query"), str):
+                    from ..web_search_executor import stash_pending_web_search_followup
+                    stash_pending_web_search_followup(
+                        request.trace_id,
+                        query=ws_spec["query"],
+                        after_seconds=int(ws_spec.get("after_seconds", 12)),
+                    )
+                npc_spec = pending_nl_sidecar.get("contact_npc")
+                if (
+                    isinstance(npc_spec, Mapping)
+                    and isinstance(npc_spec.get("npc_ref"), str)
+                    and isinstance(npc_spec.get("intent"), str)
+                ):
+                    from ..npc_outreach_store import stash_pending_npc_outreach
+                    stash_pending_npc_outreach(
+                        request.trace_id,
+                        target_npc_ref=npc_spec["npc_ref"],
+                        intent_text=npc_spec["intent"],
+                    )
             self._terminal_authored_expression_combined.discard(_cache_key(expression_request))
             pending_expression = _PendingExpression(
                 raw=expression_raw,
