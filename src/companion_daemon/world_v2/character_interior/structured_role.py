@@ -118,6 +118,7 @@ _INTERIOR_USER_PAYLOAD_ORDER = (
     "attention_spotlight",
     "living_moment_coordinates",
     "recallable_own_messages",
+    "qq_expressive_palette",
     "correction",
     "reference_dictionary",
 )
@@ -1082,6 +1083,7 @@ def _build_proactive_qq_expressive_palette(
     caps: Mapping[str, object],
     *,
     rotation_seed: str = "",
+    moments_i_can_share: object = None,
 ) -> str | None:
     """Compact human-readable QQ multimodal menu for proactive_contact."""
     raw_modalities = caps.get("modalities")
@@ -1170,9 +1172,18 @@ def _build_proactive_qq_expressive_palette(
     if "text" in mod_set:
         segments.append('语音(modality="text")："[CQ:voice]（平实语气）口语台词"')
         segments.append('戳一戳(modality="text",仅now)："[CQ:poke]"')
+    if moments_i_can_share is not None and caps.get("media_request_mode") == "candidate_only":
+        from ..plugins.campus_life.embodied_friction import extract_live_shareable_photo_hints
+
+        photo_hints = extract_live_shareable_photo_hints(moments_i_can_share)
+        if photo_hints:
+            segments.append(
+                '手头可分享画面（设media_request="consider_available_candidate"可附发）：'
+                + " / ".join(photo_hints)
+            )
     if not segments:
         return None
-    return "手边可用的QQ表达（纯文字、语音、表情包或戳一戳按当下心情自然混排）：" + "；".join(segments)
+    return "手边可用的QQ表达（纯文字、语音、表情包、照片或戳一戳按当下心情自然混排）：" + "；".join(segments)
 def _validate_media_selection_payload(
     payload: Mapping[str, object],
     offered_tokens: frozenset[str],
@@ -3141,16 +3152,16 @@ class StructuredCharacterRoleFaculty:
                     "感受和想法用平实自然的第一人称日常口语写，像平时心里闪过的念头或记给自己的短条一样简单真切，每条 meaning 一两句大白话说清事由和当下看法即可（不铺陈书面独白或剧本感描写），也可以没有变化（no_change）。"
                     "由你决定是否值得深入想。brief允许行为倾向、态度和表达策略写null，表示这次没有形成这些说明；"
                     "若选 elaborated，可在 behavior_tendency 记下心底最真实的直觉冲动或好奇，在 stance 与 display_strategy 记下结合你自己性格与当前关系分寸后的真实边界与表达拿捏（例如坦率直说、收在心里不露怯，或留着借这件闲事旁敲侧击）。"
-                    "真正在意或牵动你的事（包括手头拮据、室友或社团冷战摩擦、兼职奔波、学业与材料受阻等现实生活小事带来的委屈、烦闷、焦虑或松一口气）"
+                    "真正在意或牵动你的事（无论是惊喜开心、被暖到、好奇上头、松一口气，还是现实挫败、人际摩擦、委屈烦闷、孤单焦虑、无聊吃味或窘迫愧疚）"
                     "可选elaborated并按需通过affect_transition开启或更新持续情绪，让真实生活经历自然沉淀为心境起伏。"
-                    "若开启或更新affect_transition，维度可按真实心情选用（hurt/sadness/loneliness/resentment/anger/anxiety/guilt/jealousy/embarrassment/boredom/warmth/joy/relief/curiosity），"
+                    "若开启或更新affect_transition，维度可按真实心情自由选用全部 14 维（hurt/sadness/loneliness/resentment/anger/anxiety/guilt/jealousy/embarrassment/boredom/warmth/joy/relief/curiosity），"
                     "其中 operation='update' 仅用于调整当前活跃情绪 episode 中已存在的 component_id 的强度（每个 component_id 在 component_targets 里最多出现一次）；若要新增或切换不同的情绪维度，请使用 operation='supersede'（不再携带旧 component_id），"
-                    "target_intensity_bp 采用 0..10000 基点。"
-                    "若填写 relationship_signal，其中的 signal_code 与 rationale_code 也请直接用第一人称日常口语写心意与原因，不要写生硬的心理或行政分类标签；若对方自上次扣分后并未发过新消息，不必为同一段沉默反复叠加扣分。"
+                    "target_intensity_bp 采用 0..10000 基点——正向与负向情绪同等享有完整动态区间（轻微起伏、明显触动到强烈满溢皆按真实体会自然落点）。"
+                    "若填写 relationship_signal，其中的 signal_code 与 rationale_code 也请直接用第一人称日常口语写心意与原因，不要写生硬的心理或行政分类标签；六轴（trust/closeness/respect/reliability/mutuality/repair_confidence）总范围为 0..10000 基点（阶段参考 500 / 1800 / 4500 / 6800），聊得投契、靠谱到位、接住情绪或心动时的正向推进，与冷淡、敷衍或落空时的负向回落完全对称，增减方向与幅度全由你按真实感受裁决；若对方自上次变动后并未产生新互动，不必为同一段旧事或同一段沉默反复叠加同向增减。"
                     "若眼下这段真实经历自然催生了你对未来一段时间的个人心愿、长期想做的事或人生阶段方向（如实习、求职、攒钱、旅行、练某项手艺或改变生活状态），或让你对 active_aspirations 里已有的心愿有了加深、修改或放下的念头，可按需通过 aspiration_transition（plant/reinforce/revise/abandon）记下；普通日常无此必要，保持 null。"
                     "当前感受不需要先有同样感受的历史记录；猜测不构成对方已经做过或想过的外部事实。"
-                    "可选字段 outreach_urge 默认写 null：绝大多数普通日常、琐碎见闻与自处时刻都是你自己的生活，不必为了汇报日常或维持联系去打扰对方（此时 outreach_urge 保持 null）；"
-                    "只有当你此刻顺着这件具体事由衷冒出想马上找对方聊这一句的真实念头时，才写 {\"thought\": \"一句简短平实的第一人称念头，说清此刻想跟对方聊的那一件事\"}。"
+                    "可选字段 outreach_urge（无此念头写 null）：普通独处时刻留给自己就好（null）；"
+                    "只要这件事此刻真的让你心里冒出想找对方聊两句、分享、显摆、吐槽、倒苦水、打趣或随手丢句话的念头（无论是开心、好笑、无聊、孤单、烦躁还是被压得喘不过气），都可以自然写 {\"thought\": \"一句简短平实的第一人称念头，说清此刻想跟对方说的那件事\"}，不必刻意克制。"
                     "可选字段 contact_npc 默认写 null：只有当你此刻真心想主动联系身边某个具名熟人/NPC（见 protagonist_npc_relationships 里的精确 npc:... 引用）时，才写 {\"npc_ref\": \"npc:...\", \"intent\": \"想联系对方做什么或问什么\"}；否则保持 null。",
                 }
                 purpose_view = user_payload["purpose_contract"]
@@ -3167,8 +3178,8 @@ class StructuredCharacterRoleFaculty:
                 "候选材料里有什么就看什么，不编造材料之外的细节；"
                 "subjective_summary 用平实自然的第一人称日常口语随手记一句刷到这条内容时的真实反应（觉得好笑、有意思、无语，或觉得视频文案/腔调太装、太生硬、太离谱都可以如实吐槽，不必强行正面评价）；"
                 "epistemic_notes 仅在信息来源本身有明显存疑时简短备注，平时无特别疑问直接写空字符串 \"\"。"
-                "decision.payload 可选字段 outreach_urge 默认写 null：平时自己刷视频或看资讯纯属自己消遣，大部分内容看过笑过就过去（outreach_urge 保持 null）；"
-                "只有某条刚刷到的内容真的让你此刻由衷想发给对方聊一句时，才写 outreach_urge={\"thought\": \"一句简短平实的第一人称念头，说清此刻想跟对方聊的那一件事\"}（且 selections 为空时 outreach_urge 须为 null）。"
+                "decision.payload 可选字段 outreach_urge（无此念头写 null）：平时随手刷过留在自己脑海里的内容保持 null；"
+                "只要某条刚刷到的内容真的让你此刻想分享、吐槽、显摆、打趣或随手甩给对方聊两句，都可以自然写 outreach_urge={\"thought\": \"一句简短平实的第一人称念头，说清此刻想跟对方说的那件事\"}，不必刻意克制（且 selections 为空时 outreach_urge 须为 null）。"
             )
         if request.purpose == "media_selection":
             user_payload["purpose_instruction"] = (
@@ -3185,12 +3196,12 @@ class StructuredCharacterRoleFaculty:
                 "只在某个念头确实顺理成章牵动到近期人际往来或某个人时，才去对照 recent_dialogue、lived_moment 与当前客观关系读数，用平实自然的第一人称日常口语写下此刻心里真正搁着或起变化的具体想法（summary 与 reflection_summary 各用一两句简短大白话记清事由和此刻想法就行，像随手写给自己看的备忘，不必铺陈抒情或写成独白长段落），带出真实的因果由头。"
                 "独处回味允许随时间与累积相处真实演进——不仅会评估对方靠不靠谱、安不安全，也会真实觉察更微妙的成人情感质地：比如自尊心与面子权衡（想靠近又怕显得太主动、被敷衍后收起热情）、对某人悄然滋生的特别心动与想在他面前好看的私心、真实互动激起的排他在意/微妙吃醋与占有欲，也可能冷静后淡化释怀、发现只是普通熟人或决定保持距离；"
                 "若旧印记已过时（尤其已过十几天以上、早已翻篇的小事，见 reflection_sources 中的 age_days）、失真、与真实相处对不上或只是原地打转，果断选 release（放下作废）或用 supersede/consolidate 按真实处境更新，切勿重复抄写旧话。"
-                "若这轮独处确实让你对某人的关系读法或慢变量产生了真实变化（无论升温还是降温），可在 proposals[0] 附带可选字段 relationship_signal（填写 capability_manifest.payload.relationship_subject_refs 或 materials.relationship 中存在的精确 subject_ref、用第一人称大白话写的 signal_code 关系定性与 rationale_code 原因、persistence 选 session/durable、confidence_bp 及 suggested_deltas 六轴有符号增量；六轴范围为 0..10000 基点，阶段门槛大致在 2000/4500/7000 量级，幅度与正负完全由你按真实改观或落差自主裁决；同一段对方未回复的空窗期若此前已经扣过分且期间没有新对话，无需反复叠加扣分；无实质变化请省略或写 null）；"
+                "若这轮独处确实让你对某人的关系读法或慢变量产生了真实变化（无论升温还是降温），可在 proposals[0] 附带可选字段 relationship_signal（填写 capability_manifest.payload.relationship_subject_refs 或 materials.relationship 中存在的精确 subject_ref、用第一人称大白话写的 signal_code 关系定性与 rationale_code 原因、persistence 选 session/durable、confidence_bp 及 suggested_deltas 六轴有符号增量；六轴范围为 0..10000 基点，阶段参考 500 / 1800 / 4500 / 6800，聊得投契、靠谱到位、接住情绪或真切心动带来的正向推进与冷淡落空带来的负向回落完全对称，幅度与正负全由你按真实改观或落差自主裁决；若期间没有新对话，无需为同一段旧事或同一段空窗反复叠加同向增减；无实质变化请省略或写 null）；"
                 "若独处后心头情绪本身也跟着真实起伏，可在 proposals[0] 附带可选字段 affect_transition（支持 open / update / resolve / supersede：update/resolve/supersede 须填写 capability_manifest.payload.active_affect_heads 中的精确 episode_id 与 component_id，open/update/supersede 的 target_intensity_bp 须满足 affect_target_lower_bounds；无明显变动请省略或写 null）；"
                 "若属于会持续一段时间的真实牵挂或心结，expiry_condition 可选 until_counter_evidence 或 until_relationship_stage_changes；"
                 "若心里平静、心思只在自己眼前生活里或现有印象已贴合当下，直接选 status='no_change'（proposals=[]）。"
-                "可选字段 outreach_urge 默认写 null（status='transition' 时可写在 proposals[0].outreach_urge，status='no_change' 时可写在顶层 outreach_urge）：绝大多数独处放空与自省都只留在你自己心里，完全不必联系对方（保持 null）；"
-                "只有此刻闲下来心里真的忽然泛起想主动找对方聊某一件具体小事、分享一个当下画面或试探撩他一句的真实念头时，才写 {\"thought\": \"一句简短平实的第一人称念头，说清此刻想跟对方聊的那一件事\"}。"
+                "可选字段 outreach_urge（无此念头写 null；status='transition' 时可写在 proposals[0].outreach_urge，status='no_change' 时可写在顶层 outreach_urge）：普通独处放空留给自己就好（null）；"
+                "只要此刻闲下来心里真的泛起想找对方说句话、分享个画面或念头、吐槽、倒苦水、打趣或试探撩他一句的真实冲动（无论是开心、无聊、孤单、烦躁还是心里压着事），都可以自然写 {\"thought\": \"一句简短平实的第一人称念头，说清此刻想跟对方说的那件事\"}，不必刻意克制。"
             )
         if request.purpose == "proactive_contact":
             from .contracts import _ACTIVE_CHAT_DISCLOSURE_LEDGER
@@ -3202,9 +3213,20 @@ class StructuredCharacterRoleFaculty:
             if request.capability_manifest is not None:
                 _pro_caps = request.capability_manifest.payload.get("expression_capabilities")
                 if isinstance(_pro_caps, Mapping):
+                    _pro_mats = (
+                        full_snapshot.get("materials")
+                        if isinstance(full_snapshot, Mapping)
+                        else None
+                    )
+                    _pro_moments = (
+                        _pro_mats.get("moments_i_can_share")
+                        if isinstance(_pro_mats, Mapping)
+                        else None
+                    )
                     _pro_palette = _build_proactive_qq_expressive_palette(
                         _pro_caps,
                         rotation_seed=f"{request.snapshot.logical_time.isoformat()}:{request.trigger_ref}",
+                        moments_i_can_share=_pro_moments,
                     )
                     if _pro_palette:
                         user_payload["qq_expressive_palette"] = _pro_palette
@@ -3236,7 +3258,7 @@ class StructuredCharacterRoleFaculty:
                 "payload 顶层 waiting_for、wait、pressure_bp、importance_bp 是旧版字段，全部写 null。"
                 "response_expectation 若写，pressure_bp 与 importance_bp 是 0 到 10000 的基点，"
                 "不是百分制：5000 才是一半，30 不是百分之三十。"
-                "about_us 和 why_us 留下这一轮对你们的读法；要动数字就连 us_deltas 一起写。若同一段对方未回复的空窗期此前已经扣过分且期间没有新对话，无需反复叠加扣分。"
+                "about_us 和 why_us 留下这一轮对你们的读法；要动数字就连 us_deltas 一起写（六轴总范围 0..10000 基点，阶段参考 500 / 1800 / 4500 / 6800；聊得投契、靠谱到位、接住情绪或真切心动时的正向推进，与冷淡落空时的负向回落同样自然对称，增减方向与幅度全按你此刻真实感受裁决；若期间没有新对话，不必为同一段旧事或同一段空窗反复叠加同向增减）。"
                 "半套或读不成的 us_deltas 是可见失败，宿主不会替你补。"
                 "要声明你们现在是什么关系，才写 we_are、calling_it，并把那一句原话抄进 said_as；三个一起才留下。"
                 "we_are 只能写当前阶段（relationship_slice）走得通的下一步："
@@ -3555,11 +3577,9 @@ class StructuredCharacterRoleFaculty:
                 " 来源只写 citeable_sources 里的 id 或原样抄 ref，不要手写拼接。"
                 + (
                     " 对这次私人反应，只写你实际形成的内容。可以没有变化，也可以只是一句感受；"
-                    "不要求内心独白。你不必当永远情绪稳定、凡事都能消化的事务机器：遇到家里经济、现实挫败、人际委屈或孤单落空时，"
-                    "无论你是真的难过（sadness）、委屈受伤（hurt）、孤单（loneliness）、焦虑（anxiety）、窝火（anger/resentment），还是觉得无所谓，都按你真实的性情反应，并在有情绪波动时如实体现在 affect_transition 中。"
+                    "不要求内心独白。你不必当永远情绪平淡、凡事都轻描淡写的事务机器：无论是碰上让人雀跃开心（joy）、被暖到熨帖（warmth）、松一口气（relief）、勾起兴致（curiosity），还是遇到现实挫败、委屈受伤（hurt）、难过（sadness）、孤单（loneliness）、焦虑（anxiety）、窝火郁结（anger/resentment）、愧疚吃味窘迫无聊（guilt/jealousy/embarrassment/boredom），或者压根无所谓，都按此刻真实性情自然落点，并在有持续心绪起伏时如实体现在 affect_transition 中（正向与负向全部 14 维同等享有完整 0..10000 区间）。"
                     "没有形成行为倾向或表达策略时可选brief并把对应说明写null，"
                     "无需为了字段重复解释。只有你确实有多层理解时才展开。"
-                    "若本次只是你自己的独处日常结算而对方并未产生新的互动，不要在 relationship_signal 里对 recent_authored_signals 中已记过的旧对话重复累加正数 suggested_deltas（若在独处时心里对这段关系有新的真实感受或心意变化，可写 0 增量只更新心意读法，或留存 private_impression）。"
                     if request.purpose == "world_stimulus_appraisal" else ""
                 )
             )

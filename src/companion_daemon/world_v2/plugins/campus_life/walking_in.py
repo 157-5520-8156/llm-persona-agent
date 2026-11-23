@@ -1375,3 +1375,24 @@ def _walking_in_recent_self_stories(
     if not stories:
         return None
     return "近日亲历的具体经过：" + "｜".join(stories)
+
+
+def _walking_in_somatic_rhythm_clause(
+    *,
+    logical_time: datetime | None,
+    recently_ended_activities: object = None,
+    recent_self_experiences: object = None,
+    affect: object = None,
+    local_timezone: str = "Asia/Shanghai",
+) -> str | None:
+    """Volatile-tail-only somatic/energy/rhythm projection (never injected into static prefix)."""
+    from .embodied_friction import project_somatic_rhythm_texture
+
+    snap = project_somatic_rhythm_texture(
+        logical_time=logical_time,
+        recently_ended_activities=recently_ended_activities,
+        recent_self_experiences=recent_self_experiences,
+        affect=affect,
+        local_timezone=local_timezone,
+    )
+    return snap.rendered_clause

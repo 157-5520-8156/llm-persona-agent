@@ -311,14 +311,17 @@ def apply_asymmetric_hysteresis_step_bp(
     has_genuine_repair: bool = False,
     living_regulation_boost_bp: int = 0,
     positive_micro_interactions: int = 0,
+    allow_full_positive_rise: bool = False,
 ) -> int:
     """Replay-deterministic asymmetric hysteresis transition step in basis points (N10).
 
     - Negative/hurt affects: upward ease (full escalation + mild sensitization carry when
       already elevated) vs. damped downward relaxation (55% unassisted, 75% with living
       regulation, 100% with genuine repair).
-    - Positive/warm affects: caps one-shot spike overshoot while compounding steady upward
-      buildup across repeated micro-interactions, with gentle downward retention.
+    - Positive/warm affects: when ``allow_full_positive_rise=True`` (new proposal path),
+      permits full symmetric upward rises without halving deltas > +2500 while preserving
+      compounding across repeated micro-interactions; default ``False`` retains exact legacy
+      replay behavior.
     """
     curr = _require_bp("current_bp", current_bp)
     prop = _require_bp("proposed_target_bp", proposed_target_bp)
@@ -349,7 +352,7 @@ def apply_asymmetric_hysteresis_step_bp(
         if prop > curr:
             delta = prop - curr
             if micro_n <= 1:
-                if delta > 2_500:
+                if not allow_full_positive_rise and delta > 2_500:
                     delta = 2_500 + _round_half_even(delta - 2_500, 2)
                 return min(BP_SCALE, max(lower, curr + delta))
             # Repeated warm micro-interactions build steadily (up to +40% compounding across 5 interactions).

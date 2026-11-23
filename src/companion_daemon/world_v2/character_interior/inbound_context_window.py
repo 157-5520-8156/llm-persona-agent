@@ -1167,18 +1167,37 @@ def bounded_inbound_context(
         return max(ts_count, seq_count)
     impressions = materials.get("private_impressions")
     if isinstance(impressions, list):
+        from ..plugins.affect_relationship.walking_in import _is_private_impression_stale
+
+        _imp_now_raw = (
+            (
+                (snapshot.get("cursor") or {}).get("logical_time")
+                if isinstance(snapshot.get("cursor"), dict)
+                else None
+            )
+            or (snapshot.get("logical_time") if isinstance(snapshot, dict) else None)
+            or materials.get("logical_time")
+        )
+        _imp_now_dt = _recorded_second(_imp_now_raw) or (
+            max(dialogue_seconds)
+            if dialogue_seconds
+            else (max(settled_counterpart_seconds) if settled_counterpart_seconds else None)
+        )
         uncorrupted_impressions = [
             imp
             for imp in impressions
             if not (
                 isinstance(imp, dict)
-                and len(
-                    re.findall(
-                        r"[\u4e00-\u9fff][,:;][\u4e00-\u9fff]",
-                        str(imp.get("reflection_summary") or ""),
+                and (
+                    _is_private_impression_stale(imp, _imp_now_dt)
+                    or len(
+                        re.findall(
+                            r"[\u4e00-\u9fff][,:;][\u4e00-\u9fff]",
+                            str(imp.get("reflection_summary") or ""),
+                        )
                     )
+                    >= 2
                 )
-                >= 2
             )
         ]
         if len(uncorrupted_impressions) < len(impressions):
@@ -2119,10 +2138,19 @@ def bounded_inbound_context(
     cur_msg_palette = result.get("current_trigger_message")
     if isinstance(cur_msg_palette, dict):
         from ..plugins.campus_life.embodied_friction import project_embodied_friction
+        from ..plugins.campus_life.walking_in import _walking_in_somatic_rhythm_clause
         from .counterpart_rhythm_contrast import measure_counterpart_rhythm_contrast
+        from .fuzzy_trace_hygiene import (
+            CURRENT_INNER_MOMENT_MAX_CHARS,
+            _NON_PRESENT_INNER_MOMENT_PREFIXES,
+        )
 
         inner_now_str = str(cur_msg_palette.get("current_inner_moment") or "")
-        logical_dt_for_friction = _recorded_second(raw_logical_time)
+        logical_dt_for_friction = _recorded_second(
+            raw_logical_time
+            or (snapshot.get("logical_time") if isinstance(snapshot, dict) else None)
+            or materials.get("logical_time")
+        )
         friction_snap = project_embodied_friction(
             logical_time=logical_dt_for_friction,
             world_planning=materials.get("world_planning"),
@@ -2138,11 +2166,34 @@ def bounded_inbound_context(
             and "物理现场约束：" not in inner_now_str
             and "正在进行，此刻在教室听课" not in inner_now_str
         ):
-            updated_cur_msg["current_inner_moment"] = (
+            inner_now_str = (
                 f"{inner_now_str}；{friction_snap.occupied_clause}"
                 if inner_now_str
                 else friction_snap.occupied_clause
             )
+            updated_cur_msg["current_inner_moment"] = inner_now_str
+        somatic_clause = _walking_in_somatic_rhythm_clause(
+            logical_time=logical_dt_for_friction,
+            recently_ended_activities=materials.get("recently_ended_activities"),
+            recent_self_experiences=materials.get("recent_self_experiences"),
+            affect=materials.get("affect"),
+        )
+        if somatic_clause and "此刻身心底色：" not in inner_now_str:
+            if not inner_now_str:
+                inner_now_str = somatic_clause[:CURRENT_INNER_MOMENT_MAX_CHARS]
+                updated_cur_msg["current_inner_moment"] = inner_now_str
+            elif (
+                len(inner_now_str) + 1 + len(somatic_clause) <= CURRENT_INNER_MOMENT_MAX_CHARS
+                or any(p in inner_now_str for p in _NON_PRESENT_INNER_MOMENT_PREFIXES)
+            ):
+                inner_now_str = f"{inner_now_str}；{somatic_clause}"
+                updated_cur_msg["current_inner_moment"] = inner_now_str
+            else:
+                rem_budget = CURRENT_INNER_MOMENT_MAX_CHARS - len(inner_now_str) - 1
+                if rem_budget >= 28:
+                    clipped_somatic = somatic_clause[: rem_budget - 1].rstrip("，、；; ") + "…"
+                    inner_now_str = f"{inner_now_str}；{clipped_somatic}"
+                    updated_cur_msg["current_inner_moment"] = inner_now_str
         copresence_anchor = extract_shared_copresence_anchor(
             dialogue_rows=raw_diag_rows_for_tail,
             perception_items=materials.get("perception")

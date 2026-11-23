@@ -1675,6 +1675,98 @@ def _slim_field_attempted(value: Mapping[str, object], key: str) -> bool:
     if isinstance(raw, list) and not raw:
         return False
     return True
+_SLIM_ASCII_INT_RE = re.compile(r"^[+-]?[0-9]+$")
+_SLIM_DELTA_ALIAS_KEYS = ("suggested_deltas", "deltas")
+
+
+def _parse_slim_int(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped and _SLIM_ASCII_INT_RE.fullmatch(stripped):
+            return int(stripped)
+    return None
+
+
+def _normalize_slim_relationship_delta_key(
+    value: Mapping[str, object],
+) -> dict[str, object]:
+    """Losslessly accept suggested_deltas / deltas as format aliases for us_deltas."""
+    out = dict(value)
+    present_aliases = [
+        k for k in _SLIM_DELTA_ALIAS_KEYS if k in out and out[k] is not None
+    ]
+    if not present_aliases:
+        return out
+    has_primary = "us_deltas" in out and out["us_deltas"] is not None
+    if has_primary:
+        for alias in present_aliases:
+            if out[alias] != out["us_deltas"]:
+                raise ValueError(
+                    SLIM_RELATIONSHIP_DELTAS_UNREADABLE
+                    + f"。us_deltas 与 {alias} 冲突，请只写一个。"
+                )
+            out.pop(alias, None)
+        return out
+    first_val = out[present_aliases[0]]
+    for alias in present_aliases[1:]:
+        if out[alias] != first_val:
+            raise ValueError(
+                SLIM_RELATIONSHIP_DELTAS_UNREADABLE
+                + "。deltas 与 suggested_deltas 冲突，请只写一个。"
+            )
+    for alias in present_aliases:
+        out.pop(alias, None)
+    out["us_deltas"] = first_val
+    return out
+
+
+def _normalize_slim_affect_components(
+    components: object,
+) -> object:
+    """Losslessly coerce intensity_bp alias and pure ASCII int strings in affect components."""
+    if not isinstance(components, list):
+        return components
+    normalized: list[object] = []
+    changed = False
+    for item in components:
+        if not isinstance(item, Mapping):
+            normalized.append(item)
+            continue
+        entry = dict(item)
+        has_target = (
+            "target_intensity_bp" in entry
+            and entry["target_intensity_bp"] is not None
+        )
+        has_alias = "intensity_bp" in entry and entry["intensity_bp"] is not None
+        if has_alias:
+            if not has_target:
+                entry["target_intensity_bp"] = entry.pop("intensity_bp")
+                changed = True
+            else:
+                t_val = _parse_slim_int(entry["target_intensity_bp"])
+                a_val = _parse_slim_int(entry["intensity_bp"])
+                if t_val is not None and a_val is not None and t_val == a_val:
+                    entry.pop("intensity_bp", None)
+                    changed = True
+                else:
+                    raise ValueError(
+                        SLIM_AFFECT_TARGET_REQUIRED
+                        + "。target_intensity_bp 与 intensity_bp 冲突，请只写 target_intensity_bp。"
+                    )
+        raw_bp = entry.get("target_intensity_bp")
+        if isinstance(raw_bp, str):
+            parsed_bp = _parse_slim_int(raw_bp)
+            if parsed_bp is not None:
+                entry["target_intensity_bp"] = parsed_bp
+                changed = True
+        normalized.append(entry)
+    return normalized if changed else components
+
+
 def _slim_basis_points(value: object, *, allow_zero: bool) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int):
         return None
@@ -1811,10 +1903,11 @@ def _raise_if_incomplete_come_back_pair(value: Mapping[str, object]) -> None:
     if missing:
         _raise_incomplete_pair(stem=SLIM_COME_BACK_PAIR_INCOMPLETE, missing=missing)
 def _raise_if_incomplete_relationship_residue(value: Mapping[str, object]) -> None:
-    about_us = _clip_text(value.get("about_us"), 128)
-    why_us = _clip_text(value.get("why_us"), 128)
-    wrote_deltas = slim_relationship_deltas(value.get("us_deltas")) is not None
-    if _slim_field_attempted(value, "us_deltas") and not wrote_deltas:
+    normalized = _normalize_slim_relationship_delta_key(value)
+    about_us = _clip_text(normalized.get("about_us"), 128)
+    why_us = _clip_text(normalized.get("why_us"), 128)
+    wrote_deltas = slim_relationship_deltas(normalized.get("us_deltas")) is not None
+    if _slim_field_attempted(normalized, "us_deltas") and not wrote_deltas:
         raise ValueError(
             SLIM_RELATIONSHIP_DELTAS_UNREADABLE
             + "。这次写的 us_deltas 读不成六轴增量。宿主不会替你编一个数，"
@@ -2034,6 +2127,11 @@ def compile_slim_consider_payload(
                     unpacked_affect[k] = raw_affect[k]
             value = unpacked_affect
     raw_affect_op = value.get("affect")
+    if "components" in value:
+        coerced_components = _normalize_slim_affect_components(value.get("components"))
+        if coerced_components is not value.get("components"):
+            value = {**value, "components": coerced_components}
+    value = _normalize_slim_relationship_delta_key(value)
     if isinstance(raw_affect_op, str):
         norm_affect_op = raw_affect_op.strip().lower()
         if (
@@ -2336,11 +2434,12 @@ def slim_relationship_deltas(value: object) -> dict[str, int] | None:
         return None
     deltas = dict(_SLIM_ZERO_RELATIONSHIP_DELTAS)
     for axis, raw in value.items():
-        if isinstance(raw, bool) or not isinstance(raw, int):
+        parsed = _parse_slim_int(raw)
+        if parsed is None:
             return None
-        if abs(raw) > _SLIM_RELATIONSHIP_DELTA_LIMIT_BP:
+        if abs(parsed) > _SLIM_RELATIONSHIP_DELTA_LIMIT_BP:
             return None
-        deltas[axis] = raw
+        deltas[axis] = parsed
     if not any(deltas.values()):
         return None
     return deltas
@@ -2356,8 +2455,13 @@ def attach_hitchhiked_relationship_residue(
     state = expression.get("private_turn_state")
     if not isinstance(state, dict):
         return dict(value)
-    if authored is not None:
-        _raise_if_incomplete_relationship_residue(authored)
+    normalized_authored = (
+        _normalize_slim_relationship_delta_key(authored)
+        if authored is not None
+        else None
+    )
+    if normalized_authored is not None:
+        _raise_if_incomplete_relationship_residue(normalized_authored)
     next_appraisal = dict(appraisal)
     changed = False
     if next_appraisal.get("relationship_signal") is None:
@@ -2365,8 +2469,8 @@ def attach_hitchhiked_relationship_residue(
         why_us = _clip_text(state.get("why_us"), 128)
         if about_us and why_us:
             authored_deltas = (
-                slim_relationship_deltas(authored.get("us_deltas"))
-                if authored is not None
+                slim_relationship_deltas(normalized_authored.get("us_deltas"))
+                if normalized_authored is not None
                 else None
             )
             next_appraisal["relationship_signal"] = {

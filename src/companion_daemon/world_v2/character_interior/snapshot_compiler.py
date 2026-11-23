@@ -458,11 +458,15 @@ def _curate_labile_interpretations(
     time_keys: tuple[str, ...],
     facet_key: str | None = None,
     half_life_days: float = 8.0,
+    max_age_days: float | None = None,
+    stage_change_max_age_days: float | None = None,
+    deduplicate_near_dups: bool = False,
     limit: int | None = None,
 ) -> list[dict[str, object]]:
-    """Filter technical decoding corruption, collapse near-duplicate clones, and apply salience half-life."""
+    """Filter technical decoding corruption, fade stale foreground items, collapse near-dups, and apply salience half-life."""
     if not entries:
         return entries
+    now_utc = _parse_iso_utc(logical_time_raw)
     cleaned: list[tuple[int, dict[str, object], str, datetime | None]] = []
     for idx, entry in enumerate(entries):
         text = ""
@@ -478,6 +482,16 @@ def _curate_labile_interpretations(
             ts = _parse_iso_utc(entry.get(tk))
             if ts is not None:
                 break
+        if now_utc is not None and ts is not None and max_age_days is not None:
+            age_cap_days = (
+                stage_change_max_age_days
+                if stage_change_max_age_days is not None
+                and entry.get("expiry_condition") == "until_relationship_stage_changes"
+                else max_age_days
+            )
+            age_days = (now_utc - ts).total_seconds() / 86400.0
+            if age_days > age_cap_days:
+                continue
         cleaned.append((idx, entry, text, ts))
 
     if facet_key is not None:
@@ -500,7 +514,6 @@ def _curate_labile_interpretations(
                     deduped_map[dedup_key] = row
         cleaned = [deduped_map[k] for k in ordered_keys]
 
-    now_utc = _parse_iso_utc(logical_time_raw)
     distinct_ts = {row[3] for row in cleaned if row[3] is not None}
     if now_utc is not None and len(distinct_ts) >= 2 and half_life_days > 0:
         def _rank_key(row: tuple[int, dict[str, object], str, datetime | None]) -> tuple[float, int]:
@@ -514,6 +527,20 @@ def _curate_labile_interpretations(
             return (-decayed, idx)
 
         cleaned = sorted(cleaned, key=_rank_key)
+
+    if deduplicate_near_dups and len(cleaned) >= 2:
+        from .fuzzy_trace_hygiene import deduplicate_reflective_entries
+
+        cleaned = deduplicate_reflective_entries(  # type: ignore[assignment]
+            cleaned,
+            text_fn=lambda row: str(row[2] or ""),
+            facet_fn=(
+                (lambda row: str(row[1].get(facet_key) or ""))
+                if facet_key is not None
+                else None
+            ),
+            prefer_later=False,
+        )
 
     result = [row[1] for row in cleaned]
     return result[:limit] if limit is not None else result
@@ -1658,15 +1685,18 @@ def compile_inner_life_snapshot(
         slices, living_name="living_impressions", capsule_name="private_impressions"
     ) if (entry := _state_entry(item, fields=(
         "subject_ref", "reflection_summary", "confidence_bp", "first_seen",
-        "last_supported", "expiry_condition", "contradiction_refs", "status",
+        "last_supported", "updated_at", "expiry_condition", "contradiction_refs", "status",
         "hold_reason",
     )))]
     impressions = _curate_labile_interpretations(
         impressions,
         logical_time_raw=_snap_logical_time,
         text_keys=("reflection_summary", "summary"),
-        time_keys=("last_supported", "first_seen"),
+        time_keys=("last_supported", "updated_at", "first_seen"),
         half_life_days=8.0,
+        max_age_days=14.0,
+        stage_change_max_age_days=21.0,
+        deduplicate_near_dups=True,
         limit=PRESENT_IMPRESSION_ITEM_LIMIT,
     )
     if impressions:

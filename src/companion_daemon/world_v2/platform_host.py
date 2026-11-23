@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from datetime import datetime
 import json
 import logging
+import time
 from typing import Awaitable, Callable, Literal, Mapping, Protocol
 from .dashboard_home_snapshot import DashboardHomeSnapshot, DashboardRuntimeObservation
 from .dashboard_projection_adapter import DashboardPublicProjectionDTO, DashboardRoomProjectionDTO
@@ -142,6 +143,8 @@ class DashboardProjectionCapture(Protocol):
     def capture(self, request: ProjectionRequest) -> DashboardRoomProjectionDTO: ...
 class DashboardPublicProjectionCapture(Protocol):
     def capture(self, request: ProjectionRequest) -> DashboardPublicProjectionDTO: ...
+_MEDIA_CANDIDATE_EXPIRY_INTERVAL_SECONDS = 300.0
+_MEDIA_CANDIDATE_EXPIRY_RETRY_BACKOFF_SECONDS = 30.0
 class WorldV2PlatformHost:
     def __init__(
         self,
@@ -149,10 +152,13 @@ class WorldV2PlatformHost:
         application: WorldV2TurnApplication,
         dashboard_capture: DashboardProjectionCapture | None = None,
         dashboard_public_capture: DashboardPublicProjectionCapture | None = None,
+        media_expiry_min_interval_seconds: float = _MEDIA_CANDIDATE_EXPIRY_INTERVAL_SECONDS,
     ) -> None:
         self._application = application
         self._dashboard_capture = dashboard_capture
         self._dashboard_public_capture = dashboard_public_capture
+        self._media_expiry_min_interval_seconds = max(0.0, float(media_expiry_min_interval_seconds))
+        self._last_media_expiry_monotonic: float | None = None
     async def inbound(self, message: PlatformInbound):
         return await self.respond(message)
     def set_background_commit_priority_gate(self, gate) -> None:
@@ -335,6 +341,83 @@ class WorldV2PlatformHost:
         if drain is None:
             return None
         return await drain(trace_id=trace_id, correlation_id=correlation_id)
+    async def expire_media_candidates_once(
+        self,
+        *,
+        logical_time: datetime,
+        trace_id: str,
+        correlation_id: str,
+    ):
+        expire = getattr(self._application, "expire_media_candidates_once", None)
+        if not callable(expire):
+            return None
+        return await expire(
+            logical_time=logical_time,
+            trace_id=trace_id,
+            correlation_id=correlation_id,
+        )
+    async def _maintain_media_candidates_once(
+        self,
+        *,
+        trace_id: str,
+        correlation_id: str,
+        should_preempt: Callable[[], bool] | None = None,
+    ) -> str | None:
+        expire = getattr(self._application, "expire_media_candidates_once", None)
+        if not callable(expire):
+            return None
+        now_mono = time.monotonic()
+        if (
+            self._last_media_expiry_monotonic is not None
+            and (now_mono - self._last_media_expiry_monotonic)
+            < self._media_expiry_min_interval_seconds
+        ):
+            return None
+        if should_preempt is not None and bool(should_preempt()):
+            return None
+        try:
+            logical_time = await self.current_logical_time()
+            if logical_time is None:
+                return None
+            if should_preempt is not None and bool(should_preempt()):
+                return None
+            expiry = await expire(
+                logical_time=logical_time,
+                trace_id=trace_id,
+                correlation_id=correlation_id,
+            )
+        except Exception:  # noqa: BLE001 - maintenance isolation boundary
+            _LOG.exception("world v2 media candidate expiry maintenance failed")
+            backoff = min(
+                _MEDIA_CANDIDATE_EXPIRY_RETRY_BACKOFF_SECONDS,
+                self._media_expiry_min_interval_seconds,
+            )
+            self._last_media_expiry_monotonic = now_mono - (
+                self._media_expiry_min_interval_seconds - backoff
+            )
+            return None
+        status = getattr(expiry, "status", None)
+        if status == "expired":
+            self._last_media_expiry_monotonic = now_mono
+            _LOG.info(
+                "world v2 media candidate expiry transitioned count=%d",
+                len(getattr(expiry, "event_refs", ()) or ()),
+            )
+            return "media-candidate:expired"
+        if status == "idle":
+            self._last_media_expiry_monotonic = now_mono
+            return None
+        if status == "blocked":
+            backoff = min(
+                _MEDIA_CANDIDATE_EXPIRY_RETRY_BACKOFF_SECONDS,
+                self._media_expiry_min_interval_seconds,
+            )
+            self._last_media_expiry_monotonic = now_mono - (
+                self._media_expiry_min_interval_seconds - backoff
+            )
+            return None
+        self._last_media_expiry_monotonic = now_mono
+        return None
     async def maintain_wal_once(self):
         maintain = getattr(self._application, "maintain_wal_once", None)
         if maintain is None:
@@ -510,6 +593,14 @@ class WorldV2PlatformHost:
                 break
             action_units_used += 1
             action_statuses.append(str(result.status))
+        if max_action_units > 0 and max_background_units > 0 and not preempted():
+            expiry_status = await self._maintain_media_candidates_once(
+                trace_id=media_preview_trace_id,
+                correlation_id=media_preview_correlation_id,
+                should_preempt=should_preempt,
+            )
+            if expiry_status is not None:
+                background_statuses.append(expiry_status)
         return PlatformScheduledDrainResult(
             action_statuses=tuple(action_statuses),
             background_statuses=tuple(background_statuses),

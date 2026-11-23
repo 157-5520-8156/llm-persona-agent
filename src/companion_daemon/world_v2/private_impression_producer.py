@@ -85,6 +85,7 @@ from .private_impression_events import (
     offered_private_impression_reflection_bindings,
     private_impression_mutation_hash,
     private_impression_reflection_value_digest,
+    select_reflection_existing_impressions,
 )
 from .proposal_audit_schemas import (
     ModelResultRecordedPayload,
@@ -905,14 +906,16 @@ def compile_private_impression_reflection_capsule(
                 "participant_refs": experience.values.participant_refs,
             },
         )
-    impressions = [
-        item
-        for item in projection.private_impressions
-        if item.status == "active"
-        and item.subject_ref == appraisal.subject_ref
-        and item.origin is not None
-    ][-6:]
-    for impression in reversed(impressions):
+    impressions = select_reflection_existing_impressions(
+        [
+            item
+            for item in projection.private_impressions
+            if item.status == "active"
+            and item.subject_ref == appraisal.subject_ref
+            and item.origin is not None
+        ]
+    )
+    for impression in impressions:
         add(
             source_ref=f"private-impression:{impression.impression_id}",
             source_kind="existing_impression",

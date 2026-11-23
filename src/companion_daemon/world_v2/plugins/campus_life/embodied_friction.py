@@ -6,15 +6,39 @@ shareable photo candidates) WITHOUT prescribing character speech or hardcoded sc
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 import re
 from zoneinfo import ZoneInfo
 
-from ..bus import _instant
+from ...affect_decay_runtime import (
+    _INCOMPLETE_SLEEP_STATUSES,
+    _SLEEP_ACTIVITY_KINDS,
+    _SLEEP_NEGATION_MARKERS,
+    _is_conflict_distress_event,
+    _unwrap_life_content_prose,
+)
+from ..bus import _instant, _is_live, _material_entries
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
+_NEGATIVE_SOMATIC_AFFECT_DIMS: frozenset[str] = frozenset(
+    {
+        "hurt",
+        "anger",
+        "sadness",
+        "loneliness",
+        "anxiety",
+        "resentment",
+        "guilt",
+        "jealousy",
+        "embarrassment",
+        "boredom",
+    }
+)
+_POSITIVE_SOMATIC_AFFECT_DIMS: frozenset[str] = frozenset(
+    {"warmth", "joy", "relief", "curiosity"}
+)
 
 _STRUCTURED_CLASS_TOKENS: frozenset[str] = frozenset(
     {"class", "course", "lecture", "classroom", "seminar", "lesson"}
@@ -245,8 +269,229 @@ def project_embodied_friction(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class SomaticRhythmSnapshot:
+    sleep_note: str | None = None
+    cumulative_load_note: str | None = None
+    circadian_week_note: str | None = None
+    rendered_clause: str | None = None
+
+
+def _extract_row_prose(row: Mapping[str, object]) -> str:
+    raw = str(
+        row.get("response_text")
+        or row.get("what_happened")
+        or row.get("outcome_summary")
+        or row.get("summary")
+        or row.get("text")
+        or row.get("title")
+        or ""
+    ).strip()
+    if not raw and isinstance(row.get("content"), Mapping):
+        content = row["content"]
+        wc = content.get("world_consequence")
+        if isinstance(wc, Mapping):
+            env = wc.get("environment")
+            if isinstance(env, Mapping) and isinstance(env.get("text"), str):
+                raw = env["text"].strip()
+            elif isinstance(wc.get("environment_text"), str):
+                raw = wc["environment_text"].strip()
+        if not raw:
+            raw = str(content.get("text") or "").strip()
+    return _unwrap_life_content_prose(raw) if raw else ""
+
+
+def _sequence_rows(raw: object, slice_name: str) -> list[object]:
+    if raw is None:
+        return []
+    if isinstance(raw, Mapping):
+        return _material_entries({slice_name: raw}, slice_name)
+    if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
+        return list(raw)
+    return []
+
+
+def project_somatic_rhythm_texture(
+    *,
+    logical_time: datetime | None,
+    recently_ended_activities: object = None,
+    recent_self_experiences: object = None,
+    affect: object = None,
+    local_timezone: str = "Asia/Shanghai",
+) -> SomaticRhythmSnapshot:
+    """Pure read-only bidirectional 48-72h somatic/energy/rhythm projector.
+
+    Zero new ledger state and zero dual-track PAD. Projects deterministically from
+    existing committed activities, experiences, active affect, and local Shanghai
+    clock time. Designed strictly for the volatile `current_inner_moment` tail so
+    ordinary daytime turns emit nothing and the static KV prefix stays untouched.
+    """
+    if logical_time is None:
+        return SomaticRhythmSnapshot()
+
+    latest_good_sleep_end: datetime | None = None
+    disturbed_sleep_recent = False
+    distress_count_72h = 0
+    settled_calm_count_72h = 0
+
+    def _inspect_rows(rows: Sequence[object]) -> None:
+        nonlocal latest_good_sleep_end, disturbed_sleep_recent, distress_count_72h, settled_calm_count_72h
+        for row in rows:
+            if not isinstance(row, Mapping):
+                continue
+            if row.get("privacy_class") == "withhold":
+                continue
+            if row.get("epistemic_status") == "intended_not_completed":
+                continue
+            occ_at = _instant(
+                row.get("ended_at")
+                or row.get("settled_at")
+                or row.get("occurred_to")
+                or row.get("completed_at")
+                or row.get("occurred_at")
+                or row.get("occurred_from")
+            )
+            if occ_at is None or occ_at > logical_time:
+                continue
+            age_hours = (logical_time - occ_at).total_seconds() / 3600.0
+            if age_hours > 72.0:
+                continue
+            act_kind = str(
+                row.get("activity_kind")
+                or row.get("occurrence_kind")
+                or row.get("kind")
+                or ""
+            ).strip()
+            kind_tokens = _structured_tokens(act_kind)
+            status_low = str(row.get("status") or "").strip().lower()
+            prose = _extract_row_prose(row)
+            has_sleep_negation = bool(
+                prose and any(marker in prose for marker in _SLEEP_NEGATION_MARKERS)
+            )
+            is_sleep_kind = bool(kind_tokens & _SLEEP_ACTIVITY_KINDS) or act_kind.lower().startswith("sleep")
+            if age_hours <= 36.0 and (
+                has_sleep_negation
+                or (is_sleep_kind and status_low in _INCOMPLETE_SLEEP_STATUSES)
+            ):
+                disturbed_sleep_recent = True
+            if (
+                age_hours <= 48.0
+                and is_sleep_kind
+                and status_low not in _INCOMPLETE_SLEEP_STATUSES
+                and not has_sleep_negation
+            ):
+                if latest_good_sleep_end is None or occ_at > latest_good_sleep_end:
+                    latest_good_sleep_end = occ_at
+                continue
+            if _is_conflict_distress_event(activity_kind=act_kind, text=prose):
+                distress_count_72h += 1
+            elif not has_sleep_negation and (prose or act_kind):
+                settled_calm_count_72h += 1
+
+    _inspect_rows(_sequence_rows(recently_ended_activities, "activities"))
+    _inspect_rows(_sequence_rows(recent_self_experiences, "experiences"))
+
+    sleep_note: str | None = None
+    if disturbed_sleep_recent:
+        sleep_note = "近两日睡眠欠佳或熬夜，精力偏薄"
+    elif latest_good_sleep_end is not None:
+        awake_hours = int((logical_time - latest_good_sleep_end).total_seconds() // 3600)
+        if awake_hours >= 16:
+            sleep_note = f"已连续清醒约{awake_hours}小时，身体略显疲倦"
+
+    neg_peak = 0
+    neg_elevated_dims: set[str] = set()
+    neg_max_age_hours = 0.0
+    pos_peak = 0
+    pos_elevated_dims: set[str] = set()
+    for episode in _sequence_rows(affect, "affect"):
+        if not isinstance(episode, Mapping) or not _is_live(episode):
+            continue
+        ep_opened = _instant(episode.get("opened_at"))
+        components = episode.get("components")
+        if not isinstance(components, list):
+            continue
+        for comp in components:
+            if not isinstance(comp, Mapping):
+                continue
+            dim = str(comp.get("dimension") or "").strip().lower()
+            val = comp.get("intensity_bp")
+            if not isinstance(val, int) or isinstance(val, bool):
+                continue
+            comp_opened = _instant(comp.get("opened_at")) or ep_opened
+            comp_age_h = (
+                max(0.0, (logical_time - comp_opened).total_seconds() / 3600.0)
+                if comp_opened is not None
+                else 0.0
+            )
+            if dim in _NEGATIVE_SOMATIC_AFFECT_DIMS:
+                neg_peak = max(neg_peak, val)
+                if val >= 2_500:
+                    neg_elevated_dims.add(dim)
+                    neg_max_age_hours = max(neg_max_age_hours, comp_age_h)
+            elif dim in _POSITIVE_SOMATIC_AFFECT_DIMS:
+                pos_peak = max(pos_peak, val)
+                if val >= 2_500:
+                    pos_elevated_dims.add(dim)
+
+    cumulative_load_note: str | None = None
+    if (
+        distress_count_72h >= 2
+        or (distress_count_72h >= 1 and neg_peak >= 3_500)
+        or (neg_peak >= 4_200 and (neg_max_age_hours >= 18.0 or len(neg_elevated_dims) >= 2))
+    ):
+        if neg_peak >= 6_000 or distress_count_72h >= 3:
+            cumulative_load_note = "连着两三天消耗和压力都没散透，整个人底色偏累"
+        else:
+            cumulative_load_note = "近两三天积着几桩烦心消耗，心神底色略沉"
+    elif (
+        distress_count_72h == 0
+        and neg_peak < 2_500
+        and not disturbed_sleep_recent
+        and (
+            (pos_peak >= 3_500 and (len(pos_elevated_dims) >= 2 or settled_calm_count_72h >= 2))
+            or pos_peak >= 4_500
+            or (settled_calm_count_72h >= 3 and latest_good_sleep_end is not None)
+        )
+    ):
+        if pos_peak >= 5_000:
+            cumulative_load_note = "这两天过得顺手歇得也够，整个人精力充沛松快"
+        else:
+            cumulative_load_note = "这两天节奏挺顺，眼下状态松弛有余力"
+
+    zone = ZoneInfo(local_timezone) if local_timezone else _SHANGHAI
+    local_now = logical_time.astimezone(zone)
+    wd = local_now.weekday()
+    hour = local_now.hour
+    minute = local_now.minute
+    circadian_week_note: str | None = None
+    if hour >= 23 or hour < 4:
+        circadian_week_note = "深夜时段，思绪容易放大、防备心比白天轻些"
+    elif hour < 8 or (hour == 8 and minute < 30):
+        circadian_week_note = "清晨刚醒不久，人还有点迷糊慢热"
+    elif wd == 4 and 17 <= hour < 23:
+        circadian_week_note = "周五傍晚到晚间，一周紧绷感松下来些"
+    elif wd == 6 and 20 <= hour < 23:
+        circadian_week_note = "周日晚间，隐约带点明天又要开工上课的收心感"
+
+    notes = [
+        note
+        for note in (sleep_note, cumulative_load_note, circadian_week_note)
+        if note
+    ][:2]
+    rendered = ("此刻身心底色：" + "；".join(notes)) if notes else None
+    return SomaticRhythmSnapshot(
+        sleep_note=sleep_note,
+        cumulative_load_note=cumulative_load_note,
+        circadian_week_note=circadian_week_note,
+        rendered_clause=rendered,
+    )
+
+
 __all__ = [
     "EmbodiedFrictionSnapshot",
+    "SomaticRhythmSnapshot",
     "extract_live_shareable_photo_hints",
     "project_embodied_friction",
+    "project_somatic_rhythm_texture",
 ]

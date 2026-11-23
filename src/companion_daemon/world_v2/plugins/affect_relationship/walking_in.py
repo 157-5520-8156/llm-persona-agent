@@ -176,6 +176,30 @@ def _strip_superseded_silence_wait_clauses(
     return text if isinstance(text, str) else ""
 
 
+_PRIVATE_IMPRESSION_FOREGROUND_MAX_AGE_DAYS = 14.0
+_PRIVATE_IMPRESSION_STAGE_CHANGE_MAX_AGE_DAYS = 21.0
+
+
+def _is_private_impression_stale(
+    entry: Mapping[str, object],
+    logical_time: datetime | None,
+) -> bool:
+    """Read-only foreground working-memory recency fade for unrefreshed private impressions."""
+    if logical_time is None:
+        return False
+    imp_ts = _instant(
+        entry.get("last_supported") or entry.get("updated_at") or entry.get("first_seen")
+    )
+    if imp_ts is None:
+        return False
+    max_days = (
+        _PRIVATE_IMPRESSION_STAGE_CHANGE_MAX_AGE_DAYS
+        if entry.get("expiry_condition") == "until_relationship_stage_changes"
+        else _PRIVATE_IMPRESSION_FOREGROUND_MAX_AGE_DAYS
+    )
+    return (logical_time - imp_ts).total_seconds() > max_days * 86_400.0
+
+
 def _walking_in_impression(
     impressions: object,
     logical_time: datetime | None = None,
@@ -192,6 +216,8 @@ def _walking_in_impression(
             continue
         status = entry.get("status")
         if status not in {None, "active"}:
+            continue
+        if _is_private_impression_stale(entry, logical_time):
             continue
         summary = entry.get("reflection_summary")
         if not (isinstance(summary, str) and summary.strip()):
@@ -234,22 +260,85 @@ _AFFECT_CN_LABELS: dict[str, str] = {
     "relief": "释然/松口气",
     "curiosity": "好奇/挂念",
 }
-_AFFECT_FELT_TEXTURE: dict[str, tuple[str, str]] = {
-    "hurt": ("轻度委屈余波", "较强委屈余波"),
-    "anger": ("轻度恼火余波", "较强恼火余波"),
-    "sadness": ("轻度低落余波", "较强低落余波"),
-    "loneliness": ("轻度孤单余波", "较强孤单余波"),
-    "anxiety": ("轻度不安余波", "较强不安余波"),
-    "resentment": ("轻度闷气余波", "较强闷气余波"),
-    "guilt": ("轻度愧疚余波", "较强愧疚余波"),
-    "jealousy": ("轻度吃味余波", "较强吃味余波"),
-    "embarrassment": ("轻度窘迫余波", "较强窘迫余波"),
-    "boredom": ("轻度无聊倦怠", "较强无聊倦怠"),
-    "warmth": ("轻度暖意余波", "较强暖意余波"),
-    "joy": ("轻度愉悦余波", "较强愉悦余波"),
-    "relief": ("轻度松气余波", "较强释然余波"),
-    "curiosity": ("轻度好奇兴致", "较强好奇挂念"),
+_AFFECT_FELT_TEXTURE_3TIER: dict[str, tuple[str, str, str]] = {
+    "hurt": (
+        "心里微微发酸，有点委屈",
+        "胸口发闷发酸，委屈很明显",
+        "心里酸胀得厉害，委屈快压不住",
+    ),
+    "anger": (
+        "心头有点冒火，不太痛快",
+        "火气顶在心口，明显恼火",
+        "气得心口发紧发烫，火气很冲",
+    ),
+    "sadness": (
+        "心里有点发沉，兴致偏低",
+        "胸口沉甸甸的，明显低落难受",
+        "整个人沉得发空，难过压在心头散不开",
+    ),
+    "loneliness": (
+        "心里有点空落落的，想找人说说话",
+        "空落感挺明显，孤单挂在心头",
+        "心里空得发紧，孤单和想念都很重",
+    ),
+    "anxiety": (
+        "心里微微悬着，不太踏实",
+        "心口揪着发紧，明显焦灼不安",
+        "心里绷得很紧，焦躁不安难以落定",
+    ),
+    "resentment": (
+        "心里闷着点气，不太顺心",
+        "胸口憋着一股闷气，明显郁结",
+        "心里堵得发沉，积着很重的闷气放不下",
+    ),
+    "guilt": (
+        "心里有点过意不去，微感愧疚",
+        "心里挂着愧疚，明显觉得亏欠",
+        "心里沉甸甸地发紧，愧疚感很重",
+    ),
+    "jealousy": (
+        "心里微微有点不是滋味，隐约介意",
+        "心头酸溜溜地发紧，明显吃味介意",
+        "心里酸涩得压不住，吃味和在意都很重",
+    ),
+    "embarrassment": (
+        "脸颊微微发热，有点不好意思",
+        "耳根发烫，明显窘迫放不下",
+        "浑身都不自在得发烫，窘迫感很强",
+    ),
+    "boredom": (
+        "手头提不起什么劲，略感无聊",
+        "人懒洋洋地发蔫，明显无聊倦怠",
+        "整个人彻底蔫着提不起劲，无聊得发慌",
+    ),
+    "warmth": (
+        "心里微微发暖，觉得挺熨帖",
+        "胸口暖融融的，暖意很明显",
+        "心里满溢着踏实的暖意，整个人都松软下来",
+    ),
+    "joy": (
+        "嘴角微微想翘，心里轻快",
+        "心里亮堂雀跃，开心很明显",
+        "高兴得心里直冒亮光，轻快雀跃几乎藏不住",
+    ),
+    "relief": (
+        "肩膀微微松了点，轻舒一口气",
+        "心里石头落了地，明显松快释然",
+        "整个人彻底松弛下来，踏实释然感很强",
+    ),
+    "curiosity": (
+        "心里微微勾起了点兴致，想多看看",
+        "注意力被明显勾住，好奇挂在心头",
+        "满心都是按捺不住的兴致与好奇，特别想弄明白",
+    ),
 }
+# 2-tuple compatibility projection (subtle, vivid) while _felt_affect_experiential_gloss uses all 3 tiers.
+_AFFECT_FELT_TEXTURE: dict[str, tuple[str, str]] = {
+    dim: (tiers[0], tiers[1]) for dim, tiers in _AFFECT_FELT_TEXTURE_3TIER.items()
+}
+_POSITIVE_AFFECT_DIMS: frozenset[str] = frozenset(
+    {"warmth", "joy", "relief", "curiosity"}
+)
 _NEGATIVE_REGULATION_DIMS: frozenset[str] = frozenset(
     {
         "hurt",
@@ -414,6 +503,108 @@ def _extract_committed_material_regulation_evidences(
     return tuple(evidences)
 
 
+def _extract_recent_non_conflict_solo_experience_summary(
+    *,
+    recent_self_experiences: object = None,
+    recently_ended_activities: object = None,
+    logical_time: datetime | None = None,
+    actor_ref: str = "agent:companion",
+    window_hours: float = 6.0,
+) -> str | None:
+    """Return one concise factual summary of a recent committed non-conflict experience."""
+    cutoff = (
+        logical_time - timedelta(hours=window_hours)
+        if logical_time is not None
+        else None
+    )
+    candidates: list[tuple[datetime, str]] = []
+
+    def _scan(rows: Sequence[object]) -> None:
+        for row in rows:
+            if not isinstance(row, Mapping):
+                continue
+            if row.get("privacy_class") == "withhold":
+                continue
+            if row.get("epistemic_status") == "intended_not_completed":
+                continue
+            occ_dt = _instant(
+                row.get("occurred_to")
+                or row.get("settled_at")
+                or row.get("ended_at")
+                or row.get("completed_at")
+                or row.get("occurred_at")
+                or row.get("occurred_from")
+            )
+            if cutoff is not None and occ_dt is not None and occ_dt < cutoff:
+                continue
+            if logical_time is not None and occ_dt is not None and occ_dt > logical_time:
+                continue
+            raw_parts = row.get("participant_refs")
+            parts = tuple(
+                str(p).strip()
+                for p in (raw_parts if isinstance(raw_parts, (list, tuple)) else ())
+                if isinstance(p, str) and p.strip()
+            )
+            if parts and actor_ref not in parts:
+                continue
+            act_kind = str(
+                row.get("activity_kind")
+                or row.get("occurrence_kind")
+                or row.get("kind")
+                or ""
+            ).strip()
+            row_status = str(row.get("status") or "").strip()
+            text = str(
+                row.get("response_text")
+                or row.get("what_happened")
+                or row.get("summary")
+                or row.get("text")
+                or row.get("title")
+                or ""
+            ).strip()
+            if not text and isinstance(row.get("content"), Mapping):
+                text = str(row["content"].get("text") or "").strip()
+            if not text or _is_corrupted_sampling_text(text):
+                continue
+            if _is_sleep_completion_event(activity_kind=act_kind, text=text, status=row_status):
+                continue
+            if _is_conflict_distress_event(activity_kind=act_kind, text=text):
+                continue
+            clip = _clean_evidence_summary(text, max_chars=28).rstrip("，、。；;… ")
+            if not clip:
+                continue
+            ev_dt = occ_dt or logical_time or _instant("1970-01-01T00:00:00Z")
+            assert ev_dt is not None
+            candidates.append((ev_dt, clip))
+
+    if recent_self_experiences is not None:
+        _scan(
+            _material_entries({"experiences": recent_self_experiences}, "experiences")
+            if isinstance(recent_self_experiences, Mapping)
+            else (
+                recent_self_experiences
+                if isinstance(recent_self_experiences, Sequence)
+                and not isinstance(recent_self_experiences, (str, bytes))
+                else ()
+            )
+        )
+    if recently_ended_activities is not None:
+        _scan(
+            _material_entries({"activities": recently_ended_activities}, "activities")
+            if isinstance(recently_ended_activities, Mapping)
+            else (
+                recently_ended_activities
+                if isinstance(recently_ended_activities, Sequence)
+                and not isinstance(recently_ended_activities, (str, bytes))
+                else ()
+            )
+        )
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
+
+
 def project_living_emotion_regulation_cue(
     *,
     dim_peak: Mapping[str, int] | None = None,
@@ -426,9 +617,9 @@ def project_living_emotion_regulation_cue(
 ) -> str | None:
     """Strictly objective recent somatic/circadian context for affect evaluation (N10).
 
-    Grounded ONLY in committed sleep completion, committed NPC social company, or local
-    late-night clock time. Never asserts emotional outcomes, never emits Japanese corner brackets,
-    and never scripts feelings.
+    Grounded ONLY in committed sleep completion, committed NPC social company, committed
+    recent experience during warm/positive momentum, or local late-night clock time.
+    Never asserts emotional outcomes, never emits Japanese corner brackets, and never scripts feelings.
     """
     neg_peak = max(
         (
@@ -440,7 +631,18 @@ def project_living_emotion_regulation_cue(
         ),
         default=0,
     )
-    if dim_peak is not None and neg_peak < 1_500:
+    pos_peak = max(
+        (
+            val
+            for dim, val in (dim_peak or {}).items()
+            if str(dim) in _POSITIVE_AFFECT_DIMS
+            and isinstance(val, int)
+            and not isinstance(val, bool)
+        ),
+        default=0,
+    )
+    overall_peak = max(neg_peak, pos_peak)
+    if dim_peak is not None and overall_peak < 1_500:
         return None
     evidences: tuple[LivingRegulationEvidence, ...] = ()
     if regulation_context is not None and regulation_context.evidences:
@@ -467,9 +669,18 @@ def project_living_emotion_regulation_cue(
         if fact_clip:
             return f"刚才跟身边人待过一阵（{fact_clip}）"
         return "刚才跟身边人待过一阵"
+    if pos_peak >= 3_500 and neg_peak < 1_500:
+        recent_clip = _extract_recent_non_conflict_solo_experience_summary(
+            recent_self_experiences=recent_self_experiences,
+            recently_ended_activities=recently_ended_activities,
+            logical_time=logical_time,
+            actor_ref=actor_ref,
+        )
+        if recent_clip:
+            return f"刚才刚经历过（{recent_clip}）"
     if (
         logical_time is not None
-        and neg_peak >= 2_500
+        and overall_peak >= 2_500
         and is_late_night_rumination_hour(logical_time, local_timezone=local_timezone)
     ):
         return "眼下夜深还没睡"
@@ -500,10 +711,11 @@ def _felt_affect_experiential_gloss(
         return ""
     notes: list[str] = []
     for dim, val in ranked[:2]:
-        pair = _AFFECT_FELT_TEXTURE.get(dim)
-        if pair is None:
+        tiers = _AFFECT_FELT_TEXTURE_3TIER.get(dim)
+        if tiers is None:
             continue
-        notes.append(pair[1] if val >= 4500 else pair[0])
+        tier_idx = 2 if val >= 6500 else 1 if val >= 4200 else 0
+        notes.append(tiers[tier_idx])
     if not notes:
         return ""
     reg_cue: str | None = None

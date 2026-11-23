@@ -29,9 +29,9 @@ def _bp_intensity_label(raw_digits: str) -> str:
         return "极微"
     if value <= 2000:
         return "略微"
-    if value <= 4000:
+    if value < 4200:
         return "有些明显"
-    if value <= 6000:
+    if value < 6500:
         return "较明显"
     if value <= 8000:
         return "偏高"
@@ -160,6 +160,8 @@ def compact_affect_relationship_slices(mats: dict[str, object]) -> None:
         for _orig_idx, raw_imp in ordered_imp_rows:
             if not isinstance(raw_imp, dict):
                 deduped_imps.append(raw_imp)
+                continue
+            if _is_private_impression_stale(raw_imp, now_imp_dt):
                 continue
             refl = str(raw_imp.get("reflection_summary") or raw_imp.get("summary") or "").strip()
             if _is_corrupted_sampling_text(refl):
@@ -338,6 +340,8 @@ def _build_inner_continuity_narrative(
     seen_imp_heads: set[str] = set()
     for imp in _material_entries(materials, "private_impressions"):
         if not isinstance(imp, Mapping) or imp.get("privacy_class") == "withhold":
+            continue
+        if _is_private_impression_stale(imp, logical_dt):
             continue
         refl = str(imp.get("reflection_summary") or imp.get("summary") or "").strip()
         if not refl or _is_corrupted_sampling_text(refl):
@@ -635,6 +639,8 @@ def _build_attention_spotlight(
     for imp in _material_entries(materials, "private_impressions"):
         if not isinstance(imp, Mapping) or imp.get("privacy_class") == "withhold":
             continue
+        if _is_private_impression_stale(imp, spot_now):
+            continue
         refl = str(imp.get("reflection_summary") or imp.get("summary") or "").strip()
         if not refl or _is_corrupted_sampling_text(refl):
             continue
@@ -844,10 +850,12 @@ def _build_attention_spotlight(
 from .walking_in import (
     _AFFECT_CN_LABELS,
     _AFFECT_FELT_TEXTURE,
+    _AFFECT_FELT_TEXTURE_3TIER,
     _counterpart_reply_timeline,
     _extract_authored_relationship_note,
     _felt_affect_experiential_gloss,
     _is_corrupted_sampling_text,
+    _is_private_impression_stale,
     _silence_wait_superseded,
     _strip_superseded_silence_wait_clauses,
     _walking_in_impression,
@@ -944,6 +952,7 @@ __all__ = [
     "AffectRelationshipPlugin",
     "_AFFECT_CN_LABELS",
     "_AFFECT_FELT_TEXTURE",
+    "_AFFECT_FELT_TEXTURE_3TIER",
     "_bp_intensity_label",
     "_build_attention_spotlight",
     "_build_inner_continuity_narrative",

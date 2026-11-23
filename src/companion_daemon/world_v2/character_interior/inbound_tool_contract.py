@@ -22,6 +22,7 @@ from .inbound_appraisal_wire import AppraisalDraftWire
 from .local_schema_references import expand_local_schema_references, factor_local_schema_references
 from ..present_prompt import (
     SLIM_CONSIDER_KEYS,
+    attach_hitchhiked_relationship_residue,
     compact_gate_recall_instruction,
     compile_slim_consider_payload,
     compile_slim_interior_envelope,
@@ -745,7 +746,14 @@ def expand_atomic_slim_payload(
         raise ValueError("atomic slim result_kind is missing or unavailable")
     extras = set(value) - _ATOMIC_SLIM_TRANSPORT_KEYS
     if extras:
-        allowed_outer_slim = SLIM_CONSIDER_KEYS | {"collect_sticker", "collect_stickers"}
+        allowed_outer_slim = SLIM_CONSIDER_KEYS | {
+            "collect_sticker",
+            "collect_stickers",
+            "plan_response",
+            "life_intent",
+            "deltas",
+            "suggested_deltas",
+        }
         if kind != "decision" or not (extras <= allowed_outer_slim):
             raise ValueError("atomic slim transport envelope is ambiguous")
     payload_json = value.get("payload_json")
@@ -819,6 +827,7 @@ def expand_atomic_slim_payload(
                 'payload_json 缺少必填数组键 "messages"（发送气泡请写数组，保持沉默请显式写 "messages": []，宿主不会替你补写）。'
             )
         raise ValueError("atomic slim decision carrier must be one slim consider object")
+    compiled = attach_hitchhiked_relationship_residue(compiled, authored=payload)
     return {"result_kind": "decision", **compiled}
 def _atomic_slim_tool_description(*, recall_allowed: bool, include_stance: bool = False) -> str:
     stance_prefix = "my_state, my_stance, " if include_stance else ""

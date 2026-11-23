@@ -207,14 +207,14 @@ def cache_ordered_background_material(material: dict[str, object]) -> dict[str, 
                 "planned_activities",
                 "pending_world_occurrences",
                 "appraisals",
-                "affect",
                 "biographical_context",
                 "automatic_prefetch",
                 "selected_recall",
-                "我最近留下的",
-                "lived_moment",
                 "day_sheet",
                 "situation",
+                "affect",
+                "我最近留下的",
+                "lived_moment",
                 "advisories",
                 "since_he_last_spoke",
                 "logical_time",
@@ -299,7 +299,6 @@ def cache_ordered_inbound_material(material: dict[str, object]) -> dict[str, obj
                     (
                         "photos_i_shared",
                         "moments_i_can_share",
-                        "affect",
                         "pending_world_occurrences",
                         "recently_ended_activities",
                         "current_activities",
@@ -307,8 +306,9 @@ def cache_ordered_inbound_material(material: dict[str, object]) -> dict[str, obj
                         "biographical_context",
                         "remembered_material",
                         "automatic_prefetch",
-                        "situation",
                         "day_sheet",
+                        "situation",
+                        "affect",
                         "我最近留下的",
                         "since_he_last_spoke",
                         "logical_time",
@@ -1355,6 +1355,27 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
                             else:
                                 annotated_perc.append(pitem)
                         mats["perception"] = annotated_perc
+            # Keep decaying affect strictly after static/semi-static slim4 slices
+            # (biographical_context has logical_at stripped on slim4, day_sheet & remembered_material are static).
+            mats = _tail(
+                mats,
+                (
+                    "pending_world_occurrences",
+                    "recently_ended_activities",
+                    "current_activities",
+                    "planned_activities",
+                    "automatic_prefetch",
+                    "situation",
+                    "affect",
+                    "我最近留下的",
+                    "since_he_last_spoke",
+                    "logical_time",
+                    "advisories",
+                    "lived_moment",
+                    "conversation",
+                    "recent_dialogue",
+                ),
+            )
             snap_copy["materials"] = mats
         result["inner_life_snapshot"] = snap_copy
     from .fuzzy_trace_hygiene import enforce_single_place_slim4_hygiene

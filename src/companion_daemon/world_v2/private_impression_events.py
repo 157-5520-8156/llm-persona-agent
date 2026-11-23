@@ -1,5 +1,5 @@
 from __future__ import annotations
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
 import json
@@ -19,6 +19,31 @@ _ALLOWED_EVIDENCE_TYPES = {
     "active_plan",
     "clock_observation",
 }
+def select_reflection_existing_impressions(
+    active_impressions: Sequence[Any],
+    *,
+    oldest_count: int = 3,
+    newest_count: int = 6,
+) -> list[Any]:
+    """Deterministic deduped union of oldest + newest active impressions in chronological order.
+
+    Exposes the oldest stale entries (oldest_count=3) to private_impression_reflection so the
+    character can naturally release/consolidate them, while retaining newest_count=6 (a strict
+    superset of legacy [-6:]) so cold replay of every committed historical PrivateImpressionAccepted
+    event referencing index -6 remains 100% valid.
+    """
+    items = list(active_impressions)
+    if len(items) <= oldest_count + newest_count:
+        return items
+    selected: list[Any] = []
+    seen_ids: set[str] = set()
+    for item in (*items[:oldest_count], *items[-newest_count:]):
+        iid = str(getattr(item, "impression_id", id(item)))
+        if iid in seen_ids:
+            continue
+        seen_ids.add(iid)
+        selected.append(item)
+    return selected
 @dataclass(frozen=True, slots=True)
 class PrivateImpressionReflectionBinding:
     source_ref: str
@@ -109,14 +134,16 @@ def offered_private_impression_reflection_bindings(
             "experience",
             experience.origin.accepted_event_ref,
         )
-    impressions = [
-        item
-        for item in getattr(projection, "private_impressions")
-        if item.status == "active"
-        and item.subject_ref == subject_ref
-        and item.origin is not None
-    ][-6:]
-    for impression in reversed(impressions):
+    impressions = select_reflection_existing_impressions(
+        [
+            item
+            for item in getattr(projection, "private_impressions")
+            if item.status == "active"
+            and item.subject_ref == subject_ref
+            and item.origin is not None
+        ]
+    )
+    for impression in impressions:
         add(
             f"private-impression:{impression.impression_id}",
             "existing_impression",

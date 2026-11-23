@@ -323,6 +323,43 @@ def _has_active_media_request_or_display(
                 elif event_type == "DeclaredDisplayWithdrawn":
                     live_displays = False
     return False, live_displays
+_DECLINE_TIMEZONE_BUFFER = timedelta(days=2)
+_RECENT_ATTEMPT_QUERY_LIMIT = 512
+_DRAW_FALLBACK_SCAN_LIMIT = 64
+def _parse_media_selection_attempt_payload(
+    event: object,
+) -> tuple[object, datetime] | None:
+    ev_time = getattr(event, "logical_time", None)
+    if not isinstance(ev_time, datetime):
+        return None
+    event_id = getattr(event, "event_id", None)
+    payload_hash = getattr(event, "payload_hash", None)
+    cache_key = (
+        (event_id, payload_hash)
+        if isinstance(event_id, str) and isinstance(payload_hash, str)
+        else None
+    )
+    if cache_key is not None:
+        with _PAYLOAD_CACHE_LOCK:
+            cached = _ATTEMPT_PAYLOAD_CACHE.get(cache_key)
+            if cached is not None:
+                _ATTEMPT_PAYLOAD_CACHE.move_to_end(cache_key)
+                return cached
+    payload_json = getattr(event, "payload_json", None)
+    if not isinstance(payload_json, str):
+        return None
+    from .media_selection_attempt import MediaSelectionAttemptRecordedPayload
+    try:
+        payload = MediaSelectionAttemptRecordedPayload.model_validate_json(payload_json)
+    except ValueError:
+        return None
+    parsed = (payload, ev_time)
+    if cache_key is not None:
+        with _PAYLOAD_CACHE_LOCK:
+            _ATTEMPT_PAYLOAD_CACHE[cache_key] = parsed
+            while len(_ATTEMPT_PAYLOAD_CACHE) > _MAX_PAYLOAD_CACHE:
+                _ATTEMPT_PAYLOAD_CACHE.popitem(last=False)
+    return parsed
 def active_declined_candidate_revisions(
     projection: object,
     *,
@@ -335,6 +372,14 @@ def active_declined_candidate_revisions(
     ``MediaSelectionAttemptRecorded`` timestamp, bypassed when she asks to
     consider sharing media (``her_media_request``) or opens a live recipient
     display intent (``DeclaredDisplayRecorded``) for private/personal photos.
+
+    ``MediaSelectionAttemptRecorded`` is DELIBERATION-class and is therefore
+    absent from ``projection.committed_world_event_refs`` on real ledgers.
+    Timestamps are resolved directly from deliberation events via
+    ``ledger.recent_events_by_type`` (with a timezone-safe lookback buffer),
+    falling back to ``committed_world_event_refs`` (synthetic tests and
+    ``RandomDrawRecorded`` causation refs) when ``recent_events_by_type`` is
+    unavailable.
     """
     raw_declined: list[tuple[str, int]] = []
     for item in getattr(projection, "media_declined_candidate_revisions", ()) or ():
@@ -356,59 +401,121 @@ def active_declined_candidate_revisions(
     }
     declined_at_map: dict[tuple[str, int], datetime] = {}
     latest_attempt_ref_at: datetime | None = None
+    recent_query_complete = False
+    recent_by_type = getattr(ledger, "recent_events_by_type", None)
+    if callable(recent_by_type) and isinstance(at, datetime):
+        query_since = at - max(cooldown, timedelta(0)) - _DECLINE_TIMEZONE_BUFFER
+        recent_attempts = recent_by_type(
+            event_types=frozenset({"MediaSelectionAttemptRecorded"}),
+            since=query_since,
+            limit=_RECENT_ATTEMPT_QUERY_LIMIT,
+        )
+        recent_query_complete = len(recent_attempts) < _RECENT_ATTEMPT_QUERY_LIMIT
+        for ev in recent_attempts:
+            parsed = _parse_media_selection_attempt_payload(ev)
+            if parsed is None:
+                continue
+            payload, ev_time = parsed
+            if ev_time > at or getattr(payload, "outcome", None) != "declined":
+                continue
+            for cand in getattr(payload, "candidates", ()) or ():
+                key = (cand.candidate_id, cand.entity_revision)
+                prev = declined_at_map.get(key)
+                if prev is None or ev_time > prev:
+                    declined_at_map[key] = ev_time
     lookup = getattr(ledger, "lookup_event_commit", None)
     committed_refs = getattr(projection, "committed_world_event_refs", ()) or ()
-    attempt_refs = lookup_all(
-        committed_refs, "event_type", "MediaSelectionAttemptRecorded"
-    )
-    for ref in attempt_refs:
-        ref_time = getattr(ref, "logical_time", None)
-        if isinstance(ref_time, datetime):
-            if latest_attempt_ref_at is None or ref_time > latest_attempt_ref_at:
-                latest_attempt_ref_at = ref_time
-        if not callable(lookup):
-            continue
-        event_id = getattr(ref, "event_id", None)
-        payload_hash = getattr(ref, "payload_hash", None)
-        if not isinstance(event_id, str) or not isinstance(payload_hash, str):
-            continue
-        cache_key = (event_id, payload_hash)
-        with _PAYLOAD_CACHE_LOCK:
-            cached = _ATTEMPT_PAYLOAD_CACHE.get(cache_key)
-            if cached is not None:
-                _ATTEMPT_PAYLOAD_CACHE.move_to_end(cache_key)
-        if cached is not None:
-            payload, ev_time = cached
-        else:
+    if not recent_query_complete:
+        attempt_refs = lookup_all(
+            committed_refs, "event_type", "MediaSelectionAttemptRecorded"
+        )
+        for ref in attempt_refs:
+            ref_time = getattr(ref, "logical_time", None)
+            if isinstance(ref_time, datetime) and (at is None or ref_time <= at):
+                if latest_attempt_ref_at is None or ref_time > latest_attempt_ref_at:
+                    latest_attempt_ref_at = ref_time
+            if not callable(lookup):
+                continue
+            event_id = getattr(ref, "event_id", None)
+            payload_hash = getattr(ref, "payload_hash", None)
+            if not isinstance(event_id, str) or not isinstance(payload_hash, str):
+                continue
             located = lookup(event_id)
             if located is None or located[0].payload_hash != payload_hash:
                 continue
-            from .media_selection_attempt import MediaSelectionAttemptRecordedPayload
-            try:
-                payload = MediaSelectionAttemptRecordedPayload.model_validate_json(
-                    located[0].payload_json
-                )
-            except ValueError:
+            parsed = _parse_media_selection_attempt_payload(located[0])
+            if parsed is None:
                 continue
-            ev_time = located[0].logical_time
-            with _PAYLOAD_CACHE_LOCK:
-                _ATTEMPT_PAYLOAD_CACHE[cache_key] = (payload, ev_time)
-                while len(_ATTEMPT_PAYLOAD_CACHE) > _MAX_PAYLOAD_CACHE:
-                    _ATTEMPT_PAYLOAD_CACHE.popitem(last=False)
-        if payload.outcome != "declined":
-            continue
-        if not isinstance(ev_time, datetime):
-            continue
-        for cand in payload.candidates:
-            key = (cand.candidate_id, cand.entity_revision)
-            prev = declined_at_map.get(key)
-            if prev is None or ev_time > prev:
-                declined_at_map[key] = ev_time
+            payload, ev_time = parsed
+            if (at is not None and ev_time > at) or getattr(payload, "outcome", None) != "declined":
+                continue
+            for cand in getattr(payload, "candidates", ()) or ():
+                key = (cand.candidate_id, cand.entity_revision)
+                prev = declined_at_map.get(key)
+                if prev is None or ev_time > prev:
+                    declined_at_map[key] = ev_time
+        if not attempt_refs and isinstance(at, datetime):
+            draw_refs = lookup_all(committed_refs, "event_type", "RandomDrawRecorded")
+            if callable(lookup) and draw_refs:
+                oldest_scanned_draw_at: datetime | None = None
+                for ref in reversed(draw_refs[-_DRAW_FALLBACK_SCAN_LIMIT:]):
+                    ref_time = getattr(ref, "logical_time", None)
+                    if isinstance(ref_time, datetime):
+                        if ref_time > at:
+                            continue
+                        if oldest_scanned_draw_at is None or ref_time < oldest_scanned_draw_at:
+                            oldest_scanned_draw_at = ref_time
+                    ref_event_id = getattr(ref, "event_id", None)
+                    if not isinstance(ref_event_id, str):
+                        continue
+                    located_draw = lookup(ref_event_id)
+                    if located_draw is None:
+                        continue
+                    try:
+                        draw_payload = located_draw[0].payload()
+                    except Exception:
+                        continue
+                    attempt_id = (
+                        draw_payload.get("attempt_id")
+                        if isinstance(draw_payload, dict)
+                        else None
+                    )
+                    if not isinstance(attempt_id, str) or not attempt_id.startswith("media-selection:"):
+                        continue
+                    located_attempt = lookup("event:media-selection-attempt:" + attempt_id)
+                    if located_attempt is None:
+                        continue
+                    parsed = _parse_media_selection_attempt_payload(located_attempt[0])
+                    if parsed is None:
+                        continue
+                    payload, ev_time = parsed
+                    if ev_time > at or getattr(payload, "outcome", None) != "declined":
+                        continue
+                    for cand in getattr(payload, "candidates", ()) or ():
+                        key = (cand.candidate_id, cand.entity_revision)
+                        prev = declined_at_map.get(key)
+                        if prev is None or ev_time > prev:
+                            declined_at_map[key] = ev_time
+                if (
+                    isinstance(oldest_scanned_draw_at, datetime)
+                    and (at - oldest_scanned_draw_at) >= cooldown
+                ):
+                    latest_attempt_ref_at = oldest_scanned_draw_at
+            elif not callable(lookup) and draw_refs:
+                for ref in draw_refs:
+                    ref_time = getattr(ref, "logical_time", None)
+                    if isinstance(ref_time, datetime) and ref_time <= at:
+                        if latest_attempt_ref_at is None or ref_time > latest_attempt_ref_at:
+                            latest_attempt_ref_at = ref_time
     active: set[tuple[str, int]] = set()
     for cid, rev in raw_declined:
         if live_display and candidate_privacy.get(cid) in {"personal", "private"}:
             continue
-        declined_at = declined_at_map.get((cid, rev)) or latest_attempt_ref_at
+        declined_at = declined_at_map.get((cid, rev))
+        if declined_at is None:
+            if recent_query_complete and isinstance(at, datetime):
+                continue
+            declined_at = latest_attempt_ref_at
         if isinstance(declined_at, datetime) and isinstance(at, datetime) and (at - declined_at) >= cooldown:
             continue
         active.add((cid, rev))

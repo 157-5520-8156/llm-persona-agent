@@ -746,7 +746,7 @@ class AffectProposalCompiler:
                 continue
             after = selected_target[1]
             delta = after - before
-            target_half_life = select_decay_half_life(after)
+            target_half_life = select_decay_half_life(after, dimension=component.dimension)
             updated_decay_profile = (
                 AffectDecayProfileProjection(
                     kind=component.decay_profile.kind,
@@ -804,7 +804,7 @@ class AffectProposalCompiler:
                 )
                 new_half_life = max(
                     template_component.decay_profile.half_life_seconds,
-                    select_decay_half_life(new_intensity),
+                    select_decay_half_life(new_intensity, dimension=new_dim),
                 )
                 new_decay_profile = (
                     AffectDecayProfileProjection(
