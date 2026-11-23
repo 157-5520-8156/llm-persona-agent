@@ -138,6 +138,25 @@ class DayOpenLifeWorker:
             payload_hash=digest,
             source_refs=sources,
         )
+        from .day_open_life_intent_runtime import format_day_open_advisory_context_note
+        base_context_note = (
+            ("You asked to reconsider now. " if reconsideration_ref else
+             "One owned activity has ended. " if completion_source else
+             "Decide how to spend your own time. ")
+            + ("Use plan_management to continue, revise or end an exact offered Plan, or choose new intentions (1..8 across the coming stretch of your day), no_op or reconsider. An ending does not require recreating your agenda. "
+               if payload.get("plan_management") else "Choose an agenda of 1..8 own intentions across the coming stretch of your day (whether errands, going out, personal hobbies/self-care, social time, or quiet downtime), no_op or reconsider. ")
+            + "New intentions leave other Plans unchanged. Plans do not establish execution, presence, success or a message. Routine does not establish an appointment or outcome. "
+            + ("The previous activity was abandoned, not completed. "
+               if completion_source and completion_source.terminal_kind == "abandoned" else "")
+            + self._prior_intention_note(completion_source)
+        )
+        advisory_budget = max(0, 1_024 - len(base_context_note))
+        advisory_note = format_day_open_advisory_context_note(
+            projection=projection,
+            actor_ref=self.actor_ref,
+            max_chars=advisory_budget,
+        )
+        full_context_note = (base_context_note + advisory_note)[:1_024]
         return InteriorOpportunity(
             inner_turn_ref=identity.opportunity_ref,
             opportunity_ref=identity.opportunity_ref,
@@ -154,17 +173,7 @@ class DayOpenLifeWorker:
                 created_at=wake.logical_time,
                 merge_key=day_ref if completion_source or reconsideration_ref else day,
             ),
-            context_note=(
-                ("You asked to reconsider now. " if reconsideration_ref else
-                 "One owned activity has ended. " if completion_source else
-                 "Decide how to spend your own time. ")
-                + ("Use plan_management to continue, revise or end an exact offered Plan, or choose new intentions (1..8 across the coming stretch of your day), no_op or reconsider. An ending does not require recreating your agenda. "
-                   if payload.get("plan_management") else "Choose an agenda of 1..8 own intentions across the coming stretch of your day (whether errands, going out, personal hobbies/self-care, social time, or quiet downtime), no_op or reconsider. ")
-                + "New intentions leave other Plans unchanged. Plans do not establish execution, presence, success or a message. Routine does not establish an appointment or outcome. "
-                + ("The previous activity was abandoned, not completed. "
-                   if completion_source and completion_source.terminal_kind == "abandoned" else "")
-                + self._prior_intention_note(completion_source)
-            ),
+            context_note=full_context_note,
         )
     def _recover(self, attempt):
         opportunity = attempt.opportunity

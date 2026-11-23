@@ -9,10 +9,13 @@ from zoneinfo import ZoneInfo
 from threading import RLock
 from .day_open_life_intent_runtime import (
     COUNTERPART_WORLD_LEAD_NOTE,
+    extract_active_aspirations,
     extract_counterpart_world_leads,
 )
 from .life_context import read_life_source
+from .life_development_capability import compute_recent_7d_distribution
 from .lived_story import StoryAnchor, anchor_catalog, navigation_privacy_floors
+from .shanghai_weather import get_shanghai_weather_summary
 from .world_outlook_request import (
     PRESENTATION_GUIDE, RESPONSE_REFERENCE_CONTRACT, decode_outlook_request,
     ERROR_FEEDBACK_CONTRACT, decode_outlook_response, encode_outlook_request,
@@ -188,13 +191,11 @@ Organize persistent, intersecting life storylines and high-stakes external oppor
    • **杜绝零信息量流水账**：无论是 `environment` 机会还是 `planning` 槽位的 `event_text`，都必须包含具体可见的变动、人物动态、课程/活动实质内容或生活小事件；严禁生成“食堂一楼晚间供应正常”“走廊有同学路过”“教室按时开讲”这类白开水报时播报。
    • 区分“一次性背景路人”与“真正进入她生活的新人物”：`npc_capabilities` 中若某个 `npc:open-life-npc:*` 只是擦肩而过的无名路人，不必硬凑主线；但如果该人物已经在近期经历或关系里形成真实反复交集、共同事务或阶段性纽带（如新结识的朋友、社团搭子、实习导师、同事、合租室友等），**完全允许且鼓励**将其自然纳入长期故事线与机会节点，让角色的人际世界能随求学、实习、求职与搬家真实生长，绝不把她一辈子锁死在最初的一两位初始熟人身上！
    • 当某条故事线是从当前人生阶段自然展开的新切面、与 `history_offer` 里的旧背景日程无直接因果继承时，该 `thread` 的 `history_anchors` 应设为空列表 `[]`，不要为了凑锚点而把故事线强行绑在旧日程上；一旦线程绑定了 `history_anchors` 或机会关联了 NPC，对应 `opportunity.execution.privacy_class` 必须至少为 `"personal"`（若锚点或 NPC 为 `"private"` 则用 `"private"`），切勿因写成 `"shareable"` 触发校验失败。
-   • 未被本轮变化影响的既有故事线可使用 `{"retain_thread_id":"<thread_id>"}` 保留；但当某条旧故事线已经连续多轮原地打转、关键截止节点已过、或同类机会反复失效作废时，**不要惯性顺延重排同一幕戏，也不要机械永久 `retain`**——本轮即便 `world_changes` 未直接点名该旧线，也完全允许在 `revise` 时主动将其转为 `paused`（沉淀）或 `closed`（体面结案，下一轮即可退场腾位），并自然孵化 1–2 条全新切面的生活线、个人兴趣/审美体验线、校外城市探索线或新人际线（如看展、逛老街/独立书店、兴趣圈朋友、兼职/实习、城市探店等），让世界保持真实的新陈代谢！若某个 `world_changes` 连锁推进了多条相关故事线，务必把所有实际修改的 `thread_id` 一并写入对应 `change_responses[*].thread_refs`！
-3. 从真实人生坐标、个人心愿与既有经历中自然推演多维长线（拒绝套路化模板与“校园内循环”）：根据 `biographical_context`、`configured_companion_identity`、`active_aspirations`、`counterpart_world_leads`（若存在）与 `realized_story_history` 中真实的身份处境、个人兴趣心愿、身边熟人网络与在途事务，自然生长出相互交织的长期故事线（`threads`，上限 8 条）：
-   • `counterpart_world_leads`（若存在）仅提供对方聊起过的书/影/去处/建议与共同畅想等低干扰客观线索，不构成事实证明或行动指令——是否让这些线索自然融入她离线世界的偶发情境，完全视生活脉络而定，且绝不预设她是否去看、去逛、采纳、婉拒或忘了。
-   • **拓宽空间半径（走出宿舍—食堂—教室四点一线）**：不要把全部故事线与机会都困在校内与旧书店；结合上海本地真实大学生的生活节奏，自然穿插走出校门的城市生活切面（周末市区美术馆/独立书店/公园散步、地铁见闻、和朋友临时探店聚餐或看电影、网购/快递小插曲、校外兴趣小组或志愿者/实习探索），并让已有的具名熟人 NPC 有更多真实具体的邀约与来往。
-   • 冷暖色调大致一比一均衡（拒绝全苦瓜局，但也不写死固定配额）：命运机负责把控她人生阶段的大事件与中长期脉络。活跃故事线（`threads`）整体应保持冷暖相济、大致约 1:1 的自然平衡（随近况呼吸浮动，不机械硬卡数量），绝不能把所有故事线全写成生存危机、家庭重压或人际决裂的“全苦瓜局”：
-     - 冷线（现实摩擦与牵挂）：如家中长辈病后复查与医药开销牵挂、生活费或兼职排班压力、学业/评优中的现实竞争与室友/社团人际摩擦；
-     - 暖线（生活盼头与想做的小事）：如从勤工助学或生活费里一点点攒钱想买件喜欢已久的小物件/新衣服或完成一件心心念念的小事、和投缘的朋友筹划一次周末看展/短途出游/市区探店、投入一个自己真正感兴趣的摄影/读书会/社团小企划、或是既有矛盾缓和后的关系回暖与阶段性小收获。
+   • 未被本轮变化影响的既有故事线可使用 `{"retain_thread_id":"<thread_id>"}` 保留；但当某条旧故事线已经连续多轮原地打转、关键截止节点已过、或同类机会反复失效作废时，**不要惯性顺延重排同一幕戏，也不要机械永久 `retain`**——本轮即便 `world_changes` 未直接点名该旧线，也完全允许在 `revise` 时主动将其转为 `paused`（沉淀）或 `closed`（体面结案，下一轮即可退场腾位），并自然孵化 1–2 条全新切面的日常线、兴趣线、城市空间线或新人际线，让世界保持真实的新陈代谢！若某个 `world_changes` 连锁推进了多条相关故事线，务必把所有实际修改的 `thread_id` 一并写入对应 `change_responses[*].thread_refs`！
+3. 从真实人生坐标、个人心愿与既有经历中自然推演多维长线（拒绝套路化模板与单调内循环）：根据 `biographical_context`、`configured_companion_identity`、`active_aspirations`、`counterpart_world_leads`（若存在）、`recent_7d_distribution`、`ambient_weather`（若存在）与 `realized_story_history` 中真实的身份处境、个人心愿、身边熟人网络与在途事务，自然生长出相互交织的长期故事线（`threads`，上限 8 条）：
+   • `counterpart_world_leads`（若存在）仅提供对方聊起过的低干扰客观线索，不构成事实证明或行动指令——是否让这些线索自然融入她离线世界的偶发情境，完全视生活脉络而定，且绝不预设她是否采纳、婉拒或忘了。
+   • **空间半径与联系介质（对照 `recent_7d_distribution` 保持全谱生活）**：参考 `recent_7d_distribution` 中近 7 天在地点范围（`location_scope_ratios`）、社交形态（`social_shape_ratios`）、情绪效价分布（`affect_valence_7d`）与活跃故事线停滞度（`thread_staleness`）上的客观结构统计，避免长期锁死在单一空间、单一社交对象或单一基调里；可自然使用已授权的校内外及城市公共空间，并严格遵守每个 NPC 在 `npc_capabilities` 中标注的 `contact_mode`——当某位人物的 `contact_mode` 为 `"remote_only"` 时，其自身生活仍留在所在地，与主角的往来仅通过远程联系或寄递等方式发生，不可写成随手偶遇碰面。
+   • **冷暖全谱均衡（不设固定配额，不写死题材）**：活跃故事线（`threads`）与机会节点应覆盖现实生活的完整光谱——既包含客观摩擦、资源约束、关系张力与待解变数，也包含日常松弛、好奇探索、阶段盼头与人际回暖——随 `recent_7d_distribution` 与真实处境自然呼吸，不滑向持续单调的负面苦情或同质化循环。
    • 故事线新陈代谢与跨月长尾伏笔（`open` / `paused` / `closed`）：故事线应当有呼吸与代谢。已水落石出、节点过去或告一段落的线程应及时转为 `closed`（不要靠无限延期维持悬念），为新长出的生活切面腾出空间；经历分歧、冷战、断联或阶段性搁置的线程可设为 `paused`（沉淀期），不必在 30 天近期窗口内高频催逼，而是将后续转机留在跨月/跨季度的 `long_term` 阶段，待日后时机成熟再通过 `history_offer`（如久别偶遇、旧事重提、换季/新阶段节点）自然触发重逢或后续发展。
 4. 真实人事质感与跨线连锁（拒绝温吞客套）：
    • 严禁让外部事件和 NPC 变成“句句留退路的客套工具人”：“不预设主角决定”是指不在文本里替她写“她已经答应/她心里怎么想”，绝不是让 NPC 说话句句带免责声明！
@@ -1457,6 +1458,20 @@ class WorldOutlookRuntime:
             actor_ref=self.actor_ref,
             limit=8,
         )
+        active_aspirations = extract_active_aspirations(
+            projection=projection,
+            actor_ref=self.actor_ref,
+            limit=8,
+        )
+        recent_7d_distribution = compute_recent_7d_distribution(
+            projection=projection,
+            actor_ref=self.actor_ref,
+            manifest=manifest,
+            outlook_view=view,
+            story_history=story,
+            logical_time=now,
+        )
+        shanghai_weather = get_shanghai_weather_summary()
         packet = {
             "contract": "world-outlook-request.1",
             "error_feedback_contract": ERROR_FEEDBACK_CONTRACT,
@@ -1475,6 +1490,12 @@ class WorldOutlookRuntime:
             "history_material": history,
             "history_offer": history_offer.model_dump(mode="json"),
             "realized_story_history": story,
+            "recent_7d_distribution": recent_7d_distribution,
+            **({"ambient_weather": {
+                "authority": "advisory_physical_coordinate_only",
+                "location": "Shanghai",
+                "summary": shanghai_weather,
+            }} if shanghai_weather else {}),
             **({"world_changes": world_changes}
                if self._rolling_planning else {}),
             "world_context": _outlook_presentation_context(context) if self._rolling_planning else context,
@@ -1493,19 +1514,7 @@ class WorldOutlookRuntime:
                 "keep_offered": self._origin_head_is_current(prior_head),
                 "authority": "technical_review_status_not_world_fact"}} if self._source_critic is not None else {}),
             **({"configured_companion_identity": self._identity_source} if self._identity_source else {}),
-            **({"active_aspirations": [
-                {
-                    "aspiration_id": a.aspiration_id,
-                    "kind": a.values.kind,
-                    "title": a.values.title,
-                    "detail": a.values.detail,
-                }
-                for a in getattr(projection, "aspirations", ())
-                if getattr(a, "actor_ref", None) == self.actor_ref and getattr(a.values, "status", None) == "active"
-            ]} if any(
-                getattr(a, "actor_ref", None) == self.actor_ref and getattr(a.values, "status", None) == "active"
-                for a in getattr(projection, "aspirations", ())
-            ) else {}),
+            **({"active_aspirations": list(active_aspirations)} if active_aspirations else {}),
             **({"counterpart_world_leads": {
                 "authority": "low_pressure_objective_leads_only",
                 "note": COUNTERPART_WORLD_LEAD_NOTE,

@@ -2323,10 +2323,39 @@ def compile_slim_consider_payload(
         ),
         "expression_draft": expression,
     }
-    for field in ("life_intent", "plan_response"):
-        if value.get(field) is not None:
-            compiled["appraisal_draft"][field] = value[field]
+    if value.get("life_intent") is not None:
+        compiled["appraisal_draft"]["life_intent"] = _normalize_slim_life_intent(
+            value["life_intent"]
+        )
+    if value.get("plan_response") is not None:
+        raw_pr = value["plan_response"]
+        if isinstance(raw_pr, Mapping) and isinstance(raw_pr.get("replacement"), Mapping):
+            compiled["appraisal_draft"]["plan_response"] = {
+                **raw_pr,
+                "replacement": _normalize_slim_life_intent(raw_pr["replacement"]),
+            }
+        else:
+            compiled["appraisal_draft"]["plan_response"] = raw_pr
     return compiled
+def _normalize_slim_life_intent(raw: object) -> object:
+    if not isinstance(raw, Mapping):
+        return raw
+    normalized = dict(raw)
+    scope = normalized.get("execution_scope")
+    if scope is None or (isinstance(scope, str) and not scope.strip()):
+        normalized["execution_scope"] = "self_directed"
+    for field_name, default_val in (
+        ("start_after_seconds", 1800),
+        ("duration_seconds", 3600),
+        ("importance_bp", 5000),
+    ):
+        if field_name not in normalized or normalized[field_name] is None:
+            normalized[field_name] = default_val
+        else:
+            parsed = _parse_slim_int(normalized[field_name])
+            if parsed is not None:
+                normalized[field_name] = parsed
+    return normalized
 def _slim_declared_display(value: object) -> str | None:
     if isinstance(value, str):
         intent = value.strip()

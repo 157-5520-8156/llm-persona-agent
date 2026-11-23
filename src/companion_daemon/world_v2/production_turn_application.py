@@ -159,7 +159,7 @@ from .biographical_timeline_authority import (
     BiographicalTimelineConfiguredPayload,
 )
 from .life_visual_evidence_author import LifeVisualEvidenceAuthor
-from .life_events import LIFE_PAYLOAD_MODELS, NpcRegisteredPayload
+from .life_events import LIFE_PAYLOAD_MODELS, NpcRegisteredPayload, NpcStatusChangedPayload
 from .event_identity import domain_idempotency_key
 from .test_economy import CostProfile
 from .media_execution_runtime import MediaExecutionRuntime, MediaExecutionWorker
@@ -4495,6 +4495,7 @@ def _bootstrap(
             )
         ]
     )
+    reactivated_npcs: list[tuple[object, NpcProjection]] = []
     if life_seed_catalog is not None:
         locations = {item.id: item for item in life_seed_catalog.reviewed_locations}
         for item in life_seed_catalog.reviewed_npcs:
@@ -4502,28 +4503,24 @@ def _bootstrap(
             expected_location = (
                 locations[item.location_id].location_ref if item.location_id is not None else None
             )
-            if current is not None and (
+            if current is None:
+                continue
+            if (
                 current.stable_identity_ref != item.stable_identity_ref
                 or current.known_trait_refs != item.known_trait_refs
                 or current.privacy_class != item.privacy
                 or current.current_location_ref != expected_location
-                or (
-                    current.status
-                    != (
-                        "active"
-                        if (
-                            not item.requires_all_context_tags
-                            or (
-                                bootstrap_biography is not None
-                                and item.eligible_in_context(bootstrap_biography)
-                            )
-                        )
-                        else current.status
-                    )
-                )
             ):
                 raise ValueError("existing reviewed NPC conflicts with life seed catalog")
-    if not missing and not missing_npcs and not missing_biographical_timeline:
+            should_be_active = not item.requires_all_context_tags or (
+                bootstrap_biography is not None
+                and item.eligible_in_context(bootstrap_biography)
+            )
+            if should_be_active and current.status == "retired":
+                reactivated_npcs.append((item, current))
+            elif should_be_active and current.status != "active":
+                raise ValueError("existing reviewed NPC conflicts with life seed catalog")
+    if not missing and not missing_npcs and not reactivated_npcs and not missing_biographical_timeline:
         return
     if projection.world_revision and not any(
         item.event_type == "WorldStarted" for item in projection.committed_world_event_refs
@@ -4610,6 +4607,36 @@ def _bootstrap(
                     config=config,
                     now=event_time,
                     event_type="NpcRegistered",
+                    payload=payload.model_dump(mode="json"),
+                )
+            )
+    if reactivated_npcs:
+        assert life_seed_catalog is not None
+        event_time = projection.logical_time or now
+        for item, current in reactivated_npcs:
+            after = current.model_copy(
+                update={
+                    "entity_revision": current.entity_revision + 1,
+                    "status": "active",
+                }
+            )
+            payload = NpcStatusChangedPayload(
+                change_id=f"change:life-seed:npc:{item.npc_id}:reactivate:{after.entity_revision}",
+                transition_id=f"transition:life-seed:npc:{item.npc_id}:{after.entity_revision}",
+                expected_entity_revision=current.entity_revision,
+                evidence_refs=(world_started_ref,),
+                policy_refs=(
+                    f"policy:life-author-catalog:{life_seed_catalog.version}",
+                    f"catalog-hash:{life_seed_catalog.catalog_hash}",
+                ),
+                npc_before=current,
+                npc_after=after,
+            )
+            events.append(
+                _bootstrap_event(
+                    config=config,
+                    now=event_time,
+                    event_type="NpcStatusChanged",
                     payload=payload.model_dump(mode="json"),
                 )
             )

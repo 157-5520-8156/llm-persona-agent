@@ -6,6 +6,7 @@ import json
 import sqlite3
 from threading import RLock
 from typing import Any, Literal
+from urllib.parse import urlsplit, urlunsplit
 from pydantic import ValidationError
 from ..delayed_trigger_policies import TECHNICAL_RETRY_BACKOFF_SECONDS
 from .contracts import (
@@ -37,6 +38,34 @@ def _iso_utc(value: datetime) -> str:
     return value.astimezone(UTC).isoformat()
 def _parse_datetime(value: object) -> datetime:
     return datetime.fromisoformat(str(value))
+def _normalize_canonical_url(raw: object) -> str:
+    if not isinstance(raw, str):
+        return ""
+    stripped = raw.strip()
+    if not stripped:
+        return ""
+    parsed = urlsplit(stripped)
+    if not parsed.scheme or not parsed.netloc:
+        return stripped.casefold()
+    return urlunsplit(
+        (parsed.scheme.lower(), parsed.netloc.lower(), parsed.path, parsed.query, "")
+    )
+def _cross_source_identity_match_sql(other_alias: str) -> str:
+    return f"""
+        {other_alias}.signal_id = revision.signal_id
+        OR (
+            revision.correction_of_ref IS NULL
+            AND NULLIF(TRIM(COALESCE(json_extract(revision.normalized_json, '$.canonical_url'), '')), '') IS NOT NULL
+            AND LOWER(TRIM(COALESCE(json_extract({other_alias}.normalized_json, '$.canonical_url'), '')))
+                = LOWER(TRIM(COALESCE(json_extract(revision.normalized_json, '$.canonical_url'), '')))
+        )
+        OR (
+            NULLIF(TRIM(COALESCE(json_extract(revision.normalized_json, '$.upstream_publisher_ref'), '')), '') IS NOT NULL
+            AND json_extract({other_alias}.normalized_json, '$.upstream_publisher_ref')
+                = json_extract(revision.normalized_json, '$.upstream_publisher_ref')
+            AND {other_alias}.upstream_item_id = revision.upstream_item_id
+        )
+    """
 class SQLiteShadowAttentionCoordinator:
     _requires_durable_snapshot: bool = False
     def __init__(
@@ -348,10 +377,23 @@ class SQLiteShadowAttentionCoordinator:
             except Exception:
                 self._connection.execute("ROLLBACK")
                 raise
+    def _exposure_scope_sql_and_params(self) -> tuple[str, tuple[str, ...]]:
+        if self._runtime.deployment_mode_revision.startswith("live:"):
+            return ("exposure.deployment_mode_revision LIKE 'live:%'", ())
+        return (
+            "exposure.attention_policy_revision = ? AND exposure.deployment_mode_revision = ?",
+            (
+                self._runtime.attention_policy_revision,
+                self._runtime.deployment_mode_revision,
+            ),
+        )
     def _eligible_signal_rows(self, *, observed_at: datetime) -> tuple[sqlite3.Row, ...]:
         if not self._exposable_source_ids:
             return ()
         placeholders = ",".join("?" for _ in self._exposable_source_ids)
+        exposure_scope_sql, exposure_scope_params = self._exposure_scope_sql_and_params()
+        exposed_match_sql = _cross_source_identity_match_sql("exposed_revision")
+        pending_match_sql = _cross_source_identity_match_sql("pending_revision")
         durable_snapshot_clause = (
             """
               AND EXISTS (
@@ -381,19 +423,9 @@ class SQLiteShadowAttentionCoordinator:
                     ON exposed_revision.signal_revision_ref = exposure.signal_revision_ref
                   WHERE (
                       exposure.signal_revision_ref = revision.signal_revision_ref
-                      OR (
-                          revision.source_id LIKE 'cn.social.bilibili.%'
-                          AND (
-                              exposed_revision.signal_id = revision.signal_id
-                              OR (
-                                  exposed_revision.source_id LIKE 'cn.social.bilibili.%'
-                                  AND exposed_revision.upstream_item_id = revision.upstream_item_id
-                              )
-                          )
-                      )
+                      OR {exposed_match_sql}
                   )
-                    AND exposure.attention_policy_revision = ?
-                    AND exposure.deployment_mode_revision = ?
+                    AND {exposure_scope_sql}
               )
               AND NOT EXISTS (
                   SELECT 1
@@ -404,16 +436,7 @@ class SQLiteShadowAttentionCoordinator:
                     ON pending_revision.signal_revision_ref = pending_membership.signal_revision_ref
                   WHERE (
                       pending_membership.signal_revision_ref = revision.signal_revision_ref
-                      OR (
-                          revision.source_id LIKE 'cn.social.bilibili.%'
-                          AND (
-                              pending_revision.signal_id = revision.signal_id
-                              OR (
-                                  pending_revision.source_id LIKE 'cn.social.bilibili.%'
-                                  AND pending_revision.upstream_item_id = revision.upstream_item_id
-                              )
-                          )
-                      )
+                      OR {pending_match_sql}
                   )
                     AND pending_opportunity.status IN ('waiting', 'attempting')
               )
@@ -422,8 +445,7 @@ class SQLiteShadowAttentionCoordinator:
             (
                 _iso_utc(observed_at),
                 *self._exposable_source_ids,
-                self._runtime.attention_policy_revision,
-                self._runtime.deployment_mode_revision,
+                *exposure_scope_params,
             ),
         ).fetchall()
         return tuple(rows)
@@ -535,6 +557,8 @@ class SQLiteShadowAttentionCoordinator:
         context: CharacterAttentionContext,
         observed_at: datetime,
     ) -> tuple[PerceptionDossier, ...]:
+        exposure_scope_sql, exposure_scope_params = self._exposure_scope_sql_and_params()
+        exposed_match_sql = _cross_source_identity_match_sql("exposed_revision")
         durable_snapshot_clause = (
             """
                   AND EXISTS (
@@ -569,31 +593,65 @@ class SQLiteShadowAttentionCoordinator:
                         ON exposed_revision.signal_revision_ref = exposure.signal_revision_ref
                       WHERE (
                           exposure.signal_revision_ref = revision.signal_revision_ref
-                          OR (
-                              revision.source_id LIKE 'cn.social.bilibili.%'
-                              AND (
-                                  exposed_revision.signal_id = revision.signal_id
-                                  OR (
-                                      exposed_revision.source_id LIKE 'cn.social.bilibili.%'
-                                      AND exposed_revision.upstream_item_id = revision.upstream_item_id
-                                  )
-                              )
-                          )
+                          OR {exposed_match_sql}
                       )
-                        AND exposure.attention_policy_revision = ?
-                        AND exposure.deployment_mode_revision = ?
+                        AND {exposure_scope_sql}
                   )
+                ORDER BY revision.observed_at, revision.signal_revision_ref
                 """,
                 (
                     opportunity_id,
                     _iso_utc(observed_at),
-                    self._runtime.attention_policy_revision,
-                    self._runtime.deployment_mode_revision,
+                    *exposure_scope_params,
                 ),
             ).fetchall()
         by_cluster: dict[str, list[sqlite3.Row]] = {}
+        seen_signal_ids: set[str] = set()
+        seen_publisher_items: set[tuple[str, str]] = set()
+        seen_publisher_urls: set[tuple[str, str]] = set()
+        url_to_cluster: dict[str, str] = {}
         for row in rows:
-            by_cluster.setdefault(str(row["cluster_ref"]), []).append(row)
+            signal_id = str(row["signal_id"])
+            if signal_id in seen_signal_ids:
+                continue
+            try:
+                norm_payload = json.loads(str(row["normalized_json"]))
+            except (TypeError, ValueError):
+                norm_payload = {}
+            publisher_ref = (
+                str(norm_payload.get("upstream_publisher_ref") or "").strip()
+                if isinstance(norm_payload, dict)
+                else ""
+            )
+            upstream_item_id = str(row["upstream_item_id"] or "").strip()
+            norm_url = (
+                _normalize_canonical_url(norm_payload.get("canonical_url"))
+                if isinstance(norm_payload, dict)
+                else ""
+            )
+            pub_item_key = (
+                (publisher_ref, upstream_item_id)
+                if (publisher_ref and upstream_item_id)
+                else None
+            )
+            pub_url_key = (
+                (publisher_ref, norm_url)
+                if (publisher_ref and norm_url)
+                else None
+            )
+            if (pub_item_key is not None and pub_item_key in seen_publisher_items) or (
+                pub_url_key is not None and pub_url_key in seen_publisher_urls
+            ):
+                continue
+            seen_signal_ids.add(signal_id)
+            if pub_item_key is not None:
+                seen_publisher_items.add(pub_item_key)
+            if pub_url_key is not None:
+                seen_publisher_urls.add(pub_url_key)
+            cluster_ref = str(row["cluster_ref"])
+            if norm_url:
+                cluster_ref = url_to_cluster.setdefault(norm_url, cluster_ref)
+            by_cluster.setdefault(cluster_ref, []).append(row)
         ranked_clusters = self._rank_candidate_clusters(
             opportunity_id=opportunity_id,
             by_cluster=by_cluster,

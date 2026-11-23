@@ -842,7 +842,7 @@ def _atomic_slim_tool_description(*, recall_allowed: bool, include_stance: bool 
         "JSON string. "
         f"result_kind=decision carries your slim decision object: {stance_prefix}"
         + message_tail
-        + "and any optional fields the system prompt lists (such as meaning_of_this, world_claims, affect, wait, come_back). "
+        + "and any optional fields the system prompt lists (such as meaning_of_this, world_claims, affect, wait, come_back, life_intent for a self-directed future plan inspired by the chat, and about_us/why_us/us_deltas when a real relationship shift occurs). "
         + (
             "result_kind=recall is available on this turn and carries exactly "
             "private_turn_state plus recall_request; choose it only when you want one "

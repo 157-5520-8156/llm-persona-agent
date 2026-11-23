@@ -344,7 +344,6 @@ _PROFILES: tuple[BackgroundContextProfile, ...] = (
                 "media_selection",
                 "qq_attachment_perception",
                 "expression_reconsideration",
-                "external_perception_attention",
             }
         ),
         snapshot_material_keys=(
@@ -363,6 +362,32 @@ _PROFILES: tuple[BackgroundContextProfile, ...] = (
             "photos_i_shared",
             "interaction_acts",
             "perception",
+        ),
+        snapshot_material_limits={
+            "recent_dialogue": 6,
+            "relevant_facts": 8,
+            "private_impressions": 4,
+        },
+    ),
+    BackgroundContextProfile(
+        profile_id="external_perception_attention",
+        omit_inventory_proofs=True,
+        purposes=frozenset({"external_perception_attention"}),
+        snapshot_material_keys=(
+            "stable_self",
+            "situation",
+            "current_activities",
+            "recently_ended_activities",
+            "relationship",
+            "affect",
+            "relevant_facts",
+            "recent_dialogue",
+            "since_he_last_spoke",
+            "private_impressions",
+            "memory_understandings",
+            "moments_i_can_share",
+            "photos_i_shared",
+            "interaction_acts",
         ),
         snapshot_material_limits={
             "recent_dialogue": 6,

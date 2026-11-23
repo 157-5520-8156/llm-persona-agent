@@ -230,6 +230,15 @@ class LifeDevelopmentNpcCapability(FrozenModel):
     active_plan_refs: tuple[str, ...] = ()
     current_location_ref: str | None = None
     protagonist_closeness_bp: int | None = Field(default=None, ge=0, le=10_000)
+    contact_mode: Literal["in_person", "remote_only"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    recurrence_count: int | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
+    tier: Literal["recurring", "ephemeral"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     @model_validator(mode="after")
     def refs_are_canonical(self) -> "LifeDevelopmentNpcCapability":
         for values in (

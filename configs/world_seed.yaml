@@ -97,7 +97,12 @@ life_author_catalog:
   # only had campus people, so NPC ecology had no summer actors. No new
   # openings and no weighted chance changes. Term-time still uses 范予安 /
   # 林晚 via their existing tags.
-  version: reviewed-life.16
+  # reviewed-life.17 un-retires remote family & hometown friend across all
+  # biographical phases via in_person_context_tags (so they remain active as
+  # remote_only while she is in Shanghai and in_person when home in Jiaxing),
+  # registers non-conflict everyday peers (乔宁, 周栩) into life_author_catalog,
+  # and adds five phase-agnostic Shanghai public spaces.
+  version: reviewed-life.17
   # Fixed openings, outcome prose, NPC-event variants and aspiration seeds
   # below remain readable only for immutable ledger recovery and fixtures.
   # Production life generation consumes facts, affordances and capability
@@ -170,6 +175,31 @@ life_author_catalog:
       local_windows: ["00:00-23:59"]
       weekdays: [0, 1, 2, 3, 4, 5, 6]
       requires_all_context_tags: [residence:shanghai_home]
+    - id: shanghai-city-park
+      location_ref: location:shanghai-city-park
+      privacy: shareable
+      local_windows: ["06:00-22:00"]
+      weekdays: [0, 1, 2, 3, 4, 5, 6]
+    - id: shanghai-cafe-bookshop
+      location_ref: location:shanghai-cafe-bookshop
+      privacy: shareable
+      local_windows: ["09:00-22:00"]
+      weekdays: [0, 1, 2, 3, 4, 5, 6]
+    - id: shanghai-museum-gallery
+      location_ref: location:shanghai-museum-gallery
+      privacy: shareable
+      local_windows: ["09:30-18:00"]
+      weekdays: [0, 1, 2, 3, 4, 5, 6]
+    - id: shanghai-downtown-street
+      location_ref: location:shanghai-downtown-street
+      privacy: shareable
+      local_windows: ["08:00-23:00"]
+      weekdays: [0, 1, 2, 3, 4, 5, 6]
+    - id: shanghai-subway-transit
+      location_ref: location:shanghai-subway-transit
+      privacy: shareable
+      local_windows: ["06:00-23:30"]
+      weekdays: [0, 1, 2, 3, 4, 5, 6]
   npcs:
     - id: fan-yuan
       npc_id: literature-fan
@@ -190,6 +220,26 @@ life_author_catalog:
       local_windows: ["18:30-23:30"]
       weekdays: [0, 1, 2, 3, 4, 5, 6]
       requires_all_context_tags: [residence:campus_dorm]
+    - id: qiao-ning
+      npc_id: roommate-qiao
+      stable_identity_ref: reviewed-person:qiao-ning
+      identity_summary: 乔宁，知知的室友。平时性格随和，常在宿舍和校园里搭伙吃饭、顺手帮忙拿快递或聊日常。
+      known_trait_refs: [trait:roommate]
+      privacy: personal
+      location_id: dorm-room
+      local_windows: ["17:00-22:30"]
+      weekdays: [0, 1, 2, 3, 4, 5, 6]
+      in_person_context_tags: [residence:campus_dorm]
+    - id: zhou-xu
+      npc_id: photography-zhou
+      stable_identity_ref: reviewed-person:zhou-xu
+      identity_summary: 周栩，知知在摄影社认识的朋友。平时喜欢在上海各处扫街看展，聊起胶片和逛街去处很自然。
+      known_trait_refs: [trait:photography_society]
+      privacy: personal
+      location_id: shanghai-downtown-street
+      future_location_ids: [shanghai-cafe-bookshop, shanghai-city-park, shanghai-museum-gallery]
+      local_windows: ["10:00-21:00"]
+      weekdays: [0, 1, 2, 3, 4, 5, 6]
     - id: mother-shen
       npc_id: mother-shen
       stable_identity_ref: reviewed-person:mother-shen
@@ -199,7 +249,7 @@ life_author_catalog:
       location_id: jiaxing-family-home
       local_windows: ["07:00-22:00"]
       weekdays: [0, 1, 2, 3, 4, 5, 6]
-      requires_all_context_tags: [residence:family_home_jiaxing]
+      in_person_context_tags: [residence:family_home_jiaxing]
     - id: father-shen
       npc_id: father-shen
       stable_identity_ref: reviewed-person:father-shen
@@ -209,7 +259,7 @@ life_author_catalog:
       location_id: jiaxing-bookstore
       local_windows: ["09:00-20:00"]
       weekdays: [0, 1, 2, 3, 4, 5, 6]
-      requires_all_context_tags: [residence:family_home_jiaxing]
+      in_person_context_tags: [residence:family_home_jiaxing]
     - id: hometown-xu
       npc_id: hometown-xu
       stable_identity_ref: reviewed-person:hometown-xu
@@ -219,7 +269,7 @@ life_author_catalog:
       location_id: jiaxing-bookstore
       local_windows: ["10:00-21:00"]
       weekdays: [0, 1, 2, 3, 4, 5, 6]
-      requires_all_context_tags: [residence:family_home_jiaxing]
+      in_person_context_tags: [residence:family_home_jiaxing]
   openings:
     - id: settle-morning-routine
       activity_kind: routine.morning_settle

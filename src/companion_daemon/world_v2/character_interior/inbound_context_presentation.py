@@ -2,6 +2,26 @@ from collections.abc import Mapping
 from copy import deepcopy
 from datetime import datetime
 import json
+import re
+
+
+_DAY_SHEET_LOCAL_CLOCK_RE = re.compile(r"[，,]\s*当地\d{1,2}:\d{2}")
+_DAY_SHEET_BARE_CLOCK_RE = re.compile(r"\s*当地\d{1,2}:\d{2}")
+
+
+def _stabilize_slim4_day_sheet(value: object) -> object:
+    """Strip volatile minute-level local clock ('当地HH:MM') from slim4 day_sheet.
+
+    Exact local HH:MM is already carried at the volatile tail in
+    ``logical_time`` and ``current_trigger_message.current_inner_moment``, so
+    keeping ``day_sheet`` date/weekday-only preserves multi-minute KV prefix
+    cache sharing across consecutive turns.
+    """
+    if not isinstance(value, str):
+        return value
+    cleaned = _DAY_SHEET_LOCAL_CLOCK_RE.sub("", value)
+    cleaned = _DAY_SHEET_BARE_CLOCK_RE.sub("", cleaned).strip()
+    return cleaned or value
 
 
 def _recorded_second(raw: object) -> datetime | None:
@@ -190,7 +210,6 @@ def cache_ordered_background_material(material: dict[str, object]) -> dict[str, 
                 "relationship",
                 "unresolved",
                 "world_planning",
-                "remembered_material",
                 "perception",
             ),
         )
@@ -208,9 +227,10 @@ def cache_ordered_background_material(material: dict[str, object]) -> dict[str, 
                 "pending_world_occurrences",
                 "appraisals",
                 "biographical_context",
+                "day_sheet",
+                "remembered_material",
                 "automatic_prefetch",
                 "selected_recall",
-                "day_sheet",
                 "situation",
                 "affect",
                 "我最近留下的",
@@ -304,9 +324,9 @@ def cache_ordered_inbound_material(material: dict[str, object]) -> dict[str, obj
                         "current_activities",
                         "planned_activities",
                         "biographical_context",
+                        "day_sheet",
                         "remembered_material",
                         "automatic_prefetch",
-                        "day_sheet",
                         "situation",
                         "affect",
                         "我最近留下的",
@@ -1258,6 +1278,8 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
                     or mats.get("logical_time")
                 ),
             )
+            if "day_sheet" in mats:
+                mats["day_sheet"] = _stabilize_slim4_day_sheet(mats["day_sheet"])
             has_live_win = bool(
                 isinstance(result.get("current_trigger_message"), dict)
                 and result["current_trigger_message"].get("live_chat_window")
@@ -1355,8 +1377,9 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
                             else:
                                 annotated_perc.append(pitem)
                         mats["perception"] = annotated_perc
-            # Keep decaying affect strictly after static/semi-static slim4 slices
-            # (biographical_context has logical_at stripped on slim4, day_sheet & remembered_material are static).
+            # Keep query-dependent retrieval (remembered_material, automatic_prefetch) and decaying
+            # affect strictly after static/semi-static slim4 slices (biographical_context has
+            # logical_at stripped on slim4; activity slices & day_sheet stay stable before retrieval).
             mats = _tail(
                 mats,
                 (
@@ -1364,6 +1387,8 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
                     "recently_ended_activities",
                     "current_activities",
                     "planned_activities",
+                    "day_sheet",
+                    "remembered_material",
                     "automatic_prefetch",
                     "situation",
                     "affect",

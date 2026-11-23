@@ -1,4 +1,5 @@
 from __future__ import annotations
+from typing import Literal
 from .npc_identity_view import NpcIdentityView
 from .npc_civil_time import NpcCivilTime
 def compile_npc_actor_profile(
@@ -7,6 +8,7 @@ def compile_npc_actor_profile(
     logical_time: object,
     pending_impulse_summary: str | None = None,
     civil_time: NpcCivilTime | None = None,
+    contact_mode: Literal["in_person", "remote_only"] = "in_person",
 ) -> dict[str, object]:
     logical_time_text = (
         logical_time.isoformat()
@@ -19,7 +21,9 @@ def compile_npc_actor_profile(
             "npc_ref": identity.npc_ref,
             "descriptor": identity.descriptor,
             "lifecycle_state": identity.lifecycle_state,
+            "contact_mode": contact_mode,
         },
+        "contact_mode": contact_mode,
         "relationship_to_her": (
             identity.npc_relationship_to_protagonist.model_dump(mode="json")
             if identity.npc_relationship_to_protagonist is not None

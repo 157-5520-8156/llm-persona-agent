@@ -32,6 +32,7 @@ from .life_events import ActivityPlannedPayload
 from .projection_lookup import lookup_first
 from .role_life_intent_reader import RoleLifeIntentActivityReader
 from .schemas import DueWindow, EvidenceRef, PlanStateProjection, ProjectionCursor, WorldEvent
+from .shanghai_weather import get_shanghai_weather_summary
 SOURCE = "world-v2:day-open-life-intent"
 PLAN_PREFIX = "plan:day-open-life-intent:"
 EVENT_PREFIX = "event:day-open-life-intent:"
@@ -811,3 +812,165 @@ def format_day_open_counterpart_leads_note(
             continue
         lines.append(f"- [{label}] {summary[:140]}")
     return "\n".join(lines) + "\n"
+
+
+ACTIVE_ASPIRATIONS_NOTE = (
+    "近期仍挂在心上的个人心愿/持续想做的事（只读参考，非必须立刻执行的任务）："
+)
+SHANGHAI_WEATHER_NOTE_PREFIX = "当前上海客观天气（仅物理环境参考，非行动指令）："
+
+
+def extract_active_aspirations(
+    *,
+    projection: object,
+    actor_ref: str,
+    limit: int = 8,
+) -> tuple[dict[str, object], ...]:
+    """Read-only projection of active, non-withheld ``AspirationProjection`` records."""
+    if projection is None or not actor_ref or limit <= 0:
+        return ()
+    rows: list[tuple[tuple[str, str], dict[str, object]]] = []
+    for item in getattr(projection, "aspirations", ()) or ():
+        if getattr(item, "owner_actor_ref", None) != actor_ref:
+            continue
+        if getattr(item, "status", None) != "active":
+            continue
+        privacy = str(getattr(item, "privacy_class", "") or "").strip().casefold()
+        if privacy == "withhold":
+            continue
+        text = str(getattr(item, "text", "") or "").strip()
+        if not text:
+            continue
+        row: dict[str, object] = {
+            "aspiration_id": str(getattr(item, "aspiration_id", "")),
+            "origin_kind": str(getattr(item, "origin_kind", "reviewed_seed")),
+            "text": text[:240],
+            "privacy_class": privacy or "personal",
+            "reinforcement_count": int(getattr(item, "reinforcement_count", 0) or 0),
+        }
+        planted_at = _iso_text(getattr(item, "planted_at", None))
+        if planted_at:
+            row["planted_at"] = planted_at
+        last_reinforced_at = _iso_text(getattr(item, "last_reinforced_at", None))
+        if last_reinforced_at:
+            row["last_reinforced_at"] = last_reinforced_at
+        tension_summary = getattr(item, "tension_summary", None)
+        if isinstance(tension_summary, str) and tension_summary.strip():
+            row["tension_summary"] = tension_summary.strip()[:240]
+        sort_ts = (
+            _iso_text(getattr(item, "last_revised_at", None))
+            or last_reinforced_at
+            or planted_at
+            or ""
+        )
+        rows.append(((sort_ts, row["aspiration_id"]), row))
+    rows.sort(key=lambda pair: pair[0], reverse=True)
+    return tuple(row for _, row in rows[:limit])
+
+
+def format_day_open_aspirations_note(
+    *,
+    projection: object,
+    actor_ref: str = "agent:companion",
+    limit: int = 4,
+) -> str:
+    """Format active non-withheld aspirations as a concise read-only day-open note."""
+    aspirations = extract_active_aspirations(
+        projection=projection,
+        actor_ref=actor_ref,
+        limit=limit,
+    )
+    if not aspirations:
+        return ""
+    lines = [ACTIVE_ASPIRATIONS_NOTE]
+    for item in aspirations:
+        text = str(item.get("text") or "").replace("\n", " ").strip()
+        if not text:
+            continue
+        lines.append(f"- {text[:120]}")
+    if len(lines) == 1:
+        return ""
+    return "\n".join(lines) + "\n"
+
+
+def format_day_open_weather_note(*, weather_summary: str | None = None) -> str:
+    """Format the live Shanghai weather advisory as a single objective physical line."""
+    summary = (
+        weather_summary
+        if weather_summary is not None
+        else get_shanghai_weather_summary()
+    )
+    if not isinstance(summary, str) or not summary.strip():
+        return ""
+    clean = " ".join(summary.split())
+    return f"{SHANGHAI_WEATHER_NOTE_PREFIX}{clean[:120]}\n"
+
+
+def format_day_open_advisory_context_note(
+    *,
+    projection: object = None,
+    context: Mapping[str, object] | None = None,
+    understandings: Sequence[object] | None = None,
+    actor_ref: str = "agent:companion",
+    weather_summary: str | None = None,
+    max_chars: int = 512,
+) -> str:
+    """Assemble bounded read-only day-open advisories (leads, weather, aspirations).
+
+    Preserves any existing counterpart-lead note intact when it fits, then appends
+    objective Shanghai weather and active non-withheld aspirations within
+    ``max_chars`` so callers never exceed ``InteriorOpportunity.context_note``
+    (1024 chars).
+    """
+    if max_chars <= 0:
+        return ""
+    parts: list[str] = []
+    used = 0
+
+    leads_note = ""
+    for lead_limit in (4, 2, 1):
+        candidate = format_day_open_counterpart_leads_note(
+            projection=projection,
+            context=context,
+            understandings=understandings,
+            actor_ref=actor_ref,
+            limit=lead_limit,
+        )
+        if not candidate:
+            break
+        if len(candidate) <= max_chars:
+            leads_note = candidate
+            break
+    if leads_note:
+        parts.append(leads_note)
+        used += len(leads_note)
+
+    weather_note = format_day_open_weather_note(weather_summary=weather_summary)
+    if weather_note and used + len(weather_note) <= max_chars:
+        parts.append(weather_note)
+        used += len(weather_note)
+
+    aspirations = extract_active_aspirations(
+        projection=projection,
+        actor_ref=actor_ref,
+        limit=4,
+    )
+    if aspirations:
+        header = ACTIVE_ASPIRATIONS_NOTE + "\n"
+        if used + len(header) < max_chars:
+            asp_lines: list[str] = []
+            running = used + len(header)
+            for item in aspirations:
+                text = str(item.get("text") or "").replace("\n", " ").strip()
+                if not text:
+                    continue
+                line = f"- {text[:100]}\n"
+                if running + len(line) > max_chars:
+                    break
+                asp_lines.append(line)
+                running += len(line)
+            if asp_lines:
+                parts.append(header + "".join(asp_lines))
+                used = running
+
+    return "".join(parts)

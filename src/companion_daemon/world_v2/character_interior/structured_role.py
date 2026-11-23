@@ -79,6 +79,9 @@ from ..pinned_source_ref import (
     resolve_pinned_source_ref_list,
     unpinned_source_failure_detail,
 )
+_PERCEPTION_DUPLICATE_PUNCT_RE = re.compile(
+    r"[\s\u3000，。！？、；：“”‘’（）()【】\[\]《》,.!?;:\"'~～…·—\-]+"
+)
 _FACET_NAMES = (
     "private_self",
     "selective_memory",
@@ -1785,6 +1788,24 @@ class _WorldStimulusLifeResponseDraft(BaseModel):
                     coerced.append(item)
             return tuple(coerced)
         return value
+def _optional_aspiration_source_refs_schema(schema: dict[str, Any]) -> None:
+    required = schema.get("required")
+    if isinstance(required, list):
+        schema["required"] = [key for key in required if key != "source_refs"]
+    props = schema.get("properties")
+    if isinstance(props, dict) and isinstance(props.get("source_refs"), dict):
+        props["source_refs"].pop("minItems", None)
+
+
+class _WorldStimulusAspirationTransition(AspirationTransitionPayload):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        strict=True,
+        json_schema_extra=_optional_aspiration_source_refs_schema,
+    )
+
+
 class _WorldStimulusAppraisalResult(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
     proposal_type: Literal["world_stimulus_appraisal_result"]
@@ -1860,7 +1881,7 @@ class _WorldStimulusAppraisalResult(BaseModel):
         return value
     affect_transition: InteriorAffectTransition | None = None
     relationship_signal: _WorldStimulusRelationshipSignal | None = None
-    aspiration_transition: AspirationTransitionPayload | None = None
+    aspiration_transition: _WorldStimulusAspirationTransition | None = None
     experience_transition: ExperienceTransitionDraft | None = None
     life_intent: _WorldStimulusLifeIntentDraft | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -3158,7 +3179,7 @@ class StructuredCharacterRoleFaculty:
                     "其中 operation='update' 仅用于调整当前活跃情绪 episode 中已存在的 component_id 的强度（每个 component_id 在 component_targets 里最多出现一次）；若要新增或切换不同的情绪维度，请使用 operation='supersede'（不再携带旧 component_id），"
                     "target_intensity_bp 采用 0..10000 基点——正向与负向情绪同等享有完整动态区间（轻微起伏、明显触动到强烈满溢皆按真实体会自然落点）。"
                     "若填写 relationship_signal，其中的 signal_code 与 rationale_code 也请直接用第一人称日常口语写心意与原因，不要写生硬的心理或行政分类标签；六轴（trust/closeness/respect/reliability/mutuality/repair_confidence）总范围为 0..10000 基点（阶段参考 500 / 1800 / 4500 / 6800），聊得投契、靠谱到位、接住情绪或心动时的正向推进，与冷淡、敷衍或落空时的负向回落完全对称，增减方向与幅度全由你按真实感受裁决；若对方自上次变动后并未产生新互动，不必为同一段旧事或同一段沉默反复叠加同向增减。"
-                    "若眼下这段真实经历自然催生了你对未来一段时间的个人心愿、长期想做的事或人生阶段方向（如实习、求职、攒钱、旅行、练某项手艺或改变生活状态），或让你对 active_aspirations 里已有的心愿有了加深、修改或放下的念头，可按需通过 aspiration_transition（plant/reinforce/revise/abandon）记下；普通日常无此必要，保持 null。"
+                    "若眼下这段真实经历自然勾起了你想持续一阵子的个人念头、跨天投入的小打算或更长远的人生方向，或让你对 active_aspirations 里已有的念头有了加深、调整或放下的想法，可按需通过 aspiration_transition（plant/reinforce/revise/abandon）记下；没有这类念头时写 null。"
                     "当前感受不需要先有同样感受的历史记录；猜测不构成对方已经做过或想过的外部事实。"
                     "可选字段 outreach_urge（无此念头写 null）：普通独处时刻留给自己就好（null）；"
                     "只要这件事此刻真的让你心里冒出想找对方聊两句、分享、显摆、吐槽、倒苦水、打趣或随手丢句话的念头（无论是开心、好笑、无聊、孤单、烦躁还是被压得喘不过气），都可以自然写 {\"thought\": \"一句简短平实的第一人称念头，说清此刻想跟对方说的那件事\"}，不必刻意克制。"
@@ -3878,12 +3899,17 @@ class StructuredCharacterRoleFaculty:
                                 ],
                             }}
                         aspiration = proposal.get("aspiration_transition")
-                        if isinstance(aspiration, dict) and isinstance(aspiration.get("source_refs"), list):
-                            resolved_src = [
-                                catalog.token_to_ref.get(ref, ref)
-                                if isinstance(ref, str) else ref
-                                for ref in aspiration["source_refs"]
-                            ]
+                        if isinstance(aspiration, dict):
+                            raw_src = aspiration.get("source_refs")
+                            resolved_src = (
+                                [
+                                    catalog.token_to_ref.get(ref, ref)
+                                    if isinstance(ref, str) else ref
+                                    for ref in raw_src
+                                ]
+                                if isinstance(raw_src, list)
+                                else []
+                            )
                             raw_tension = aspiration.get("tension_source_refs")
                             resolved_tension = (
                                 [
@@ -3898,13 +3924,79 @@ class StructuredCharacterRoleFaculty:
                                 resolved_src = list(
                                     dict.fromkeys([*resolved_src, *resolved_tension])
                                 )
+                            manifest = request.capability_manifest
+                            if host_clerical_binding and manifest is not None:
+                                raw_active = manifest.payload.get("active_aspirations")
+                                active_by_id = (
+                                    {
+                                        item["aspiration_id"]: item
+                                        for item in raw_active
+                                        if isinstance(item, dict)
+                                        and isinstance(item.get("aspiration_id"), str)
+                                    }
+                                    if isinstance(raw_active, list)
+                                    else {}
+                                )
+                                manifest_refs = [
+                                    ref
+                                    for ref in manifest.source_refs
+                                    if isinstance(ref, str) and ref
+                                ]
+                                offered_refs = (
+                                    set(manifest_refs)
+                                    | {
+                                        str(item["authority_source_ref"])
+                                        for item in active_by_id.values()
+                                        if isinstance(item.get("authority_source_ref"), str)
+                                    }
+                                    | {
+                                        str(item["planted_event_ref"])
+                                        for item in active_by_id.values()
+                                        if isinstance(item.get("planted_event_ref"), str)
+                                    }
+                                )
+                                str_src = [r for r in resolved_src if isinstance(r, str)]
+                                all_known = len(str_src) == len(resolved_src) and set(
+                                    str_src
+                                ).issubset(offered_refs)
+                                if not resolved_src:
+                                    resolved_src = list(manifest_refs[:16])
+                                elif all_known and not (set(manifest_refs) & set(str_src)):
+                                    resolved_src = list(
+                                        dict.fromkeys([*manifest_refs, *resolved_src])
+                                    )[:16]
+                                if aspiration.get("operation") != "plant":
+                                    selected_active = active_by_id.get(
+                                        aspiration.get("aspiration_id")
+                                    )
+                                    if isinstance(selected_active, dict) and all_known:
+                                        extra_target_refs = [
+                                            ref
+                                            for key in ("authority_source_ref", "planted_event_ref")
+                                            if isinstance(ref := selected_active.get(key), str)
+                                            and ref
+                                        ]
+                                        if extra_target_refs:
+                                            resolved_src = list(
+                                                dict.fromkeys([*extra_target_refs, *resolved_src])
+                                            )[:16]
+                                if (
+                                    isinstance(aspiration.get("tension_summary"), str)
+                                    and aspiration["tension_summary"].strip()
+                                    and (
+                                        not isinstance(resolved_tension, list)
+                                        or not resolved_tension
+                                    )
+                                    and resolved_src
+                                ):
+                                    resolved_tension = list(resolved_src)
                             proposal = {
                                 **proposal,
                                 "aspiration_transition": {
                                     **aspiration,
-                                    "source_refs": resolved_src,
+                                    "source_refs": list(dict.fromkeys(resolved_src)),
                                     **(
-                                        {"tension_source_refs": resolved_tension}
+                                        {"tension_source_refs": list(dict.fromkeys(resolved_tension))}
                                         if isinstance(resolved_tension, list)
                                         else {}
                                     ),
@@ -4391,7 +4483,7 @@ class StructuredCharacterRoleFaculty:
                 )
                 transition = proposal.aspiration_transition
                 selected_sources = set(transition.source_refs)
-                if not current_source_refs.issubset(
+                if not current_source_refs.intersection(
                     selected_sources
                 ) or not selected_sources.issubset(offered_source_refs):
                     cls._raise(
@@ -4965,17 +5057,28 @@ class StructuredCharacterRoleFaculty:
         prior_perceptions = (
             raw_materials.get("perception") if isinstance(raw_materials, Mapping) else None
         )
-        prior_summaries = (
-            {
+        prior_summaries = tuple(
+            dict.fromkeys(
                 item["subjective_summary"].strip()
                 for item in prior_perceptions
                 if isinstance(item, Mapping)
                 and isinstance(item.get("subjective_summary"), str)
                 and item["subjective_summary"].strip()
-            }
-            if isinstance(prior_perceptions, list)
-            else set()
-        )
+            )
+        ) if isinstance(prior_perceptions, list) else ()
+        prior_exact = set(prior_summaries)
+        prior_bigrams: list[tuple[str, frozenset[str]]] = []
+        for summary in prior_summaries:
+            norm_prior = _PERCEPTION_DUPLICATE_PUNCT_RE.sub("", summary).casefold()
+            if len(norm_prior) >= 12:
+                prior_bigrams.append(
+                    (
+                        norm_prior,
+                        frozenset(
+                            norm_prior[i : i + 2] for i in range(len(norm_prior) - 1)
+                        ),
+                    )
+                )
         for selection in selections:
             if selection.candidate_ref in seen:
                 cls._raise(
@@ -4983,11 +5086,27 @@ class StructuredCharacterRoleFaculty:
                     response_hash=response_hash,
                 )
             seen.add(selection.candidate_ref)
-            if selection.subjective_summary.strip() in prior_summaries:
+            cand_summary = selection.subjective_summary.strip()
+            is_paraphrase_dup = cand_summary in prior_exact
+            if not is_paraphrase_dup and prior_bigrams:
+                norm_cand = _PERCEPTION_DUPLICATE_PUNCT_RE.sub("", cand_summary).casefold()
+                if len(norm_cand) >= 12:
+                    cand_bg = frozenset(
+                        norm_cand[i : i + 2] for i in range(len(norm_cand) - 1)
+                    )
+                    for norm_prior, p_bg in prior_bigrams:
+                        if norm_cand == norm_prior:
+                            is_paraphrase_dup = True
+                            break
+                        union = cand_bg | p_bg
+                        if union and (len(cand_bg & p_bg) / len(union)) >= 0.55:
+                            is_paraphrase_dup = True
+                            break
+            if is_paraphrase_dup:
                 raise StructuredRoleResultError(
                     "role_result_schema_invalid",
                     detail=(
-                        "subjective_summary copied an earlier perception from inner_life_snapshot; "
+                        "subjective_summary copied or closely paraphrased an earlier perception; "
                         "describe the newly selected candidate in capability_manifest.payload.candidates instead"
                     ),
                     response_hash=response_hash,
@@ -5664,7 +5783,7 @@ class StructuredCharacterRoleFaculty:
                     "privacy_class": "plant/revise only: public|shareable|personal|private|withhold",
                     "tension_summary": "optional free internal conflict, not a category",
                     "tension_source_refs": "sources supporting that tension or []",
-                    "source_refs": "current stimulus plus any selected aspiration authority",
+                    "source_refs": "optional; host binds current stimulus plus any selected aspiration authority if omitted",
                     "reason_summary": "short free private reason",
                 },
                 "experience_transition": {

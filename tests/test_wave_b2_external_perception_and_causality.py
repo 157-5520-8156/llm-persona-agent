@@ -1014,20 +1014,20 @@ def test_life_intent_draft_clerical_flexibility_and_strict_bounds() -> None:
     )
     assert draft_with_loc.location_ref == valid_loc
 
-    # 3. Unknown explicit location_ref still rejected with actionable ADR-0010 feedback
-    with pytest.raises(ValueError) as exc_info:
-        LifeIntentDraft.model_validate_json(
-            json.dumps(
-                {
-                    "intention": "下楼去买杯热奶茶",
-                    "start_after_seconds": 60,
-                    "duration_seconds": 900,
-                    "importance_bp": 5500,
-                    "location_ref": "unknown_milk_tea_shop",
-                }
-            )
+    # 3. Unknown/free-form location_ref normalizes cleanly to None (Wave 2C) since
+    # chat_life_intent_runtime always persists PlanStateProjection.location_ref=None
+    draft_unknown_loc = LifeIntentDraft.model_validate_json(
+        json.dumps(
+            {
+                "intention": "下楼去买杯热奶茶",
+                "start_after_seconds": 60,
+                "duration_seconds": 900,
+                "importance_bp": 5500,
+                "location_ref": "unknown_milk_tea_shop",
+            }
         )
-    assert "location:ecnu-" in str(exc_info.value)
+    )
+    assert draft_unknown_loc.location_ref is None
 
     # 4. Blank intention and sub-60s duration remain strictly rejected
     with pytest.raises(ValueError):

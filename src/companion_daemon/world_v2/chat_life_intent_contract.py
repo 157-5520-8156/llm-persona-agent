@@ -44,22 +44,21 @@ class LifeIntentDraft(FrozenModel):
         return value
     @field_validator("location_ref", mode="before")
     @classmethod
-    def _normalize_blank_location_ref(cls, value: object) -> object:
-        if isinstance(value, str) and not value.strip():
+    def _normalize_location_ref(cls, value: object) -> object:
+        if value is None:
             return None
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                return None
+            if stripped not in known_seed_location_refs():
+                return None
+            return stripped
         return value
     @model_validator(mode="after")
     def intention_is_not_empty(self) -> "LifeIntentDraft":
         if not self.intention.strip() or self.intention != self.intention.strip():
             raise ValueError("life_intent intention must be nonempty and trimmed")
-        if self.location_ref is not None:
-            known = known_seed_location_refs()
-            if self.location_ref not in known:
-                allowed = ", ".join(sorted(known))
-                raise ValueError(
-                    "life_intent location_ref must be omitted (null) or a known seed location"
-                    + (f" ({allowed})" if allowed else "")
-                )
         return self
 class LifeIntentPayload(LifeIntentDraft):
     actor_ref: str = Field(min_length=1, max_length=512)

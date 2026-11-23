@@ -1,6 +1,7 @@
 from copy import deepcopy
 import hashlib
 import json
+from .shanghai_weather import get_shanghai_weather_summary
 GUIDANCE = (
     "This ordinary world-generation opening supplies one sampled known setting in "
     "environment_attention.coordinate along with ambient_coordinates.spatial_horizon. "
@@ -101,19 +102,23 @@ def environment_attention(context: dict) -> dict | None:
     )[int(seed_hex[24:26], 16) % 4]
     spatial_horizon = (
         "open_world_allowed"
-        if (int(seed_hex[26:30], 16) % 100) < 45
+        if (int(seed_hex[26:30], 16) % 100) < 65
         else "anchored_setting"
     )
+    shanghai_weather = get_shanghai_weather_summary()
+    ambient_coordinates: dict[str, object] = {
+        "authority": "advisory_physical_atmosphere_only_not_presence_or_action",
+        "atmosphere_shift_bp": atmosphere_shift_bp,
+        "sensory_salience_axis": sensory_salience_axis,
+        "spatial_horizon": spatial_horizon,
+    }
+    if shanghai_weather:
+        ambient_coordinates["shanghai_weather"] = shanghai_weather
     return {
         "contract": "world-environment-attention.1",
         "scope": "candidate_environment_only_not_presence_or_execution",
         "selection": "deterministic_hash_sample_of_currently_available_capabilities",
         "seed_sha256": seed_hex,
         "coordinate": deepcopy(selected),
-        "ambient_coordinates": {
-            "authority": "advisory_physical_atmosphere_only_not_presence_or_action",
-            "atmosphere_shift_bp": atmosphere_shift_bp,
-            "sensory_salience_axis": sensory_salience_axis,
-            "spatial_horizon": spatial_horizon,
-        },
+        "ambient_coordinates": ambient_coordinates,
     }

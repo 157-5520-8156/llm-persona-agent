@@ -538,7 +538,7 @@ def test_wave2b_twelve_source_external_perception_registry() -> None:
     expected_rss = {
         "cn.culture.sspai.feed.v1",
         "cn.culture.gcores.feed.v1",
-        "cn.culture.ftchinese.lifestyle.v1",
+        "cn.culture.toodaylab.lifestyle.v1",
         "cn.culture.chinanews.culture.v1",
         "cn.life.chinanews.life.v1",
     }

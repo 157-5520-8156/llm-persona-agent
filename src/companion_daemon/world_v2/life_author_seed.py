@@ -306,6 +306,9 @@ class ReviewedLifeSeedNpc(FrozenModel):
     local_windows: tuple[str, ...] = Field(min_length=1, max_length=8)
     weekdays: tuple[int, ...] = Field(min_length=1, max_length=7)
     requires_all_context_tags: tuple[str, ...] = ()
+    in_person_context_tags: tuple[str, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
     @model_validator(mode="after")
     def availability_is_canonical(self) -> "ReviewedLifeSeedNpc":
         _validate_availability(self.local_windows, self.weekdays)
@@ -319,11 +322,30 @@ class ReviewedLifeSeedNpc(FrozenModel):
             sorted(set(self.requires_all_context_tags))
         ):
             raise ValueError("reviewed NPC context tags must be sorted and unique")
+        if self.in_person_context_tags != tuple(
+            sorted(set(self.in_person_context_tags))
+        ):
+            raise ValueError("reviewed NPC in-person context tags must be sorted and unique")
         return self
     def available_at(self, local_time: datetime) -> bool:
         return _available_at(self.local_windows, self.weekdays, local_time)
     def eligible_in_context(self, context: BiographicalContext) -> bool:
         return set(self.requires_all_context_tags).issubset(context.context_tags)
+    def contact_mode_in_context(
+        self, context: BiographicalContext | tuple[str, ...] | list[str] | set[str] | frozenset[str]
+    ) -> Literal["in_person", "remote_only"]:
+        if not self.in_person_context_tags:
+            return "in_person"
+        tags = (
+            set(context.context_tags)
+            if isinstance(context, BiographicalContext)
+            else set(context)
+        )
+        return (
+            "in_person"
+            if set(self.in_person_context_tags).issubset(tags)
+            else "remote_only"
+        )
 class ReviewedCompletedLifeArcContinuation(FrozenModel):
     source_context_pack_ref: str = Field(min_length=1, max_length=256)
     completion_context_tags: tuple[str, ...] = Field(min_length=1, max_length=16)
@@ -673,6 +695,9 @@ class ReviewedLifeSeedCatalog:
                             "future_location_ids": tuple(
                                 item.get("future_location_ids", ())
                             ),
+                            "in_person_context_tags": tuple(
+                                item.get("in_person_context_tags", ())
+                            ),
                         }
                         if field == "npcs" else {}
                     ),
@@ -1015,6 +1040,22 @@ class ReviewedLifeSeedCatalog:
     @property
     def reviewed_npcs(self) -> tuple[ReviewedLifeSeedNpc, ...]:
         return self._document.npcs
+    def reviewed_npc_by_id(self, npc_id: str) -> ReviewedLifeSeedNpc | None:
+        normalized = npc_id.removeprefix("npc:")
+        return next(
+            (item for item in self._document.npcs if item.npc_id == normalized),
+            None,
+        )
+    def npc_contact_mode(
+        self,
+        *,
+        npc_id: str,
+        context: BiographicalContext | tuple[str, ...] | list[str] | set[str] | frozenset[str],
+    ) -> Literal["in_person", "remote_only"]:
+        reviewed = self.reviewed_npc_by_id(npc_id)
+        if reviewed is None:
+            return "in_person"
+        return reviewed.contact_mode_in_context(context)
     def biographical_context_at(
         self,
         *,

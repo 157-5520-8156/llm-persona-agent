@@ -21,6 +21,7 @@ from .life_events import (
 from .life_content_events import LifeContentRecordedPayload
 from ..llm import model_call_scope
 from .life_author_seed import ReviewedLifeSeedCatalog
+from .life_development_capability import npc_recurrence_stats
 from .npc_actor_profile import compile_npc_actor_profile
 from .npc_civil_time import NpcCivilTime, compile_npc_civil_time
 from .npc_ecology_occasion import (
@@ -796,6 +797,14 @@ class NpcEcology:
             refs = (wake_event_ref,)
             epoch = "stimulus:" + _digest(recent)
         else:
+            ambient_candidates = self._ambient_eligible_actor_refs(
+                projection, tuple(sorted(available))
+            )
+            if not ambient_candidates:
+                return NpcEcologyResult(
+                    status="no_op",
+                    reason_code="npc_ecology.no_eligible_ambient_actor",
+                )
             if not draw_npc_decision_occasion(
                 wake_event_ref=wake_event_ref,
                 opportunity_mass_bp=self._decision_opportunity_mass_bp,
@@ -1038,11 +1047,28 @@ class NpcEcology:
                 if selected_identity.inner_state is not None:
                     prior_state_at = subjective.evolved_at.isoformat()
             break
+        contact_mode: Literal["in_person", "remote_only"] = "in_person"
+        if (
+            self._catalog is not None
+            and getattr(projection, "logical_time", None) is not None
+        ):
+            biography = self._catalog.biographical_context_at(
+                instant=projection.logical_time,
+                life_arcs=tuple(getattr(projection, "life_arcs", ())),
+                biographical_coordinates=tuple(
+                    getattr(projection, "biographical_coordinates", ())
+                ),
+            )
+            contact_mode = self._catalog.npc_contact_mode(
+                npc_id=selected_npc_ref.removeprefix("npc:"),
+                context=biography,
+            )
         npc_actor_profile = compile_npc_actor_profile(
             identity=selected_identity,
             logical_time=snapshot.logical_time,
             pending_impulse_summary=pending_impulse_summary,
             civil_time=snapshot.civil_time,
+            contact_mode=contact_mode,
         )
         npc_actor_profile["plan_context"] = [
             {"plan_ref": plan.plan_id, "owner_actor_ref": plan.owner_actor_ref,
@@ -1122,6 +1148,14 @@ class NpcEcology:
                 "out to you with that exact intent — react honestly in character (respond now, "
                 "plan a later follow-up, deflect, or stay busy/no_op as fits your own life). "
                 if stimulus.outreach_intent_text
+                else ""
+            )
+            + (
+                "Your contact_mode with the protagonist is currently 'remote_only' because you are in "
+                "different residences/cities: your own daily life remains at your current physical "
+                "location, while any interaction with her happens remotely (such as a phone call, "
+                "WeChat message, or parcel) rather than meeting casually in person. "
+                if contact_mode == "remote_only"
                 else ""
             )
             + "Return JSON matching NpcActorDecision: decision, npc_ref, impulse_summary, "
@@ -1561,6 +1595,18 @@ class NpcEcology:
                 or len(recent_beats) >= 2
             ),
         }
+    @staticmethod
+    def _ambient_eligible_actor_refs(
+        projection: object,
+        candidates: tuple[str, ...],
+    ) -> tuple[str, ...]:
+        stats = npc_recurrence_stats(projection)
+        return tuple(
+            ref
+            for ref in candidates
+            if not ref.startswith("npc:open-life-npc:")
+            or stats.get(ref, (0, False))[1]
+        )
     def _selected_npc_ref_from_projection(
         self,
         *,
@@ -1594,6 +1640,10 @@ class NpcEcology:
             )
             if stimulus_candidates:
                 available = stimulus_candidates
+        else:
+            ambient_pool = self._ambient_eligible_actor_refs(projection, available)
+            if ambient_pool:
+                available = ambient_pool
         offset = int(
             _digest(
                 {

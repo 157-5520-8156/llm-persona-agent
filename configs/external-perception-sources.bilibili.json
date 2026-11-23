@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "registry_revision": "cn-domestic-12source-live-2026-11-23.1",
+  "registry_revision": "cn-domestic-12source-live-2026-11-23.2",
   "uses_user_location": false,
   "unsupported_channels": [
     {
@@ -842,19 +842,19 @@
     {
       "enabled": true,
       "adapter_kind": "rss_atom",
-      "source_id": "cn.culture.ftchinese.lifestyle.v1",
-      "endpoint": "https://www.ftchinese.com/rss/lifestyle",
-      "signal_kind": "publisher_literary_essay_signal",
-      "upstream_publisher_ref": "publisher:ftchinese",
+      "source_id": "cn.culture.toodaylab.lifestyle.v1",
+      "endpoint": "https://www.toodaylab.com/feed",
+      "signal_kind": "publisher_lifestyle_culture_signal",
+      "upstream_publisher_ref": "publisher:toodaylab",
       "allowed_item_hosts": [
-        "www.ftchinese.com"
+        "www.toodaylab.com"
       ],
       "policy_owner_ref": "operator:external-perception-reviewer",
       "license_evidence_refs": [
-        "https://www.ftchinese.com/rss/lifestyle"
+        "https://www.toodaylab.com/feed"
       ],
       "policy": {
-        "policy_revision": "ftchinese-lifestyle-publisher-rss-live-2026-11-21",
+        "policy_revision": "toodaylab-lifestyle-publisher-rss-live-2026-11-23",
         "may_fetch": true,
         "may_cache_raw": true,
         "may_store_normalized_summary": true,
@@ -944,5 +944,5 @@
       "page_limit": 6
     }
   ],
-  "content_hash": "sha256:89df15aba4f876ce362c50ea539a9d0f0238b61c7ab11f646eedcd39159abcad"
+  "content_hash": "sha256:1227df3139702146f6713cd24317a2cefa23512fd5a520ed0e24a52e336b62a0"
 }

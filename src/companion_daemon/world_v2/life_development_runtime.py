@@ -43,6 +43,7 @@ from .life_content_store import (
 from .life_capability_manifest_audit import (
     read_capability_manifest_audit, record_capability_manifest_audit,
 )
+from .life_development_capability import compute_recent_7d_distribution
 from .world_consequence_author_audit import read_world_consequence_author_evidence
 from .world_consequence_authoring_context import build_world_consequence_authoring_context
 from .world_consequence_author_tool import (
@@ -318,6 +319,17 @@ def _npc_pressure_surfaces(
             "active_plans": resolved_plans,
             "current_location_ref": item.current_location_ref,
             "protagonist_closeness_bp": item.protagonist_closeness_bp,
+            **(
+                {"contact_mode": item.contact_mode}
+                if item.contact_mode is not None
+                else {}
+            ),
+            **(
+                {"recurrence_count": item.recurrence_count}
+                if item.recurrence_count is not None
+                else {}
+            ),
+            **({"tier": item.tier} if item.tier is not None else {}),
         }
         subjective = getattr(npc, "subjective_state", None) if npc is not None else None
         if subjective is not None:
@@ -485,6 +497,17 @@ def compile_pressure_surfaces(
                 "active_plan_refs": list(item.active_plan_refs),
                 "current_location_ref": item.current_location_ref,
                 "protagonist_closeness_bp": item.protagonist_closeness_bp,
+                **(
+                    {"contact_mode": item.contact_mode}
+                    if item.contact_mode is not None
+                    else {}
+                ),
+                **(
+                    {"recurrence_count": item.recurrence_count}
+                    if item.recurrence_count is not None
+                    else {}
+                ),
+                **({"tier": item.tier} if item.tier is not None else {}),
             }
             for item in manifest.npc_capabilities
         ]
@@ -6369,6 +6392,34 @@ class LifeDevelopmentRuntime:
             if occasion_mode == "disturbance"
             else ""
         )
+        outlook_view_for_stats = (
+            self._world_outlook.view(projection=pinned_projection)
+            if self._world_outlook is not None
+            else None
+        )
+        story_history_for_stats = None
+        if (
+            self._world_outlook is not None
+            and outlook_view_for_stats is not None
+            and callable(getattr(self._world_outlook, "story_history", None))
+        ):
+            try:
+                story_history_for_stats = self._world_outlook.story_history(
+                    projection=pinned_projection,
+                    planning=True,
+                )
+            except TypeError:
+                story_history_for_stats = self._world_outlook.story_history(
+                    projection=pinned_projection,
+                )
+        recent_7d_distribution = compute_recent_7d_distribution(
+            projection=pinned_projection,
+            actor_ref=self._owner,
+            manifest=manifest,
+            outlook_view=outlook_view_for_stats,
+            story_history=story_history_for_stats,
+            logical_time=logical_time,
+        )
         messages = [
             {
                 "role": "system",
@@ -6564,15 +6615,14 @@ class LifeDevelopmentRuntime:
                             else {}
                         ),
                         "recent_life_texture": compile_recent_life_texture(pinned_context),
+                        "recent_7d_distribution": recent_7d_distribution,
                         **(
                             {
                                 "private_world_outlook": (
                                     {
                                         "contract": "world-outlook-advisory.1",
                                         "authority": "private_draft_only_not_a_world_fact",
-                                        "revision": self._world_outlook.view(
-                                            projection=self._ledger.project_at(manifest.pinned_cursor)
-                                        )["revision"],
+                                        "revision": outlook_view_for_stats["revision"],
                                         "scope": "omitted_for_bound_consequence_task",
                                     }
                                     if (
@@ -6581,12 +6631,12 @@ class LifeDevelopmentRuntime:
                                         or manifest.event_detail_capability is not None
                                     )
                                     else self._world_outlook.advisory(
-                                        projection=self._ledger.project_at(manifest.pinned_cursor)
+                                        projection=pinned_projection
                                     )
                                 ),
                                 "outlook_authority": "private draft only; never use as a factual source or prescribe protagonist choices",
                             }
-                            if self._world_outlook is not None else {}
+                            if self._world_outlook is not None and outlook_view_for_stats is not None else {}
                         ),
                         **(
                             {
@@ -8606,6 +8656,7 @@ __all__ = [
     "LifeDevelopmentRuntime",
     "compile_pressure_surfaces",
     "compile_recent_life_texture",
+    "compute_recent_7d_distribution",
     "disturbance_consequence_usage_specimen",
     "draw_life_development_opportunity",
     "life_development_opportunity_weights",
