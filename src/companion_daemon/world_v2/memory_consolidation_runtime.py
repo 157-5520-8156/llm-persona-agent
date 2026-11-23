@@ -22,8 +22,62 @@ from .memory_events import MemoryCandidateChangedPayload, MemoryDeliberativeForg
 from .memory_reducers import MEMORY_POLICY_DIGEST, MEMORY_POLICY_REFS, MEMORY_POLICY_VERSION
 from .memory_retrieval import MemoryRetrievalCompiler
 from .memory_review_lease import MemoryReviewLease
+from .private_impression_events import collect_user_channel_limited_impression_ids
+from .projection_lookup import lookup_last
+from .recent_dialogue import RecentDialogueCompiler
 from .schema_core import FrozenModel
 from .schemas import MemoryCandidateOrigin, MemoryCandidateProjection, MemoryCandidateProposalProjection, MemoryCandidateProposedMutation, TriggerProcess, memory_candidate_semantic_fingerprint
+CONSOLIDATION_CONTEXT_IMPRESSION_LIMIT = 6
+CONSOLIDATION_CONTEXT_DIALOGUE_EPISODE_LIMIT = 4
+CONSOLIDATION_DIALOGUE_MAX_LINES_PER_EPISODE = 6
+CONSOLIDATION_DIALOGUE_MAX_CHARS_PER_EPISODE = 1000
+CONSOLIDATION_DIALOGUE_SESSION_GAP = timedelta(minutes=45)
+MAX_CONSOLIDATION_SOURCE_REFS = 64
+def _bounded_consolidation_source_refs(
+    *,
+    clock_event_ref: str,
+    candidates: Sequence[MemoryCandidateProjection],
+    context_candidates: Sequence[MemoryCandidateProjection],
+    context_impressions: Sequence[Mapping[str, object]],
+    context_dialogues: Sequence[Mapping[str, object]],
+    understanding_refs: Sequence[str],
+    limit: int = MAX_CONSOLIDATION_SOURCE_REFS,
+) -> tuple[str, ...]:
+    primary_dialogue_refs: list[str] = []
+    secondary_dialogue_refs: list[str] = []
+    for item in context_dialogues:
+        claims = item.get("authority_claims") or ()
+        for idx, claim in enumerate(claims):
+            if not isinstance(claim, Mapping):
+                continue
+            ref = claim.get("authority_event_ref")
+            if not isinstance(ref, str) or not ref:
+                continue
+            if idx == 0:
+                primary_dialogue_refs.append(ref)
+            else:
+                secondary_dialogue_refs.append(ref)
+    impression_refs = [
+        item["authority_event_ref"]
+        for item in context_impressions
+        if isinstance(item, Mapping)
+        and isinstance(item.get("authority_event_ref"), str)
+        and item["authority_event_ref"]
+    ]
+    ordered = dict.fromkeys(
+        ref
+        for ref in (
+            clock_event_ref,
+            *(c.origin.accepted_event_ref for c in candidates),
+            *(c.origin.accepted_event_ref for c in context_candidates),
+            *impression_refs,
+            *primary_dialogue_refs,
+            *(u for u in understanding_refs if isinstance(u, str) and u),
+            *secondary_dialogue_refs,
+        )
+        if ref
+    )
+    return tuple(ordered)[: max(1, limit)]
 def canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 def digest(value):
@@ -35,36 +89,38 @@ class MemoryConsolidationRunResult(FrozenModel):
     status: Literal["idle", "owned_elsewhere", "processed", "joined"]
     work_status: Literal["reviewed", "technical_failure"] | None = None
 UNDERSTANDING_INSTRUCTION = (
-    "understandings=[]表示没有新的长期理解，完全正常。只有值得留下的才记录，整批最多3条，不设任何方向的强制配额。"
-    "理解是你在回看记忆时沉淀下的第一人称长期体会与心智印象，可随真实感触自然落在不同切面（facet 由你命名，例如但不限于）："
+    "复核本批候选记忆（m*/k*）以及一并提供的只读私下印象（p*，来自related_impressions）和近期双人对话片段（d*，来自related_dialogues）时，"
+    "把其中真正沉淀下来的第一人称长期体会与心智印象记进 understandings（整批最多3条，不设任何方向的强制配额）。"
+    "不要只盯着修订已有旧切面；只要所给材料（m/k/p/d）里真实出现了值得记住的双人共同默契与生活印记——包括共同小梗与随口约定（shared_callback）、共同白日梦与轻畅想（shared_wishlist）、有来历的礼物或常伴旧物与小动物（cherished_object）、对对方仍悬着的好奇（open_curiosity）、自然磨出的相处习惯与默契分寸（relational_habit/relational_norms）——它们与自我状态、关系理解处于完全平等的第一梯队，均可直接新建或更新，facet 可随真实感触自然落位（例如但不限于）："
     "① private_self：自身近况与阶段心气（因家里、经济、学业或亲历小事养成的具体阶段习惯、自我要求或心绪体会，按各自脉络独立记录，不把多件无关近事拼成综合工作汇报）；"
     "② counterpart_portrait：眼中的他（从他的事实与往来里看出的性格脾气、说话与作息习惯、喜好雷区、反复提过的习惯说法与最近在忙的主线）；"
     "③ prospective_concern：心头记挂的近况安排（他提过的近期重要日程、考试、答辩、出门或还没落定的后续事项，记着以便之后自然问一句进展）；"
     "④ open_curiosity：对他还悬着的好奇（对他日常经历、想法或生活角落还没怎么听他展开过、心里有点好奇想找机会闲聊问问的事）；"
-    "⑤ relational_habit：两人之间的相处底色与分寸边界（彼此熟到什么程度、聊什么舒服、什么话题或做法会踩雷；注意把「他（聊天对象）」与室友、同学等身边人的相处体会分开单立，不要混在同一个理解里或让身边人挤掉对方的印象；切勿把某一次偶然拌嘴、随口追问或斗嘴桥段概括成“以后每次聊天都要怎么反问/按着对方交代”的固定行为剧本）；"
-    "⑥ shared_callback：两人聊出来的共同小梗与随口约定（比如彼此笑过的专属玩笑、互起的趣称、共聊过的书影美食或随口提过“下次一起/回头再聊”的轻约定——只要真实发生过且之后聊到能顺手接茬，就很值得简短记一条）；"
+    "⑤ relational_habit：两人之间的相处底色与分寸边界（彼此熟到什么程度、聊什么舒服、什么话题或做法会踩雷；注意把「他（聊天对象）」与室友、同学等身边人的相处体会分开单立，不要混在同一个理解里或让身边人挤掉对方的印象；切勿把某一次偶然拌嘴、随口追问或斗嘴桥段概括成固定行为剧本）；"
+    "⑥ shared_callback：两人聊出来的共同小梗、专属玩笑、互起的趣称、共聊过的作品食物或随口提过的轻约定（只要真实发生过且之后聊到能顺手接茬，就值得简短记一条）；"
     "⑦ personal_taste：个人审美与观点偏好（从读过的书、刷到的内容或日常经历里沉淀下的个人好恶、口味偏好、槽点与真实态度）；"
     "⑧ shared_wishlist：两人一起聊出来的共同白日梦与轻畅想（以后想一起去哪逛、吃什么或做什么的轻松念头——明确属想象与轻心愿，严禁当成已定日程或硬承诺，也不把梦境、假设或玩笑混成已经发生过的事实）；"
     "⑨ personal_longing：从近期经历里悄悄萌芽、惦记一阵或可能悄悄淡掉的个人小念头与小愿望（属未落定的个人向往，非已定计划，淡掉了可随时release）；"
-    "⑩ cherished_object：重要礼物、陪伴身边的旧物或常遇小动物（如校园三花猫）的跨月延续记忆与来历；"
+    "⑩ cherished_object：重要礼物、陪伴身边的旧物或常遇小动物的跨月延续记忆与来历；"
     "⑪ relational_norms：两人自然长出的相处分寸、默认称呼、互损尺度与隐性小仪式（与 relational_habit 自然衔接，不写成僵硬条文）。"
-    "单次事件的具体金额、具体日期或编号已保存在底层记忆并由evidence_quotes绑定；"
-    "当某个方面（如对某位身边人或聊天对象的信任、你们的相处默契、或因具体事件演变出的个人处事习惯）随时间经历了多个阶段的真实转折变化时（例如从起初投缘或抱有期待，经历某件具体摩擦、失信或意外后一步步走到如今的戒备、疏远或重新和解），"
+    "单次事件的具体金额、具体日期或编号已保存在底层来源并由evidence_quotes绑定；"
+    "当某个方面（如对某位身边人或聊天对象的信任、你们的相处默契、或因具体事件演变出的个人处事习惯）随时间经历了多个阶段的真实转折变化时，"
     "使用 revise 或 merge 修订 standing_understandings 时，若前情仍与当前真实处境相连，可简明串成一两句连续的第一人称来龙去脉（以前怎么看、后来哪件具体事起了变化、现在怎么想），像随手给自己记的备忘，不必写成散文随笔。"
     "但 standing_understandings 只是过去某一刻的易失主观猜想，并非不可推翻的铁证——请以【原始对话与近期真实经历】及【当前客观关系阶段】为事实基准进行再巩固自检："
     "若发现某条旧理解属于多条彼此高度克隆的重复副本、过时已翻篇的旧账、把单次拌嘴写成固定回话规则的行为剧本、与真实相处节奏和关系阶段明显脱节的过度脑补或造词生僻语句错乱，请果断选 release（直接放下作废）或基于原始事实用平实大白话重新改写，切勿把已经失真或过时的旧基线硬背进新总结里。"
-    "已有方面若已准确表达且无实质变化就不更新；同一方面的重复记录选merge或release冗余项；retain仅用于此前没有的新方面；已完全失去影响的琐碎旧事或过时执念选release放下。"
+    "已有方面若已准确表达且无实质变化就不更新；同一方面的重复记录选merge或release冗余项；retain用于此前没有的新方面；已完全失去影响的琐碎旧事或过时执念选release放下。"
     "summary用自然平实的纯中文日常第一人称大白话，像给自己记备忘一样一两句写清具体事和当下看法即可，不夹杂英文单词，不自造生僻词或四字怪词，不写成散文抒情、心理独白、空泛格言、排比口号或客服分析报告。"
     "不要通过另起名字重复旧观点，只有有意义的差异才分别留下。"
     "可以把新经历与旧记忆连起来、加强或修正已有理解；选择revise更新同一方面，"
     "merge只合并你认为同一方面的重复理解，不要把不同人和不同事情压成一条总心得。"
     "retain建立独立理解，release搁下旧理解。facet由你命名，summary可以很短。"
-    "predecessor_tokens只选择要更新的u令牌。用evidence_quotes选实际支撑这次理解的m/k记忆，"
+    "predecessor_tokens只选择要更新的u令牌。用evidence_quotes选实际支撑这次理解的m/k/p/d来源（其中p*来自related_impressions、d*来自related_dialogues，均为只读背景来源，不放进choices），"
     "并摘原文；无需重复source_tokens列表。引文必须逐字出现在对应reading正文中，可从同一来源摘多段。"
     "理解与信心是你的，可犹豫、偏心、保留个人好恶或改变；不代表新增外部经历或强制当前情绪。"
     "不需要重复已有原文，更不能新增来源里没有的人物、行动、对话和结果。"
     "事实摘录的subject_ref和speaker_ref表示主体与说话者，不要把对方的‘我’当成你自己的经历。"
     "不要把与身边人的经历混淆成与聊天对象的事。"
+    "若本批全部材料（含m/k/p/d）确实都已准确涵盖且无值得记录的新增或修订理解，understandings=[] 同样合法。"
 )
 _COUNTERPART_DYADIC_SOURCE_KINDS: frozenset[str] = frozenset(
     {"fact", "observation", "dialogue", "relationship", "expression"}
@@ -504,8 +560,15 @@ class MemoryConsolidationRuntime(MemoryReviewLease):
         )
         context_readings = {r.candidate_id: r for r in context_view.items}
         related = tuple(c for c in related if c.candidate_id in context_readings)
+        context_impressions = await asyncio.to_thread(self._collect_context_impressions, projection)
+        context_dialogues = await asyncio.to_thread(self._collect_context_dialogues, projection)
+        standing_query_readings = [
+            *(readable[c.candidate_id].model_dump(mode="json") for c in due),
+            *(item["reading"] for item in context_impressions),
+            *(item["reading"] for item in context_dialogues),
+        ]
         standing, selection = await asyncio.to_thread(related_understandings,
-            snapshot.active, [readable[c.candidate_id].model_dump(mode="json") for c in due],
+            snapshot.active, standing_query_readings,
             embedding=self._understanding_embedding)
         job = {"contract": "memory-review-job.2", "world_id": projection.world_id,
                "actor_ref": self._actor_ref, "clock_event_ref": clock.event_id,
@@ -517,6 +580,10 @@ class MemoryConsolidationRuntime(MemoryReviewLease):
                "understanding_refs": [u.version_ref for u in standing],
                "standing_selection": selection,
                "understanding_readings": [u.model_view(pending_count=snapshot.pending_count) for u in standing]}
+        if context_impressions:
+            job["context_impressions"] = context_impressions
+        if context_dialogues:
+            job["context_dialogues"] = context_dialogues
         token = digest(job)
         ref = "memory-review-job:" + token
         await asyncio.to_thread(self._content.put_if_absent, StoredLifeContent(
@@ -535,6 +602,261 @@ class MemoryConsolidationRuntime(MemoryReviewLease):
                             causation_id=clock.event_id, correlation_id=clock.correlation_id)
         await self._commit_at_cursor((event,), cursor=self._cursor(projection), commit_id="commit:memory-consolidation:open:" + token)
         return process
+    def _collect_context_impressions(
+        self,
+        projection,
+        *,
+        limit: int = CONSOLIDATION_CONTEXT_IMPRESSION_LIMIT,
+    ) -> list[dict[str, object]]:
+        if limit <= 0:
+            return []
+        impressions = getattr(projection, "private_impressions", ()) or ()
+        if not impressions:
+            return []
+        committed = getattr(projection, "committed_world_event_refs", ()) or ()
+        if not committed:
+            return []
+        limited_ids = (
+            collect_user_channel_limited_impression_ids(ledger=self._ledger, projection=projection)
+            if callable(getattr(self._ledger, "lookup_event_commit", None))
+            else frozenset()
+        )
+        eligible = []
+        for imp in impressions:
+            if getattr(imp, "status", None) != "active":
+                continue
+            imp_id = getattr(imp, "impression_id", None)
+            if not isinstance(imp_id, str) or not imp_id or imp_id in limited_ids:
+                continue
+            origin = getattr(imp, "origin", None)
+            event_id = getattr(origin, "accepted_event_ref", None) if origin is not None else None
+            if not isinstance(event_id, str) or not event_id:
+                continue
+            summary = str(getattr(imp, "reflection_summary", None) or "").strip()
+            if not summary:
+                continue
+            ev_ref = lookup_last(committed, "event_id", event_id)
+            if ev_ref is None:
+                continue
+            payload_hash = getattr(ev_ref, "payload_hash", None)
+            world_rev = getattr(ev_ref, "world_revision", None)
+            if not isinstance(payload_hash, str) or not payload_hash or not isinstance(world_rev, int) or world_rev < 1:
+                continue
+            eligible.append((imp, ev_ref, summary))
+        if not eligible:
+            return []
+        counterpart = sorted(
+            (row for row in eligible if _is_counterpart_subject_ref(getattr(row[0], "subject_ref", None))),
+            key=lambda row: (row[0].last_supported, row[0].impression_id),
+            reverse=True,
+        )
+        other = sorted(
+            (row for row in eligible if not _is_counterpart_subject_ref(getattr(row[0], "subject_ref", None))),
+            key=lambda row: (row[0].last_supported, row[0].impression_id),
+            reverse=True,
+        )
+        cp_cap = max(1, (limit * 2) // 3)
+        chosen = list(counterpart[:cp_cap])
+        rem_slots = limit - len(chosen)
+        if rem_slots > 0:
+            chosen.extend(other[:rem_slots])
+        rem_slots = limit - len(chosen)
+        if rem_slots > 0 and len(counterpart) > cp_cap:
+            chosen.extend(counterpart[cp_cap:cp_cap + rem_slots])
+        chosen.sort(key=lambda row: (row[0].last_supported, row[0].impression_id), reverse=True)
+        result: list[dict[str, object]] = []
+        for imp, ev_ref, summary in chosen[:limit]:
+            clipped = summary[:1200]
+            result.append(
+                {
+                    "impression_id": imp.impression_id,
+                    "subject_ref": imp.subject_ref,
+                    "authority_event_ref": ev_ref.event_id,
+                    "authority_world_revision": ev_ref.world_revision,
+                    "authority_payload_hash": ev_ref.payload_hash,
+                    "last_supported": imp.last_supported.isoformat(),
+                    "reading": {
+                        "source_kind": "private_impression",
+                        "impression_id": imp.impression_id,
+                        "subject_ref": imp.subject_ref,
+                        "last_supported": imp.last_supported.isoformat(),
+                        "source_excerpts": [
+                            {
+                                "source_kind": "private_impression",
+                                "source_id": imp.impression_id,
+                                "authority_event_ref": ev_ref.event_id,
+                                "subject_ref": imp.subject_ref,
+                                "text": clipped,
+                                "truncated": len(summary) > len(clipped),
+                            }
+                        ],
+                    },
+                }
+            )
+        return result
+    def _collect_context_dialogues(
+        self,
+        projection,
+        *,
+        max_episodes: int = CONSOLIDATION_CONTEXT_DIALOGUE_EPISODE_LIMIT,
+        max_lines: int = CONSOLIDATION_DIALOGUE_MAX_LINES_PER_EPISODE,
+        max_chars: int = CONSOLIDATION_DIALOGUE_MAX_CHARS_PER_EPISODE,
+    ) -> list[dict[str, object]]:
+        if max_episodes <= 0 or max_lines < 2 or max_chars <= 0:
+            return []
+        observations = getattr(projection, "message_observations", ()) or ()
+        if not observations or not callable(getattr(self._ledger, "lookup_event_commit", None)):
+            return []
+        required_attrs = (
+            "committed_world_event_refs",
+            "expression_plans",
+            "expression_plan_manifests",
+            "minimal_reply_manifests",
+            "actions",
+            "stored_message_payloads",
+            "expression_payload_descriptors",
+            "execution_receipts",
+            "proposal_audits",
+        )
+        if not all(hasattr(projection, attr) for attr in required_attrs):
+            return []
+        counterpart_actors = {
+            obs.actor
+            for obs in observations
+            if isinstance(getattr(obs, "actor", None), str)
+            and obs.actor
+            and obs.actor != self._actor_ref
+        }
+        if not counterpart_actors:
+            return []
+        compiled = RecentDialogueCompiler(
+            ledger=self._ledger,
+            expression_payload_store=None,
+            max_user_items=24,
+            max_companion_items=24,
+        ).compile(
+            projection=projection,
+            actor_ref=self._actor_ref,
+            subject_refs=frozenset({self._actor_ref, *counterpart_actors}),
+        )
+        turns = sorted(
+            (item for item in compiled if item.privacy_class != "withhold"),
+            key=lambda item: (item.occurred_at, item.sequence, item.dialogue_id),
+        )
+        if len(turns) < 2:
+            return []
+        sessions: list[list[object]] = []
+        current: list[object] = []
+        for turn in turns:
+            if current and (turn.occurred_at - current[-1].occurred_at) >= CONSOLIDATION_DIALOGUE_SESSION_GAP:
+                sessions.append(current)
+                current = [turn]
+            else:
+                current.append(turn)
+        if current:
+            sessions.append(current)
+        chunks: list[list[object]] = []
+        for session in sessions:
+            if len(session) < 2 or not any(item.speaker == "counterpart" for item in session):
+                continue
+            if len(session) <= max_lines:
+                chunks.append(session)
+                continue
+            num_chunks = (len(session) + max_lines - 1) // max_lines
+            base, rem = divmod(len(session), num_chunks)
+            offset = 0
+            for idx in range(num_chunks):
+                size = base + (1 if idx < rem else 0)
+                sub = session[offset:offset + size]
+                offset += size
+                if len(sub) >= 2 and any(item.speaker == "counterpart" for item in sub):
+                    chunks.append(sub)
+        if not chunks:
+            return []
+        committed = projection.committed_world_event_refs
+        episodes: list[dict[str, object]] = []
+        for chunk in reversed(chunks[-max_episodes:]):
+            verified_turns = []
+            authority_claims: list[dict[str, object]] = []
+            seen_claim_refs: set[str] = set()
+            for turn in chunk:
+                picked = None
+                for claim in turn.source_claims:
+                    ev_ref = lookup_last(committed, "event_id", claim.authority_event_ref)
+                    if ev_ref is not None and ev_ref.payload_hash == claim.authority_payload_hash:
+                        picked = ev_ref
+                        break
+                if picked is None:
+                    continue
+                verified_turns.append(turn)
+                if picked.event_id not in seen_claim_refs:
+                    seen_claim_refs.add(picked.event_id)
+                    authority_claims.append(
+                        {
+                            "authority_event_ref": picked.event_id,
+                            "authority_world_revision": picked.world_revision,
+                            "authority_payload_hash": picked.payload_hash,
+                        }
+                    )
+            if (
+                len(verified_turns) < 2
+                or not authority_claims
+                or not any(item.speaker == "counterpart" for item in verified_turns)
+            ):
+                continue
+            lines = [
+                ("我：" if item.speaker == "companion" else "他：")
+                + " ".join(item.text.split())[:220]
+                for item in verified_turns
+            ]
+            full_text = "\n".join(lines).strip()
+            if not full_text:
+                continue
+            clipped = full_text[:max_chars]
+            episode_id = "dialogue-episode:" + digest([item.dialogue_id for item in verified_turns])[:16]
+            ep_subjects = tuple(
+                sorted(
+                    {
+                        self._actor_ref,
+                        *(
+                            item.speaker_ref
+                            for item in verified_turns
+                            if isinstance(item.speaker_ref, str) and item.speaker_ref
+                        ),
+                    }
+                )
+            )
+            primary_subject = next(
+                (ref for ref in ep_subjects if ref != self._actor_ref),
+                self._actor_ref,
+            )
+            episodes.append(
+                {
+                    "episode_id": episode_id,
+                    "subject_refs": list(ep_subjects),
+                    "occurred_from": verified_turns[0].occurred_at.isoformat(),
+                    "occurred_to": verified_turns[-1].occurred_at.isoformat(),
+                    "authority_claims": authority_claims,
+                    "reading": {
+                        "source_kind": "dialogue_episode",
+                        "episode_id": episode_id,
+                        "subject_refs": list(ep_subjects),
+                        "occurred_from": verified_turns[0].occurred_at.isoformat(),
+                        "occurred_to": verified_turns[-1].occurred_at.isoformat(),
+                        "source_excerpts": [
+                            {
+                                "source_kind": "dialogue_episode",
+                                "source_id": episode_id,
+                                "authority_event_ref": authority_claims[0]["authority_event_ref"],
+                                "subject_ref": primary_subject,
+                                "text": clipped,
+                                "truncated": len(full_text) > len(clipped),
+                            }
+                        ],
+                    },
+                }
+            )
+        return episodes
     async def drain_one(self):
         projection = await self._project()
         process = next((p for p in projection.trigger_processes if p.process_kind == self.PROCESS_KIND and p.state != "terminal"), None)
@@ -573,51 +895,129 @@ class MemoryConsolidationRuntime(MemoryReviewLease):
         current = {c.candidate_id: c for c in projection.memory_candidates}
         context_candidates = tuple(MemoryCandidateProjection.model_validate_json(canonical(c))
                                    for c in job.get("context_candidates", []))
+        context_impressions = tuple(job.get("context_impressions", ()))
+        context_dialogues = tuple(job.get("context_dialogues", ()))
         standing_view = await asyncio.to_thread(self._understandings.read, projection)
         active_refs = {v.version_ref for v in standing_view.active}
+        current_impressions = {
+            imp.impression_id: imp for imp in getattr(projection, "private_impressions", ())
+        }
+        limited_impressions = (
+            await asyncio.to_thread(
+                collect_user_channel_limited_impression_ids,
+                ledger=self._ledger,
+                projection=projection,
+            )
+            if context_impressions and callable(getattr(self._ledger, "lookup_event_commit", None))
+            else frozenset()
+        )
+        stale_impressions = any(
+            (cur := current_impressions.get(item.get("impression_id"))) is None
+            or cur.status != "active"
+            or cur.origin is None
+            or cur.origin.accepted_event_ref != item.get("authority_event_ref")
+            or cur.impression_id in limited_impressions
+            for item in context_impressions
+        )
+        stale_dialogues = any(
+            (
+                ev := lookup_last(
+                    projection.committed_world_event_refs,
+                    "event_id",
+                    claim.get("authority_event_ref"),
+                )
+            ) is None
+            or ev.payload_hash != claim.get("authority_payload_hash")
+            for item in context_dialogues
+            for claim in item.get("authority_claims", ())
+        )
         if (any(current.get(c.candidate_id) != c for c in (*candidates, *context_candidates))
-                or not set(job.get("understanding_refs", [])).issubset(active_refs)):
+                or not set(job.get("understanding_refs", [])).issubset(active_refs)
+                or stale_impressions
+                or stale_dialogues):
             await self._complete(process=active, source_event=source_event, outcome_ref="memory-consolidation:stale")
             return MemoryConsolidationRunResult(trigger_id=process.trigger_id, status="joined")
-        sources = tuple(dict.fromkeys([source_event.event_id,
-                                      *(c.origin.accepted_event_ref for c in (*candidates, *context_candidates)),
-                                      *job.get("understanding_refs", [])]))
-        context = InteriorPurposeContext(inner_turn_ref="memory-consolidation:" + digest(process.trigger_id),
-            trigger_ref=process.trigger_ref, cursor=self._cursor(projection), logical_time=projection.logical_time, source_refs=sources)
-        capability = {
-            "source_binding": HOST_SOURCE_BINDING,
-            "offered_tokens": [f"m{i}" for i in range(len(candidates))],
-            "memories": [{"token": f"m{i}", "candidate": c.model_dump(mode="json"), "reading": job["readings"][i]}
-                         for i, c in enumerate(candidates)],
-            "instruction": "这只是到期复核机会，时间久不代表应该忘记。结合原始来源及当下生活，逐条决定继续保留或退出日常提取。保留时选择24至720小时后的下次复核。忘记不会删除原事实和经历。旧意图、未完成标签不自动是当前义务。不要改写任何来源或捏造新的经历。",
-        }
-        if job["contract"] == "memory-review-job.2":
-            capability.update(
-                understanding_contract=UNDERSTANDING_CONTRACT,
-                understanding_tokens=[f"u{i}" for i in range(len(job["understanding_refs"]))],
-                understanding_source_tokens=[*(f"m{i}" for i in range(len(candidates))),
-                                             *(f"k{i}" for i in range(len(context_candidates)))],
-                attention_token_map={**{f"m{i}": c.origin.accepted_event_ref for i,c in enumerate(candidates)},
-                                     **{f"k{i}": c.origin.accepted_event_ref for i,c in enumerate(context_candidates)},
-                                     **{f"u{i}": ref for i,ref in enumerate(job["understanding_refs"])}},
-                attention_instruction="attended_source_refs也可使用本轮已给出的m/k/u令牌；宿主只还原这些精确身份，不替你选择关注什么。",
-                standing_understandings=[{"token": f"u{i}", **value}
-                                        for i, value in enumerate(job["understanding_readings"])],
-                related_memories=[{"token": f"k{i}", "reading": r}
-                                  for i, r in enumerate(job["context_readings"])],
-                understanding_instruction=UNDERSTANDING_INSTRUCTION,
-            )
-        opportunity = _memory_opportunity(world_id=projection.world_id, actor_ref=self._actor_ref,
-                                         purpose=PURPOSE, context=context, capability_payload=capability)
         try:
+            sources = _bounded_consolidation_source_refs(
+                clock_event_ref=source_event.event_id,
+                candidates=candidates,
+                context_candidates=context_candidates,
+                context_impressions=context_impressions,
+                context_dialogues=context_dialogues,
+                understanding_refs=job.get("understanding_refs", ()),
+            )
+            context = InteriorPurposeContext(
+                inner_turn_ref="memory-consolidation:" + digest(process.trigger_id),
+                trigger_ref=process.trigger_ref,
+                cursor=self._cursor(projection),
+                logical_time=projection.logical_time,
+                source_refs=sources,
+            )
+            capability = {
+                "source_binding": HOST_SOURCE_BINDING,
+                "offered_tokens": [f"m{i}" for i in range(len(candidates))],
+                "memories": [{"token": f"m{i}", "candidate": c.model_dump(mode="json"), "reading": job["readings"][i]}
+                             for i, c in enumerate(candidates)],
+                "instruction": "这只是到期复核机会，时间久不代表应该忘记。结合原始来源及当下生活，逐条决定继续保留或退出日常提取。保留时选择24至720小时后的下次复核。忘记不会删除原事实和经历。旧意图、未完成标签不自动是当前义务。不要改写任何来源或捏造新的经历。",
+            }
+            if job["contract"] == "memory-review-job.2":
+                attention_token_map = {
+                    **{f"m{i}": c.origin.accepted_event_ref for i, c in enumerate(candidates)},
+                    **{f"k{i}": c.origin.accepted_event_ref for i, c in enumerate(context_candidates)},
+                    **{f"p{i}": item["authority_event_ref"] for i, item in enumerate(context_impressions)},
+                    **{
+                        f"d{i}": item["authority_claims"][0]["authority_event_ref"]
+                        for i, item in enumerate(context_dialogues)
+                        if item.get("authority_claims")
+                    },
+                    **{f"u{i}": ref for i, ref in enumerate(job["understanding_refs"])},
+                }
+                capability.update(
+                    understanding_contract=UNDERSTANDING_CONTRACT,
+                    understanding_tokens=[f"u{i}" for i in range(len(job["understanding_refs"]))],
+                    understanding_source_tokens=[
+                        *(f"m{i}" for i in range(len(candidates))),
+                        *(f"k{i}" for i in range(len(context_candidates))),
+                        *(f"p{i}" for i in range(len(context_impressions))),
+                        *(f"d{i}" for i in range(len(context_dialogues))),
+                    ],
+                    attention_token_map=attention_token_map,
+                    attention_instruction="attended_source_refs也可使用本轮已给出的m/k/p/d/u令牌；宿主只还原这些精确身份，不替你选择关注什么。",
+                    standing_understandings=[{"token": f"u{i}", **value}
+                                            for i, value in enumerate(job["understanding_readings"])],
+                    related_memories=[{"token": f"k{i}", "reading": r}
+                                      for i, r in enumerate(job["context_readings"])],
+                    understanding_instruction=UNDERSTANDING_INSTRUCTION,
+                )
+                if context_impressions:
+                    capability["related_impressions"] = [
+                        {"token": f"p{i}", "reading": item["reading"]}
+                        for i, item in enumerate(context_impressions)
+                    ]
+                if context_dialogues:
+                    capability["related_dialogues"] = [
+                        {"token": f"d{i}", "reading": item["reading"]}
+                        for i, item in enumerate(context_dialogues)
+                    ]
+            opportunity = _memory_opportunity(
+                world_id=projection.world_id,
+                actor_ref=self._actor_ref,
+                purpose=PURPOSE,
+                context=context,
+                capability_payload=capability,
+            )
             result = await self._character_interior.consider(opportunity)
             payload = _decision_payload(result=result, opportunity=opportunity, purpose=PURPOSE,
                                         technical_failure=MemoryReviewTechnicalFailure)
             validate_payload({"contract": CONTRACT, **payload}, frozenset(capability["offered_tokens"]),
                              source_tokens=set(capability.get("understanding_source_tokens", [])),
                              predecessor_tokens=set(capability.get("understanding_tokens", [])),
-                             readings={**{f"m{i}": r for i, r in enumerate(job["readings"])},
-                                       **{f"k{i}": r for i, r in enumerate(job.get("context_readings", []))}})
+                             readings={
+                                 **{f"m{i}": r for i, r in enumerate(job["readings"])},
+                                 **{f"k{i}": r for i, r in enumerate(job.get("context_readings", []))},
+                                 **{f"p{i}": item["reading"] for i, item in enumerate(context_impressions)},
+                                 **{f"d{i}": item["reading"] for i, item in enumerate(context_dialogues)},
+                             })
             batch = MemoryReviewBatch.model_validate_json(canonical({"contract": CONTRACT, **payload}))
             if job["contract"] == "memory-review-job.2" and batch.understandings is None:
                 raise ValueError("explicit understanding updates or [] required")

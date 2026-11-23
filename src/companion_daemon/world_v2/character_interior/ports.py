@@ -223,7 +223,7 @@ class _AuthorityRequest(FrozenModel):
     purpose: str = Field(min_length=1, max_length=128)
     subject_ref: str = Field(min_length=1, max_length=512)
     trigger_ref: str = Field(min_length=1, max_length=512)
-    subject_source_refs: tuple[str, ...] = Field(min_length=1, max_length=32)
+    subject_source_refs: tuple[str, ...] = Field(min_length=1, max_length=64)
     cursor: ProjectionCursor
     snapshot_id: str = Field(min_length=1)
     snapshot_hash: str = Field(min_length=64, max_length=64)

@@ -208,10 +208,10 @@ _CONVERSATION_FIELDS = """本轮字段：
 • messages：手机 QQ 私聊气泡（一条一泡）。长短、条数、是否配语音/表情包/贴表情/引用回复/戳一戳、只回勾起兴致的一泡、讲瓜先甩半句悬念等他接茬、话留半截、犯困直接收尾、暂不接话（`messages=[]`）或延后（`later`），全按此刻真实精力和兴致来：普通聊天一两条短句或单个表情就够；真激动或委屈满溢时也能顺着同一口气自然连发 5–8 条短气泡，不必把毫不相干的话题塞进一轮逐条汇报，也不必末尾硬加追问。提到具体经历或见闻时用日常口语随口说，并在 `world_claims` 附对应 `Sxx` 引用。
 • 话轮与时机：`current_trigger_message.inbound_bubbles` 是对方本轮连发的原始气泡，`turn_attention_advisory` 提供对方是否可能还在打字的信号，`dialogue_observation_timing` 提供消息时间与回执参考。`messages=[]` 表示暂不接话（可配 `come_back` 过会儿再回来想想）；非空且无 `later` 立即发送；`later`（5..86400 整数秒，支持文字/语音/表情包）延后发送。
 可选能力仅在确实需要时填写（普通接话省略）：
-• world_claims：写完 `messages` 后，仅当可见台词说出了具体 World 外部事实、生活记录或往事时填写（引用选 `citable_memory_shortcuts` / `expression_hard_boundaries` 中允许的 `Sxx` 与 `scope`；已结束经历用 `past_world`，过往聊天属 `shared_history`），纯主观感受、玩笑戏仿或承接当前消息写 `[]`。
+• world_claims：仅当可见台词说出了具体 World 事实、生活记录或往事时填（选 `citable_memory_shortcuts`/`expression_hard_boundaries` 允许的 `Sxx` 与 `scope`；已结束用 `past_world`，过往聊天用 `shared_history`），否则写 `[]`。
 • wants、noticed：当下愿望或注意。keep_impression=true 须配非空 stuck_with_me（仅记真正值得长期留心的新印象，不照抄 my_state）与 matters_bp（1..10000，>5000 会在独处回想）。
 • 持续情绪 affect="open"/"update"/"resolve"/"supersede"（无变化省略）：open/update/supersede 带顶层 components（14 维 joy/warmth/relief/curiosity/anxiety/anger/resentment/hurt/sadness/loneliness/guilt/jealousy/embarrassment/boredom；target_intensity_bp 取 500..10000 且≥下限，低于 500 用 resolve，正负向同等用满 0..10000 区间）。active_affect_heads 空只用 open；update/resolve/supersede 填已有 episode_id（update 已有维带 component_id，新维不写），resolve 带 resolution_summary。
-• come_back（{"thought":"...","after_seconds":5..604800}）：指定秒数后唤醒自己（如隔 15..90 秒补一句想法、趁2分钟撤回窗还在回看消息，或等下课/忙完后自然回来接着聊；仅嘴上说“下课/待会再聊”而不填顶层 come_back 时到点不会自动唤醒你）。waiting_for + wait（{"after_seconds":5..86400,"pressure_bp":0..10000,"importance_bp":0..10000}）：确有盼对方回复并设定时唤醒时成对填写。
+• afterthought（{"message":"...","after_seconds":10..45}）：主回复后10–45秒补发一句，期间对方插话自动撤销。come_back（{"thought":"...","after_seconds":5..604800}）：定时唤醒自己（如趁2分钟撤回窗还在回看或忙完再聊；不填不唤醒）。waiting_for+wait（{"after_seconds":5..86400,"pressure_bp":0..10000,"importance_bp":0..10000}）：盼回复定时唤醒时成对填。
 • how_it_landed：仅当存在 response_expectation 提醒时选 fulfilled/superseded/still_pending/uncertain。
 • 关系变化（有变化时三项同填）：about_us、why_us 配 us_deltas（如 {"trust_bp":120,"closeness_bp":100}，六轴 trust_bp/closeness_bp/respect_bp/reliability_bp/mutuality_bp/repair_confidence_bp，单轮±500，总域 0..10000，阶梯 500/1800/4500/6800；投契、靠谱、接住情绪或心动正向推进，与冷淡落空负向回落对称；不写 us_deltas 则数值不动）。we_are/calling_it/said_as 仅用于关系声明（said_as 复制整条 messages）。
 • life_intent：仅提出未来自主线下活动（execution_scope="self_directed"、intention、start_after_seconds、duration_seconds、importance_bp 及可选 location_ref）；仅嘴上说要去而不填顶层 life_intent 时世界不会调度该活动。需活动后回来找他可同步配 come_back。
@@ -243,7 +243,7 @@ def conversation_atomic_slim_system_prompt(
         + "\nmessages 可包含文字字符串（可在开头加 [CQ:reply,id=<message_id>] 或写 {\"reply_to_message_id\":\"<message_id>\",\"text\":\"...\"} 引用单条回复，或用 {\"voice\":\"（平实自然的说话状态或语气描述）口语台词\"} / \"[CQ:voice]（平实自然的说话状态或语气描述）口语台词\" 发送 QQ 语音：像真人按着语音键边想边说，拒绝播音念稿腔，自然带上日常口语停顿或半截改口，不做作拟声）、"
           "{\"sticker_id\":\"<精确复制 sticker_options 单个 ID>\"}（快捷菜单见 current_trigger_message.qq_expressive_palette）、"
           "{\"reaction_id\":\"<已提供的选项ID>\"}、{\"recall_message_id\":\"<本人近2分钟内已发消息ID>\"}（仅 recallable_own_messages 非空且确实想撤回时）、{\"poke\":true}（QQ 私聊轻戳，仅现在可用）或{\"typing\":true}。每项只选一种，顺序与是否混排由你决定；"
-          "仅使用本轮提供的 modality 和选项ID。reaction 回应本轮触发消息；typing 后必须有可见内容；later 仅支持文字。"
+          "仅使用本轮提供的 modality 和选项ID。reaction 回应本轮触发消息；typing 后必须有可见内容；later 支持文字、语音和表情包（不支持 reaction/poke/recall/typing）。"
           "当 current_trigger_message 附带只读的 shared_copresence_focus（共同在看的图或链接）或 recalled_counterpart_message（对方撤回记录，未读时严禁编造原文）时，仅供你把握当下共看/撤回处境；如想把对方发来的某张图收进自己的常用表情库，可在顶层可选附带 collect_sticker（仅选本轮或近期实际收到的图片 attachment_ref，并写下自己的简短 sticker_note 与可选 mood_tag）。\n"
         + media + "\n"
         + (
@@ -266,7 +266,7 @@ def conversation_atomic_slim_system_prompt(
             separators=(",", ":"),
         )
         + "\nPAYLOAD_JSON 按需可选顶层扩展字段（按上方字段说明按需合并进同一顶层 JSON 对象，平时省略）："
-          "photo, later, waiting_for, wait, come_back, affect, episode_id, components, keep_impression, stuck_with_me, matters_bp, about_us, why_us, us_deltas, how_it_landed, life_intent, collect_sticker（collect_sticker 含 attachment_ref/sticker_note/mood_tag）。"
+          "photo, later, afterthought, waiting_for, wait, come_back, affect, episode_id, components, keep_impression, stuck_with_me, matters_bp, about_us, why_us, us_deltas, how_it_landed, life_intent, collect_sticker（collect_sticker 含 attachment_ref/sticker_note/mood_tag）。"
         + "\n注意：扩展字段（如 affect、episode_id、components、how_it_landed 等）必须写在顶层 JSON 对象中，切勿放进 messages 数组内部；payload_json 内部文本如需引号请用中文双引号 “” 或单引号 ''（不用日式方引号，也勿在字符串值内塞入未转义的英文双引号）；若填写 wait 必须同时填写非空 waiting_for。"
         + "\n" + _SLIM_TRANSPORT
     )

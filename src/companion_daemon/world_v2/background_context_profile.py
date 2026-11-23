@@ -239,7 +239,7 @@ _CHARACTER_CONTINUITY_LIMITS = {
     "remembered_material": 4,
     "appraisals": 4,
     "private_impressions": 8,
-    "memory_understandings": 6,
+    "memory_understandings": 12,
     "relevant_facts": 8,
 }
 _PROFILES: tuple[BackgroundContextProfile, ...] = (

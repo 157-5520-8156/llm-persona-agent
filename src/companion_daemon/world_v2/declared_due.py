@@ -89,10 +89,30 @@ def _iter(value: object) -> tuple[object, ...]:
         return tuple(value)
     return ()
 def _extract_action_authorized_due(projection: object) -> tuple[DeclaredDueTarget, ...]:
+    from .post_send_micro_followup import (
+        collect_micro_followup_wake_dues,
+        derive_cancellation_token_for_action,
+        is_micro_followup_beat_or_action,
+    )
+    beats_by_id = {
+        getattr(beat, "beat_id", None): beat
+        for beat in _iter(getattr(projection, "expression_beats", ()))
+        if getattr(beat, "beat_id", None)
+    }
+    has_logical_time = isinstance(getattr(projection, "logical_time", None), datetime)
     found: list[DeclaredDueTarget] = []
+    delegated_micro_followup = False
     for action in _iter(getattr(projection, "actions", ())):
         state = getattr(action, "state", None)
         if state in _ACTION_DUE_STATES:
+            beat = beats_by_id.get(getattr(action, "expression_beat_id", None))
+            if (
+                has_logical_time
+                and is_micro_followup_beat_or_action(action, beat)
+                and derive_cancellation_token_for_action(projection, action) is not None
+            ):
+                delegated_micro_followup = True
+                continue
             due = _as_datetime(getattr(action, "not_before", None))
             field = "Action.not_before"
         elif state in _ACTION_LEASE_STATES:
@@ -116,6 +136,8 @@ def _extract_action_authorized_due(projection: object) -> tuple[DeclaredDueTarge
                     field=field,
                 )
             )
+    if delegated_micro_followup:
+        found.extend(collect_micro_followup_wake_dues(projection))
     return tuple(found)
 def _extract_life_ecology(projection: object) -> tuple[DeclaredDueTarget, ...]:
     schedule = getattr(projection, "life_ecology_schedule", None)
@@ -132,9 +154,25 @@ def _extract_life_ecology(projection: object) -> tuple[DeclaredDueTarget, ...]:
         ),
     )
 def _extract_expression_beats(projection: object) -> tuple[DeclaredDueTarget, ...]:
+    from .post_send_micro_followup import (
+        MICRO_FOLLOWUP_CANCEL_POLICY,
+        iter_pending_micro_followups,
+    )
     from .response_expectation_view import unanswered_response_expectations
     hopes = {
         item.plan_id for item in unanswered_response_expectations(projection, due_only=False)
+    }
+    suppressed_micro_beat_ids: set[str] = {
+        item.beat_id
+        for item in iter_pending_micro_followups(projection)
+        if item.verdict.status not in {"pending", "due"}
+    }
+    terminal_action_beat_ids = {
+        getattr(action, "expression_beat_id", None)
+        for action in _iter(getattr(projection, "actions", ()))
+        if getattr(action, "state", None)
+        in {"delivered", "provider_accepted", "cancelled", "expired", "failed"}
+        and getattr(action, "expression_beat_id", None)
     }
     found: list[DeclaredDueTarget] = []
     for manifest in _iter(getattr(projection, "expression_plan_manifests", ())):
@@ -159,6 +197,15 @@ def _extract_expression_beats(projection: object) -> tuple[DeclaredDueTarget, ..
                         )
                     )
         for beat in _iter(getattr(manifest, "beats", ())):
+            beat_id = getattr(beat, "beat_id", None)
+            if isinstance(beat_id, str) and (
+                beat_id in suppressed_micro_beat_ids
+                or (
+                    getattr(beat, "cancel_policy", None) == MICRO_FOLLOWUP_CANCEL_POLICY
+                    and beat_id in terminal_action_beat_ids
+                )
+            ):
+                continue
             for field_name, attr in (
                 ("ExpressionPlanManifestBeatRef.not_before", "not_before"),
                 ("ExpressionPlanManifestBeatRef.expires_at", "expires_at"),

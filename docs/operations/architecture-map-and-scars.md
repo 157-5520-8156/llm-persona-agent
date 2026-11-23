@@ -37,8 +37,13 @@
    - **外部真人 IM 聊天记录注入 Few-Shot 节奏示例（已证伪）**：基于 67,674 条真实人类 QQ 1v1 半年私聊统计基线（单泡中位 `5` 字、`<=8` 字占 `77.0%`、`>=20` 字仅 `2.0%`、泡内逗号率 `0.9%`、无标点率 `95.3%`、单轮中位 `9` 字、表情包参与率 `38.7%`、句末语气词 `7.7%`、照料说教 `0.02%`、顶嘴呛人仅 `0.13%`）在 `deepseek-chat (T=1.2, top_p=0.78)` 上完成多组连续 10 轮 live 对照：**外挂真人 Few-Shot 片段（Arm C）显著劣化且被证伪**——句末语气词暴涨 4.1×（`5.9% → 24.1%`）且未治上游散文化；而 **100% 符合 `AGENTS.md` 的零示例方案（上游 Cold-Writer 去散文短备忘 + 手机 QQ 键盘介质认知）** 将 `>=20` 字长泡压低 14.2×、泡内逗号率压低 5.4×。外部语料只作离线诊断基准，**严禁把外部真人聊天原文或示例注入提示词**。
    - **“防保姆味”过度矫正成“顶嘴机”坑**：在 `unified_pre_impulse.py` Pass 1 槽位放入“反将一军或吐槽”“带着脾气淡淡应一声，不当操心保姆”并在 `character.yaml` / `inbound_prompt.py` 叠放 6 处防御/面子/反照料提示后，模型把“不迎合”误译成“每轮必呛回去”（顶嘴率 ~70–80%，对比真人 67k 语料仅 `0.13%`）。Pass 1 四槽应以自然接茬、共鸣、好奇、手边日常为默认宽谱，仅在真实没兴致或存在实际摩擦时才收紧态度，绝不用“反将一军/不当保姆”给每轮聊天预设敌意。
    - **主动联系 `proactive:source-binding-invalid` 三连错位坑**：`social_initiative.py` 中 `_situation_stimulus_refs()` 曾按无序 `frozenset` 遍历事件类型导致多事件顺序随机，令 `_persisted_opportunity` 违背 `proactive_action.py` 的锚点首位与 `world_revision` 严格递增校验；此外 `b7f44278` 引入 60 分钟跨窗口携带未消费 B 站感知（`carried_perceptions`）与保留未评审簇时，未同步放行 `proactive_action.py` 的 10 分钟单调校验且误把窗口外非 mintable 事件拼进了旧簇。现已将 `_situation_stimulus_refs()` 固定按 `(world_revision, logical_time, event_id)` 升序，`_recent_observable_situation_refs` 规范化输出 `(anchor, *in_window, *carried)` 并丢弃窗口外非 mintable 事件，同时在 `proactive_action.py` 显式校验有序两段（10 分钟窗口内升序尾 + 可选 60 分钟内旧版 `ExternalPerceptionRecorded` 升序尾）。
+   - **Living Mind Waves 1–3 真实 `epoch2` 血泪坑防复发红线**：
+     - `expand_atomic_slim_payload` 严禁将入站搭便车的 `us_deltas` / `life_intent` 静默清零；`relationship_adjustment_compiler._latest_inbound_message_time()` 必须按账本 `event_id`（而非裸平台 QQ 消息 ID）检索时间；`relationship_reducers.py` `_POLICY` 保持字节不变（冷重放兼容），防单轮暴跌/静默脉冲由编译器侧 24h 对称阻尼兜底。
+     - `media_conversation_window.active_declined_candidate_revisions()` 必须查 `DELIBERATION` 流的 `MediaSelectionAttemptRecorded`（而非 `committed_world_event_refs`），且 `platform_host.py` 必须保持挂载 `expire_media_candidates_once()`，防止永久拒发黑名单与过期僵尸媒体堆积。
+     - `slim4` 的 `day_sheet` 严禁重新塞入 `当地HH:MM` 分钟级时钟（避免跨分钟对话打碎 KV 前缀）；`external_perception_attention` 必须使用不含 `"perception"` 槽位的独立后台档案，防止模型把上一条历史感知回声照抄到不相关的 `CAND 0`；QQ 生产 `event_ref` 长达 129 字符且前 **64 字符**完全是静态前缀，任何轮换种子（如 `qq_expressive_palette`）必须对完整 `event_ref` 做哈希，**严禁 `[:64]` 截断**。
+     - `memory_consolidation` 真实批次含 `m*/k*/u*/p*/d*` 合计可达 `43–55` 条 `source_refs`：临时运行态上下文/请求契约（`InteriorPurposeContext.source_refs` 等）容量保持 `<= 64`，而持久化 `UnderstandingVersion.context_source_refs` 仅保留当前选中项（`<= 24`），确保 `RecallDocument.source_bindings` 永不突破 `32` 上限；`recall_corpus` 严禁把多主体 `subjective_relationship` 盲标 `'user:geoff'`（必须走来源溯源判定，零硬编码 NPC 姓名）。
 6. **线上运行与采样不可碰红线**
-   - 温度基线（Hot-Leaf / Cold-Writer）：`deepseek-chat` 前台实时对话保持 `WORLD_V2_CHARACTER_TEMPERATURE=1.2`（`llm.py` 自动配 `top_p=0.78`），主动联系等叶子表达封顶 `<= 1.05`，持久化状态写入器（`memory_consolidation` / `private_impression_reflection` / 留存评审）统一封顶 `0.75`；GLM 系列封顶 `1.0` 且关 `thinking`（状态写入器同样受 `0.75` 封顶）。
+   - 模型与温度基线（Hot-Leaf / Cold-Writer）：当前 `.env` 默认主角色为 `tokenhub / hy4-flash`（`WORLD_V2_CHARACTER_TEMPERATURE=0.78`，`thinking=disabled`，`json_object`）；若切回 `deepseek-chat`，前台实时对话保持 `WORLD_V2_CHARACTER_TEMPERATURE=1.2`（`llm.py` 自动配 `top_p=0.78`），主动联系等叶子表达封顶 `<= 1.05`；所有持久化状态写入器（`memory_consolidation` / `private_impression_reflection` / 留存评审）统一封顶 `0.75`；GLM 系列封顶 `1.0`（状态写入器同样受 `0.75` 封顶）。
    - 线上诊断：`com.girl-agent.napcat` 运行时查 `data/companion.epoch2.sqlite` 必须加 `?mode=ro`，严禁外部脚本实例化 `SQLiteWorldLedger` 抢锁。
    - 仓库边界：唯一权威主干为 `/Users/geoff/Projects/Girl-Agent` 的 `main`，绝不触碰未跟踪的个人文件 `真题练习7.31.m4a`。
 
@@ -53,7 +58,7 @@
   - 入口与工具协议：`src/companion_daemon/world_v2/character_interior/inbound_author.py` + `inbound_prompt.py`
   - 统一前缀两段一闪念：`src/companion_daemon/world_v2/character_interior/unified_pre_impulse.py`（`.env`: `WORLD_V2_INBOUND_UNIFIED_IMPULSE_ENABLED=true`，Pass 2 KV Cache ~99.4%）
   - 语境窗口与 Fuzzy-Trace 自愈：`inbound_context_window.py` + `fuzzy_trace_hygiene.py` + `inbound_context_presentation.py`
-  - LLM 传输层：`src/companion_daemon/llm.py`（主角色 `deepseek-chat`，后台世界 `GLM-5.3-Flash`，视觉 `qwen3-vl-plus`，本机 Embedding `bge-m3`）
+  - LLM 传输层：`src/companion_daemon/llm.py`（当前默认主角色 `tokenhub / hy4-flash (T=0.78)`、来源评审 `deepseek-chat`、后台世界 `GLM-5.3-Flash`、视觉 `qwen3-vl-plus`、本机 Embedding `bge-m3`）
 - **离线慢变量与关系演化**：
   - 通用 `subject_ref` 离线反思沉淀：`private_impression_runtime.py` + `plugins/affect_relationship/homeostatic_tension.py`（`.env`: `WORLD_V2_PRIVATE_IMPRESSION_MIN_INTERVAL_SECONDS=14400`，`WORLD_V2_PRIVATE_IMPRESSION_DAILY_MODEL_CALL_LIMIT=4`，带 `warm_cluster_boost` 与 `2.2 ** daily_calls` 动态不应期）
 - **实测验证真源**：统一通过 `scripts/chat_with_world_v2.py`（经 `QQC2CHost`）在临时克隆库上实测，严禁用脱离真实链路的玩具脚本替代验收，测完清理临时克隆库。

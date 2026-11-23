@@ -267,7 +267,7 @@ class _LedgerCapsuleInteriorProjection:
             understanding_view = await asyncio.to_thread(self.memory_understanding_reader.read, projection)
             offered=(set(item["source_ref"] for item in subject.capability_manifest.payload.get("standing_understandings", []))
                      if subject.purpose == "memory_consolidation" and subject.capability_manifest is not None else None)
-            context = install_understanding_context(context, understanding_view, offered_refs=offered)
+            context = install_understanding_context(context, understanding_view, limit=12, offered_refs=offered)
         interaction_act_join = await InteractionActContextBuilder(
             ledger=self.ledger
         ).build(

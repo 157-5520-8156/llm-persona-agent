@@ -34,6 +34,77 @@ def _verified_content_body(content_kind: str, content_payload_hash: str, text: s
 @immutable_value_cache(maxsize=4096)
 def _event_model_result_raw(payload_json: str) -> str:
     return canonical(json.loads(payload_json).get("character_interior_model_result"))
+@dataclass(frozen=True, slots=True)
+class _UnderstandingContextSource:
+    source_kind: str
+    source_id: str
+    authority_event_refs: tuple[str, ...]
+    authority_claims: tuple[tuple[str, str], ...]
+    subject_refs: tuple[str, ...]
+def _parse_context_sources(job) -> tuple[dict[str, _UnderstandingContextSource], dict[str, object]]:
+    sources: dict[str, _UnderstandingContextSource] = {}
+    readings: dict[str, object] = {}
+    for index, raw in enumerate(job.get("context_impressions", [])):
+        if not isinstance(raw, dict):
+            raise ValueError("context impression entry is invalid")
+        imp_id = raw.get("impression_id")
+        subject_ref = raw.get("subject_ref")
+        event_ref = raw.get("authority_event_ref")
+        payload_hash = raw.get("authority_payload_hash")
+        reading = raw.get("reading")
+        if (
+            not isinstance(imp_id, str) or not imp_id
+            or not isinstance(subject_ref, str) or not subject_ref
+            or not isinstance(event_ref, str) or not event_ref
+            or not isinstance(payload_hash, str) or not payload_hash
+            or not isinstance(reading, dict)
+        ):
+            raise ValueError("context impression provenance is incomplete")
+        token = f"p{index}"
+        sources[token] = _UnderstandingContextSource(
+            source_kind="private_impression",
+            source_id=imp_id,
+            authority_event_refs=(event_ref,),
+            authority_claims=((event_ref, payload_hash),),
+            subject_refs=(subject_ref,),
+        )
+        readings[token] = reading
+    for index, raw in enumerate(job.get("context_dialogues", [])):
+        if not isinstance(raw, dict):
+            raise ValueError("context dialogue entry is invalid")
+        ep_id = raw.get("episode_id")
+        raw_subjects = raw.get("subject_refs")
+        raw_claims = raw.get("authority_claims")
+        reading = raw.get("reading")
+        if (
+            not isinstance(ep_id, str) or not ep_id
+            or not isinstance(raw_subjects, list) or not raw_subjects
+            or not all(isinstance(s, str) and s for s in raw_subjects)
+            or not isinstance(raw_claims, list) or not raw_claims
+            or not isinstance(reading, dict)
+        ):
+            raise ValueError("context dialogue provenance is incomplete")
+        claims: list[tuple[str, str]] = []
+        event_refs: list[str] = []
+        for claim in raw_claims:
+            if not isinstance(claim, dict):
+                raise ValueError("context dialogue authority claim is invalid")
+            ev_ref = claim.get("authority_event_ref")
+            ev_hash = claim.get("authority_payload_hash")
+            if not isinstance(ev_ref, str) or not ev_ref or not isinstance(ev_hash, str) or not ev_hash:
+                raise ValueError("context dialogue authority claim is incomplete")
+            claims.append((ev_ref, ev_hash))
+            event_refs.append(ev_ref)
+        token = f"d{index}"
+        sources[token] = _UnderstandingContextSource(
+            source_kind="dialogue_episode",
+            source_id=ep_id,
+            authority_event_refs=tuple(dict.fromkeys(event_refs)),
+            authority_claims=tuple(claims),
+            subject_refs=tuple(dict.fromkeys(raw_subjects)),
+        )
+        readings[token] = reading
+    return sources, readings
 @immutable_value_cache(maxsize=4096)
 def _validated_batch_material(
     world_id: str,
@@ -89,18 +160,23 @@ def _validated_batch_material(
     }
     candidates.update({f"k{i}": _parse_candidate(canonical(c))
                        for i, c in enumerate(job.get("context_candidates", []))})
+    context_sources, context_readings = _parse_context_sources(job)
     previous = {f"u{i}": ref for i, ref in enumerate(job.get("understanding_refs", []))}
     validate_payload(batch_dump, {f"m{i}" for i in range(len(job["candidates"]))},
-                     source_tokens=set(candidates), predecessor_tokens=set(previous),
-                     readings={**{f"m{i}": r for i, r in enumerate(job["readings"])},
-                               **{f"k{i}": r for i, r in enumerate(job.get("context_readings", []))}})
+                     source_tokens=set(candidates) | set(context_sources),
+                     predecessor_tokens=set(previous),
+                     readings={
+                         **{f"m{i}": r for i, r in enumerate(job["readings"])},
+                         **{f"k{i}": r for i, r in enumerate(job.get("context_readings", []))},
+                         **context_readings,
+                     })
     if batch.understandings is None:
         raise ValueError("new memory batch lacks explicit understanding decision")
     effect_refs = tuple(
         "event:memory-consolidation:effect:" + digest([trigger_id, candidates[choice.candidate_token].candidate_id])
         for choice in batch.choices
     )
-    return batch, candidates, previous, audit_raw, effect_refs
+    return batch, candidates, previous, audit_raw, effect_refs, context_sources
 @immutable_value_cache(maxsize=4096)
 def support_fingerprint(candidate):
     values = candidate.values
@@ -152,8 +228,10 @@ class UnderstandingVersion:
     operation: str
     dependencies: tuple[MemoryCandidateProjection, ...] = ()
     read_status: str = "active"
+    context_source_refs: tuple[str, ...] = ()
+    context_subject_refs: tuple[str, ...] = ()
     def model_view(self, *, pending_count=0):
-        return {"source_ref": self.version_ref, "facet": self.facet, "summary": self.summary,
+        view = {"source_ref": self.version_ref, "facet": self.facet, "summary": self.summary,
                 "confidence_bp": self.confidence_bp, "selected_at": self.selected_at.isoformat(),
                 "scope": "role_authored_revisable_understanding_not_world_fact_or_current_emotion",
                 "epistemic_scope": "private_interpretation", "authority": "defeasible_interpretation",
@@ -161,6 +239,11 @@ class UnderstandingVersion:
                 "freshness": "new_memories_pending_review" if pending_count else "reviewed_sources",
                 "source_candidate_refs": [c.candidate_id for c in self.sources],
                 "predecessor_refs": list(self.predecessor_refs)}
+        if self.context_source_refs:
+            view["context_source_refs"] = list(self.context_source_refs)
+        if self.context_subject_refs:
+            view["subject_refs"] = list(self.context_subject_refs)
+        return view
 _CHOICE_ONLY_BATCH = object()
 _FAILED_BATCH = object()
 def _memory_review_process_signature(trigger_processes) -> tuple[tuple[object, ...], ...]:
@@ -265,6 +348,19 @@ def _proven_understanding_matches(reader, projection, entry: dict[str, object], 
                 return False
             for eid, expected_ref in entry["retrieval_event_snapshots"]:
                 if lookup_first(committed, "event_id", eid) != expected_ref:
+                    return False
+    if entry.get("has_context_sources"):
+        if getattr(projection, "private_impressions", ()) is not entry.get("private_impressions"):
+            return False
+        if committed is not entry["committed_refs"]:
+            from .private_impression_events import PRIVATE_IMPRESSION_USER_CHANNEL_AUTHORITY_LIMITED
+            if (
+                tuple(lookup_all(committed, "event_type", PRIVATE_IMPRESSION_USER_CHANNEL_AUTHORITY_LIMITED))
+                != entry.get("limited_impression_event_refs")
+            ):
+                return False
+            for eid, expected_ref in entry.get("context_event_snapshots", ()):
+                if lookup_last(committed, "event_id", eid) != expected_ref:
                     return False
     return True
 @dataclass(frozen=True)
@@ -386,7 +482,7 @@ class MemoryUnderstandingReader:
                 if verified is None:
                     db.execute("DELETE FROM pending WHERE trigger_id=?", (process.trigger_id,))
                     continue
-                batch, sources, previous = verified
+                batch, sources, previous, _context_sources = verified
                 replacements = {previous[token] for update in batch.understandings for token in update.predecessor_tokens}
                 blocked = 2  # Immutable predecessor order cannot heal from unrelated new bytes.
                 if any(not db.execute("SELECT 1 FROM versions WHERE ref=? AND active=1", (ref,)).fetchone()
@@ -470,7 +566,7 @@ class MemoryUnderstandingReader:
         )
         if material is None:
             return None  # Choice-only historical reviews authored no understanding.
-        batch, candidates, previous, audit_raw, effect_refs = material
+        batch, candidates, previous, audit_raw, effect_refs, context_sources = material
         if out_effect_refs is not None:
             out_effect_refs.extend(effect_refs)
         located_effects = (
@@ -503,7 +599,7 @@ class MemoryUnderstandingReader:
                     or effect.payload_hash != located_effect[0].payload_hash
                     or _event_model_result_raw(located_effect[0].payload_json) != audit_raw):
                 raise ValueError("understanding batch has incomplete or differently authored effects")
-        return batch, candidates, previous
+        return batch, candidates, previous, context_sources
     def read(self, projection):
         if self.store is None:
             return UnderstandingSnapshot((), (), frozenset(), ())
@@ -581,6 +677,7 @@ class MemoryUnderstandingReader:
                      if p.process_kind == "memory_consolidation_review" and p.state == "terminal"
                      and (p.runtime_outcome_ref or "").startswith("memory-consolidation:reviewed:")}
         versions, retired, acknowledged, failures = [], set(), set(), []
+        version_ctx_deps: dict[str, tuple[_UnderstandingContextSource, ...]] = {}
         committed = projection.committed_world_event_refs
         receipt_refs = tuple(
             "event:memory-review:completed:" + digest([p.trigger_id, p.attempt_ids[-1]])
@@ -749,7 +846,7 @@ class MemoryUnderstandingReader:
                             effect_hashes = ()
                         else:
                             cache_value = verified
-                            batch_obj, cand_map, _ = verified
+                            batch_obj, cand_map, _, _ = verified
                             effect_hashes = tuple(
                                 (
                                     ref,
@@ -773,7 +870,7 @@ class MemoryUnderstandingReader:
                     raise ValueError("receipt_or_content_proof_failed")
                 if verified is None or verified is _CHOICE_ONLY_BATCH:
                     continue
-                batch, candidates, previous = verified
+                batch, candidates, previous, context_sources = verified
                 known = {v.version_ref for v in versions if v.version_ref not in retired}
                 additions, replacements = [], set()
                 prior_by_ref = {v.version_ref: v for v in versions}
@@ -782,18 +879,48 @@ class MemoryUnderstandingReader:
                     if not set(predecessors).issubset(known):
                         raise ValueError("understanding predecessor is not accepted and active")
                     replacements.update(predecessors)
-                    selected = tuple(candidates[t] for t in update.selected_source_tokens)
+                    selected = tuple(candidates[t] for t in update.selected_source_tokens if t in candidates)
+                    selected_ctx = tuple(
+                        context_sources[t] for t in update.selected_source_tokens if t in context_sources
+                    )
                     inherited = {c.candidate_id: c for ref in predecessors
                                  for c in (prior_by_ref[ref].dependencies or prior_by_ref[ref].sources)}
                     inherited.update({c.candidate_id: c for c in selected})
+                    inherited_ctx: dict[tuple[str, str], _UnderstandingContextSource] = {
+                        (cs.source_kind, cs.source_id): cs
+                        for ref in predecessors
+                        for cs in version_ctx_deps.get(ref, ())
+                    }
+                    for cs in selected_ctx:
+                        inherited_ctx[(cs.source_kind, cs.source_id)] = cs
+                    ctx_deps_tuple = tuple(inherited_ctx.values())
+                    ctx_event_refs = tuple(
+                        dict.fromkeys(
+                            ev_ref
+                            for cs in selected_ctx
+                            for ev_ref in cs.authority_event_refs
+                        )
+                    )[:24]
+                    ctx_subject_refs = tuple(
+                        dict.fromkeys(
+                            subj
+                            for cs in ctx_deps_tuple
+                            for subj in cs.subject_refs
+                        )
+                    )
+                    version_ref = "memory-understanding:" + digest([process.trigger_id, number])
+                    if ctx_deps_tuple:
+                        version_ctx_deps[version_ref] = ctx_deps_tuple
                     additions.append(UnderstandingVersion(
-                        version_ref="memory-understanding:" + digest([process.trigger_id, number]),
+                        version_ref=version_ref,
                         facet=update.facet, summary=update.summary, confidence_bp=update.confidence_bp,
                         selected_at=event.logical_time, actor_ref=self.actor_ref,
                         sources=selected, dependencies=tuple(inherited.values()),
                         predecessor_refs=predecessors, receipt_ref=event.event_id,
                         receipt_world_revision=receipt_commit.world_revision, receipt_hash=event.payload_hash,
                         operation=update.operation,
+                        context_source_refs=ctx_event_refs,
+                        context_subject_refs=ctx_subject_refs,
                     ))
                 versions.extend(additions)
                 retired.update(replacements)
@@ -804,10 +931,47 @@ class MemoryUnderstandingReader:
                 has_batch_failure = True
                 failures.append((event.event_id, "receipt_or_content_proof_failed"))
         current = {c.candidate_id: c for c in projection.memory_candidates}
+        impressions_by_id = {
+            imp.impression_id: imp for imp in getattr(projection, "private_impressions", ())
+        }
+        has_impression_ctx = any(
+            cs.source_kind == "private_impression"
+            for deps in version_ctx_deps.values()
+            for cs in deps
+        )
+        limited_impression_ids = frozenset()
+        if has_impression_ctx and callable(getattr(self.ledger, "lookup_event_commit", None)):
+            from .private_impression_events import collect_user_channel_limited_impression_ids
+            limited_impression_ids = collect_user_channel_limited_impression_ids(
+                ledger=self.ledger, projection=projection
+            )
         possible = []
         for version in versions:
+            cand_deps = version.dependencies or version.sources
+            ctx_deps = version_ctx_deps.get(version.version_ref, ())
+            if not cand_deps and not ctx_deps:
+                failures.append((version.version_ref, "source_changed_or_withdrawn"))
+                continue
             if any(c.candidate_id not in current or support_fingerprint(current[c.candidate_id]) != support_fingerprint(c)
-                   for c in (version.dependencies or version.sources)):
+                   for c in cand_deps):
+                failures.append((version.version_ref, "source_changed_or_withdrawn"))
+                continue
+            ctx_withdrawn = False
+            for cs in ctx_deps:
+                if any(
+                    (ev := lookup_last(committed, "event_id", ev_id)) is None
+                    or ev.payload_hash != ev_hash
+                    or ev.world_revision > version.receipt_world_revision
+                    for ev_id, ev_hash in cs.authority_claims
+                ):
+                    ctx_withdrawn = True
+                    break
+                if cs.source_kind == "private_impression":
+                    cur_imp = impressions_by_id.get(cs.source_id)
+                    if cur_imp is not None and cur_imp.status == "contradicted":
+                        ctx_withdrawn = True
+                        break
+            if ctx_withdrawn:
                 failures.append((version.version_ref, "source_changed_or_withdrawn"))
                 continue
             possible.append(version)
@@ -828,7 +992,12 @@ class MemoryUnderstandingReader:
         readable_ids = {c.candidate_id for c in readable.items} if readable else set()
         recallable = []
         for version in possible:
-            if all(c.candidate_id in readable_ids for c in (version.dependencies or version.sources)):
+            ctx_deps = version_ctx_deps.get(version.version_ref, ())
+            ctx_limited = any(
+                cs.source_kind == "private_impression" and cs.source_id in limited_impression_ids
+                for cs in ctx_deps
+            )
+            if not ctx_limited and all(c.candidate_id in readable_ids for c in (version.dependencies or version.sources)):
                 status = "released" if version.operation == "release" else "superseded" if version.version_ref in retired else "active"
                 recallable.append(replace(version, read_status=status))
             else:
@@ -846,6 +1015,7 @@ class MemoryUnderstandingReader:
             if proven_key is not None:
                 from .life_content import LIFE_CONTENT_USER_CHANNEL_AUTHORITY_LIMITED
                 has_selected_sources = bool(selected_sources)
+                has_context_sources = bool(version_ctx_deps)
                 has_selected_suppression = any(
                     cid not in readable_ids for cid in selected_sources
                 )
@@ -875,9 +1045,28 @@ class MemoryUnderstandingReader:
                     "committed_refs": committed,
                     "effect_hashes": tuple(dict(proven_effect_hashes).items()),
                     "has_selected_sources": has_selected_sources,
+                    "has_context_sources": has_context_sources,
                     "has_fact_selected": has_fact_selected,
                     "has_fact_suppression": has_fact_suppression,
                 }
+                if has_context_sources:
+                    from .private_impression_events import PRIVATE_IMPRESSION_USER_CHANNEL_AUTHORITY_LIMITED
+                    ctx_event_ids = sorted({
+                        ev_id
+                        for deps in version_ctx_deps.values()
+                        for cs in deps
+                        for ev_id in cs.authority_event_refs
+                    })
+                    proven_entry["private_impressions"] = getattr(projection, "private_impressions", ())
+                    proven_entry["limited_impression_event_refs"] = tuple(
+                        lookup_all(
+                            committed, "event_type", PRIVATE_IMPRESSION_USER_CHANNEL_AUTHORITY_LIMITED
+                        )
+                    )
+                    proven_entry["context_event_snapshots"] = tuple(
+                        (eid, lookup_last(committed, "event_id", eid))
+                        for eid in ctx_event_ids
+                    )
                 if has_selected_sources:
                     for attr in (
                         "memory_candidate_transitions",
@@ -967,10 +1156,85 @@ class MemoryUnderstandingReader:
                     if len(selected) >= limit:
                         break
         return tuple(selected[:limit])
-def install_understanding_context(context, snapshot, *, limit=6, offered_refs=None):
+_DYADIC_IDIOCULTURE_FACET_EXACT: frozenset[str] = frozenset(
+    {
+        "shared_callback",
+        "shared_wishlist",
+        "cherished_object",
+        "open_curiosity",
+        "relational_habit",
+        "relational_norms",
+        "counterpart_portrait",
+        "prospective_concern",
+        "subjective_relationship",
+    }
+)
+_DYADIC_IDIOCULTURE_FACET_PREFIXES: tuple[str, ...] = (
+    "shared_",
+    "wishlist",
+    "cherished",
+    "curiosity",
+    "relational_",
+    "counterpart",
+    "prospective",
+)
+def _is_dyadic_idioculture_facet(facet: str) -> bool:
+    norm = str(facet or "").strip().lower()
+    if not norm:
+        return False
+    return (
+        norm in _DYADIC_IDIOCULTURE_FACET_EXACT
+        or norm.startswith(_DYADIC_IDIOCULTURE_FACET_PREFIXES)
+        or "relationship" in norm
+    )
+def _select_stratified_understandings(
+    active: tuple[UnderstandingVersion, ...] | list[UnderstandingVersion],
+    *,
+    limit: int,
+) -> list[UnderstandingVersion]:
+    if limit <= 0 or not active:
+        return []
+    available = sorted(active, key=lambda v: (v.selected_at, v.version_ref), reverse=True)
+    freshest_by_facet: list[UnderstandingVersion] = []
+    seen_facets: set[str] = set()
+    for version in available:
+        facet_key = str(version.facet or "").strip().lower() or version.version_ref
+        if facet_key in seen_facets:
+            continue
+        seen_facets.add(facet_key)
+        freshest_by_facet.append(version)
+    if len(freshest_by_facet) > limit:
+        dyadic_reps = [v for v in freshest_by_facet if _is_dyadic_idioculture_facet(v.facet)]
+        core_reps = [v for v in freshest_by_facet if not _is_dyadic_idioculture_facet(v.facet)]
+        selected: list[UnderstandingVersion] = []
+        d_idx = c_idx = 0
+        while len(selected) < limit and (d_idx < len(dyadic_reps) or c_idx < len(core_reps)):
+            if d_idx < len(dyadic_reps) and len(selected) < limit:
+                selected.append(dyadic_reps[d_idx])
+                d_idx += 1
+            if c_idx < len(core_reps) and len(selected) < limit:
+                selected.append(core_reps[c_idx])
+                c_idx += 1
+    else:
+        selected = list(freshest_by_facet)
+        if len(selected) < limit:
+            chosen_refs = {v.version_ref for v in selected}
+            for version in available:
+                if version.version_ref in chosen_refs:
+                    continue
+                selected.append(version)
+                chosen_refs.add(version.version_ref)
+                if len(selected) >= limit:
+                    break
+    selected.sort(key=lambda v: (v.selected_at, v.version_ref), reverse=True)
+    return selected
+def install_understanding_context(context, snapshot, *, limit=12, offered_refs=None):
     items = []
-    available=sorted(snapshot.active, key=lambda v: (v.selected_at, v.version_ref), reverse=True)
-    selected=([v for v in available if v.version_ref in offered_refs] if offered_refs is not None else available[:limit])
+    if offered_refs is not None:
+        available = sorted(snapshot.active, key=lambda v: (v.selected_at, v.version_ref), reverse=True)
+        selected = [v for v in available if v.version_ref in offered_refs]
+    else:
+        selected = _select_stratified_understandings(snapshot.active, limit=limit)
     for version in selected:
         items.append({"item_ref": version.version_ref, "source_ref": version.version_ref,
                       "privacy_class": "private", "attention_source_refs": [version.receipt_ref],

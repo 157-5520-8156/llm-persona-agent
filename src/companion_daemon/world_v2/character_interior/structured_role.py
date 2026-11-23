@@ -1017,15 +1017,15 @@ def _memory_consolidation_provider_payload(payload, *, compact=False):
         else UNDERSTANDING_INSTRUCTION
     )
     compact_wire_instruction = (
-        "choices 只能且必须针对 offered_tokens（memories 里的每个 m* 令牌）逐一作答；绝对不要把 related_memories 里的 k* 令牌放进 choices（k* 仅可用于 understandings.evidence_quotes 与 attended_source_refs）。"
-        "understandings 只写确有实质内容的新增或修订理解（0到3条，没有就写 []，严禁填 summary=\"\" 或 evidence_quotes=[] 的空占位项）。"
+        "choices 只能且必须针对 offered_tokens（memories 里的每个 m* 令牌）逐一作答；绝对不要把 related_memories（k*）、related_impressions（p*）或 related_dialogues（d*）放进 choices（k*/p*/d* 仅作为只读证据来源用于 understandings.evidence_quotes 与 attended_source_refs）。"
+        "understandings 记录本批从 m/k/p/d 材料里真实沉淀下来的新增、修订、合并或放下项（0到3条，不设配额；若全部材料确实无新体会再写 []，严禁填 summary=\"\" 或 evidence_quotes=[] 的空占位项）。"
         "每项写disposition=retain或release，明确列出你选择替代的predecessor_tokens（最多4个 u* 令牌），保留非空summary、facet、confidence_bp。"
         "retain配空前身表示新理解，配一个前身表示修订，配多个前身表示合并；release必须选一个前身。"
         "不要再写operation。前身只能选understanding_tokens里的现存条目，引用只能选实际提供的来源。"
         "不能同时忘掉来源又用它产生新理解。"
         "evidence_quotes必须含1到4项，每项只写quote_ref，选择quote_options里的原文编号，不重抄或改写引文；"
         "quote_parts按顺序拼回完整原文，不是删减过的摘要。"
-        "evidence_quotes只用understanding_source_tokens中的m/k条目，不能引用一般注意目录的s条目。"
+        "evidence_quotes只用understanding_source_tokens中的m/k/p/d条目，不能引用一般注意目录的s条目。"
         "forget表示完全遗忘这个候选及其依赖的新理解；若仍想保留它的影响，需要自行选择retain该来源。"
     )
     result["understanding_instruction"] = f"{semantic_instruction}\n{compact_wire_instruction}"
@@ -3210,6 +3210,15 @@ class StructuredCharacterRoleFaculty:
                 "是否发图（decision='select' 或 'no_op'）以及选哪张候选，完全由你结合当下语境、真实心情、自尊分寸与关系温度自主决定——"
                 "在喜欢、暧昧或亲近的氛围下，顺手发一张自己觉得好看、带点私密感或小情趣的自拍与发日常风景同样自然，无需出于端庄老好人反射自我否决；确实没兴致或时机不对再选 no_op。"
             )
+        if request.purpose == "memory_consolidation":
+            user_payload["purpose_instruction"] = (
+                "对 memory_consolidation：先按 offered_tokens 逐条决定每个 m* 记忆候选的留存或退出；"
+                "同时通看本轮提供的所有只读材料（m*、k*、以及有提供时的 related_impressions p* 与 related_dialogues d*），"
+                "把真正值得留作长期印象的第一人称体会沉淀到 understandings（整批0到3条，不设强制配额）。"
+                "不要局限于只改写已有旧切面；只要所给材料里真实出现值得记住的双人共同默契与生活印记"
+                "（shared_callback、shared_wishlist、cherished_object、open_curiosity、relational_habit、relational_norms），"
+                "它们与自我状态、关系理解同样是平等的一等切面，有真实依据即可直接新建或修订。"
+            )
         if request.purpose == "private_impression_reflection":
             user_payload["purpose_instruction"] = (
                 "对 private_impression_reflection：这是你过自己日常间隙独处放空、思绪自然漫游的时刻。"
@@ -4841,15 +4850,17 @@ class StructuredCharacterRoleFaculty:
                     )
                 elif request.purpose == "memory_consolidation" and request.capability_manifest is not None:
                     cap = request.capability_manifest.payload
-                    from ..memory_consolidation_contract import UNDERSTANDING_CONTRACT
+                    from ..memory_consolidation_contract import (
+                        UNDERSTANDING_CONTRACT,
+                        capability_reading_map,
+                    )
                     if cap.get("understanding_contract") == UNDERSTANDING_CONTRACT:
                         if not isinstance(payload.get("understandings"), list):
                             raise ValueError("understandings must explicitly be updates or []")
                         _validate_periodic_memory(payload, offered,
                             source_tokens=set(cap["understanding_source_tokens"]),
                             predecessor_tokens=set(cap["understanding_tokens"]),
-                            readings={**{m["token"]: m["reading"] for m in cap["memories"]},
-                                      **{m["token"]: m["reading"] for m in cap["related_memories"]}})
+                            readings=capability_reading_map(cap))
                     else:
                         contract.validator(payload, offered)
                 else:

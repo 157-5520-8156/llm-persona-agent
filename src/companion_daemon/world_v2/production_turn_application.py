@@ -1906,6 +1906,20 @@ class WorldV2TurnApplication:
             if self._ledger.blocks_event_loop
             else self._ledger.project()
         )
+    async def micro_followup_wake_dues(
+        self, *, at_logical_time: datetime | None = None
+    ):
+        from .post_send_micro_followup import collect_micro_followup_wake_dues
+        projection = await self.action_due_projection()
+        return collect_micro_followup_wake_dues(
+            projection,
+            at_logical_time=at_logical_time,
+        )
+    async def micro_followup_next_due(
+        self, *, at_logical_time: datetime | None = None
+    ) -> datetime | None:
+        dues = await self.micro_followup_wake_dues(at_logical_time=at_logical_time)
+        return min((item.due_at for item in dues), default=None)
     async def life_ecology_next_due(self):
         if self._life_ecology is None:
             return None

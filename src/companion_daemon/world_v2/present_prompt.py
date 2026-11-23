@@ -1,10 +1,16 @@
 from __future__ import annotations
 from collections.abc import Mapping
 import copy
+from datetime import UTC, datetime
 import json
 import re
 from .companion_identity import CompanionIdentityFrame
 from .affect_reference_view import present_affect_entry
+from .post_send_micro_followup import (
+    DEFAULT_MICRO_FOLLOWUP_MIN_DELAY_SECONDS,
+    DEFAULT_MICRO_FOLLOWUP_SHORT_WINDOW_MAX_SECONDS,
+    validate_micro_followup_window,
+)
 from .private_turn_state import validate_authored_impression_retention
 PRESENT_RECENT_DIALOGUE_ITEM_LIMIT = 240
 PRESENT_COMPANION_DIALOGUE_ITEM_LIMIT = 240
@@ -462,7 +468,7 @@ def slim_consider_instruction(*, preserve_legacy_authoring: bool = False) -> str
             "一个 slim 对象就够了。跟 messages 同级可见的是 later，"
             "以及把 messages 写成空数组就是这一轮不回。"
             "meaning_of_this、my_state、stuck_with_me、wants、photo，"
-            "以及可选的 waiting_for、wait、how_it_landed、noticed、"
+            "以及可选的 afterthought、waiting_for、wait、how_it_landed、noticed、"
             "keep_impression、come_back、come_back_in、about_us、why_us、us_deltas、"
             "we_are、calling_it、said_as、matters_bp、pressure_bp、importance_bp、"
             "declared_display。\n"
@@ -678,7 +684,7 @@ def slim_consider_instruction(*, preserve_legacy_authoring: bool = False) -> str
         "一个 slim 对象就够了。跟 messages 同级可见的是 later，"
         "以及把 messages 写成空数组就是这一轮不回（silent）。"
         "字段包括：meaning_of_this、my_state、stuck_with_me、wants、photo，"
-        "以及可选的 waiting_for、wait、how_it_landed、noticed、"
+        "以及可选的 afterthought、waiting_for、wait、how_it_landed、noticed、"
         "keep_impression、come_back、come_back_in、about_us、why_us、us_deltas、"
         "we_are、calling_it、said_as、matters_bp、pressure_bp、importance_bp、"
         "declared_display。宿主不会替你编或代填任何字段；写与不写全由你定，"
@@ -705,6 +711,7 @@ def slim_consider_instruction(*, preserve_legacy_authoring: bool = False) -> str
         + "\n"
         "later 是这些已经想好的话等多少秒再发出去（5..86400 整数秒，只能配非空 messages，不能与 silent 或 photo 同用）；"
         "到点发出前若期间有新对话，宿主会再给你一次机会决定原样发、改写或不发。\n"
+        "afterthought（{\"message\":\"...\",\"after_seconds\":10..45}）是可选的发后短补句：仅配现在发送的非空 messages，主回复后 10..45 秒补发，期间对方插话自动撤销。\n"
         "meaning_of_this 是你对他这句话或眼前处境的暂定理解；"
         "my_state 是你表达前自己此刻真正是什么感觉、想要什么、身体上或注意里搁着什么。"
         "先形成 meaning_of_this 和 my_state，让真实的想法和情绪去驱动你的表达节奏与潜台词，"
@@ -1290,6 +1297,7 @@ SLIM_CONSIDER_KEYS = frozenset(
         "wants",
         "photo",
         "later",
+        "afterthought",
         "waiting_for",
         "wait",
         "how_it_landed",
@@ -1453,12 +1461,18 @@ def _slim_beats(
         if (
             isinstance(item, dict)
             and set(item) == {"recall_message_id"}
-            and isinstance(item.get("recall_message_id"), str)
-            and item["recall_message_id"].strip()
+            and not isinstance(item.get("recall_message_id"), bool)
+            and isinstance(item.get("recall_message_id"), (str, int))
         ):
-            clean_recall_id = item["recall_message_id"].strip()
-            messages.append({"modality": "text", "text": f"[CQ:recall,id={clean_recall_id}]"})
-            continue
+            raw_recall = item["recall_message_id"]
+            clean_recall_id = (
+                str(raw_recall)
+                if isinstance(raw_recall, int)
+                else raw_recall.strip().removeprefix("qq-message:")
+            )
+            if clean_recall_id and re.match(r"^[A-Za-z0-9_-]{1,64}\Z", clean_recall_id):
+                messages.append({"modality": "text", "text": f"[CQ:recall,id={clean_recall_id}]"})
+                continue
         if isinstance(item, dict) and set(item) == {"poke"} and item.get("poke") is True:
             messages.append({"modality": "text", "text": "[CQ:poke]"})
             continue
@@ -2001,6 +2015,61 @@ def _raise_if_invalid_later(
             "宿主不会替你改成现在发，也不会把写坏的 later 丢掉后假装没写。"
         )
     return horizon
+_AFTERTHOUGHT_VALIDATION_ANCHOR = datetime(2000, 1, 1, tzinfo=UTC)
+def _parse_slim_afterthought(
+    value: Mapping[str, object],
+    *,
+    timing: str,
+    messages: list[dict[str, object]],
+) -> dict[str, object] | None:
+    if "afterthought" not in value:
+        return None
+    raw = value.get("afterthought")
+    if raw is None or raw is False or raw == {}:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError(
+            "afterthought 必须是包含 message 和 after_seconds 的对象；不需要时省略或写 null"
+        )
+    if set(raw) != {"message", "after_seconds"}:
+        raise ValueError("afterthought 对象必须且只能包含 message 和 after_seconds")
+    raw_message = raw.get("message")
+    if not isinstance(raw_message, str) or not raw_message.strip():
+        raise ValueError("afterthought.message 必须是非空字符串")
+    clean_message = raw_message.strip()
+    if len(clean_message) > 4_096:
+        raise ValueError("afterthought.message 长度不能超过 4096 字符")
+    if clean_message.lower() in _LITERAL_MEDIA_PLACEHOLDERS:
+        raise ValueError("afterthought.message 不能写'[图片]'或'[照片]'占位符")
+    if "[CQ:poke" in clean_message or "[CQ:recall," in clean_message:
+        raise ValueError("afterthought.message 不能包含 poke 或 recall 指令")
+    raw_seconds = raw.get("after_seconds")
+    if isinstance(raw_seconds, bool) or not isinstance(raw_seconds, int):
+        raise ValueError(
+            f"afterthought.after_seconds 必须是 {DEFAULT_MICRO_FOLLOWUP_MIN_DELAY_SECONDS} 到 "
+            f"{DEFAULT_MICRO_FOLLOWUP_SHORT_WINDOW_MAX_SECONDS} 的整数秒"
+        )
+    try:
+        validate_micro_followup_window(
+            sent_at=_AFTERTHOUGHT_VALIDATION_ANCHOR,
+            delay_seconds=raw_seconds,
+            min_delay_seconds=DEFAULT_MICRO_FOLLOWUP_MIN_DELAY_SECONDS,
+            max_delay_seconds=DEFAULT_MICRO_FOLLOWUP_SHORT_WINDOW_MAX_SECONDS,
+        )
+    except ValueError as exc:
+        raise ValueError(
+            f"afterthought.after_seconds 必须是 {DEFAULT_MICRO_FOLLOWUP_MIN_DELAY_SECONDS} 到 "
+            f"{DEFAULT_MICRO_FOLLOWUP_SHORT_WINDOW_MAX_SECONDS} 的整数秒"
+        ) from exc
+    if timing != "now" or not messages or not any(
+        item.get("modality") != "typing" for item in messages
+    ):
+        raise ValueError("afterthought 只能配现在发送的非空 messages，不能和沉默或 later 同用")
+    return {
+        "modality": "text",
+        "text": clean_message,
+        "afterthought_delay_seconds": raw_seconds,
+    }
 def _raise_if_invalid_how_it_landed(value: Mapping[str, object]) -> None:
     if not _slim_field_attempted(value, "how_it_landed"):
         return
@@ -2034,7 +2103,7 @@ def compile_slim_consider_payload(
     raw_messages = value.get("messages")
     if isinstance(raw_messages, list):
         top_keys = (SLIM_CONSIDER_KEYS | {"my_stance"}) - {"messages", "my_state"}
-        beat_keys = {"sticker_id", "reaction_id", "typing", "voice"}
+        beat_keys = {"sticker_id", "reaction_id", "typing", "voice", "poke", "recall_message_id"}
         cleaned_messages: list[object] = []
         hoisted_fields: dict[str, object] = {}
         changed_messages = False
@@ -2201,6 +2270,11 @@ def compile_slim_consider_payload(
         timing = "later"
     else:
         timing = "now" if messages else "silent"
+    afterthought_beat = _parse_slim_afterthought(
+        value, timing=timing, messages=messages
+    )
+    if afterthought_beat is not None:
+        messages = [*messages, afterthought_beat]
     inner_summary = my_state
     if my_stance_raw and my_stance_raw != my_state:
         inner_summary = _clip_text(f"{my_state[:300]}；分寸：{my_stance_raw[:170]}", 480)

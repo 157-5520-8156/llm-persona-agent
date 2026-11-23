@@ -1094,3 +1094,38 @@ def test_wave_c2_slim4_context_health_zero_violations_and_kv_prefix_stability() 
     assert "reply_to_message_id" in sys_prompt
     assert "shared_copresence_focus" in sys_prompt
     assert "recalled_counterpart_message" in sys_prompt
+
+
+def test_builtin_curated_sticker_pack_materializes_bundled_assets_verbatim(
+    tmp_path: Path,
+) -> None:
+    from companion_daemon.world_v2.sticker_vault import (
+        BUILTIN_MEME_ENTRIES,
+        _BUILTIN_ASSET_DIR,
+        format_sticker_palette_entry,
+    )
+
+    assert len(BUILTIN_MEME_ENTRIES) == 24
+    option_ids = [item.option_id for item in BUILTIN_MEME_ENTRIES]
+    filenames = [item.filename for item in BUILTIN_MEME_ENTRIES]
+    assert len(option_ids) == len(set(option_ids))
+    assert len(filenames) == len(set(filenames))
+
+    vault_dir = tmp_path / "sticker_vault"
+    entries = ensure_sticker_vault_ready(vault_dir)
+    assert len(entries) == len(BUILTIN_MEME_ENTRIES)
+
+    for entry in BUILTIN_MEME_ENTRIES:
+        assert len(entry.label) <= 120
+        assert format_sticker_palette_entry(entry).startswith(f"{entry.option_id}(")
+        bundled = _BUILTIN_ASSET_DIR / entry.filename
+        assert bundled.is_file() and bundled.stat().st_size > 0
+        materialized = resolve_sticker_vault_image_path(entry.option_id, vault_dir=vault_dir)
+        assert materialized is not None
+        assert materialized.read_bytes() == bundled.read_bytes()
+        header = materialized.read_bytes()[:8]
+        if entry.filename.endswith(".gif"):
+            assert header.startswith((b"GIF87a", b"GIF89a"))
+        else:
+            assert header.startswith(b"\x89PNG\r\n\x1a\n")
+

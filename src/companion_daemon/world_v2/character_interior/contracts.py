@@ -1253,7 +1253,7 @@ class _InteriorSubject(FrozenModel):
     cursor: ProjectionCursor
     logical_time: datetime
     purpose: str = Field(min_length=1, max_length=128)
-    source_refs: tuple[str, ...] = Field(min_length=1, max_length=32)
+    source_refs: tuple[str, ...] = Field(min_length=1, max_length=64)
     viewer_scope: Literal["deliberation_internal"] = "deliberation_internal"
     privacy_ceiling: PrivacyClass = "private"
     budget_policy_ref: str = Field(

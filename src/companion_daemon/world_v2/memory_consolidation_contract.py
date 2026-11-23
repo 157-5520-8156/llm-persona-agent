@@ -92,10 +92,21 @@ def _source_prose_fields(reading):
             yield excerpt["character_response"], "response_text"
 def source_texts(reading):
     return tuple(owner[key] for owner, key in _source_prose_fields(reading))
+def capability_reading_map(capability_payload):
+    return {
+        row["token"]: row["reading"]
+        for field in ("memories", "related_memories", "related_impressions", "related_dialogues")
+        for row in capability_payload.get(field, ())
+    }
 def quote_handle_view(capability_payload):
     view = deepcopy(dict(capability_payload))
     options = {}
-    for row in [*view.get("memories", []), *view.get("related_memories", [])]:
+    for row in [
+        *view.get("memories", []),
+        *view.get("related_memories", []),
+        *view.get("related_impressions", []),
+        *view.get("related_dialogues", []),
+    ]:
         number = 0
         for owner, key in _source_prose_fields(row["reading"]):
             text = owner[key]
@@ -263,11 +274,19 @@ def tool_contract(*, capability_payload, source_refs, recall_allowed, compact_sy
                                    else "character_memory_consolidation_v1"),
         payload_schema=schema, capability_identity=capability_payload,
         source_refs=source_refs, recall_allowed=recall_allowed,
-        description=("Return exactly one choice per offered memory token, without extra or duplicate choices; "
+        description=("Return exactly one choice per offered memory token (m* in offered_tokens only; "
+                     "never include k*/p*/d* context tokens in choices), without extra or duplicate choices; "
                      "elapsed time never forces forgetting. "
-                     "When standing understandings are offered, compare with them first: "
-                     "revise or merge existing aspects (rewriting the entire sentence from scratch rather than appending to old ledger phrasing), "
-                     "retain genuinely new aspects, or choose [] if already well-captured. "
+                     "Review all offered materials—memories (m*), related_memories (k*), and when present "
+                     "read-only related_impressions (p*) and related_dialogues (d*)—and compare with standing "
+                     "understandings (u*): retain genuinely new realizations across any evidenced facet, "
+                     "revise or merge existing understandings when warranted (rewriting cleanly from scratch "
+                     "rather than appending to old ledger phrasing), or release outdated ones. "
+                     "Do not limit understandings to revising legacy facets; genuine dyadic and idioculture "
+                     "facets—shared_callback, shared_wishlist, cherished_object, open_curiosity, "
+                     "relational_habit, and relational_norms—are first-class facets on equal footing with "
+                     "self and relationship facets whenever genuinely evidenced in the offered materials, "
+                     "with no quotas imposed. "
                      "Understandings record your first-person durable realizations in pure natural Chinese (never mix English words) "
                      "across whatever facet genuinely stood out—such as your own stage posture, self-regard, unresolved pressures, and habits (e.g. private_self), "
                      "your evolving, revisable self-understanding shaped by real lived experiences—realizations about how your own temper, pride, boundaries, or coping patterns are shifting or contradicting an earlier self-view, decoupled from fixed background facts and meant to be revised or released when later experiences overturn them (e.g. self_narrative), "
@@ -279,14 +298,14 @@ def tool_contract(*, capability_payload, source_refs, recall_allowed, compact_sy
                      "shared inside jokes, nicknames, funny mishaps, banter callbacks, or casual plans between you two (e.g. shared_callback), "
                      "shared daydreams, light someday wishes, or playful imagined ideas talked about together—kept strictly distinct from real committed schedules or past facts (e.g. shared_wishlist), "
                      "quietly budding personal longings or unsettled small wishes sparked by recent life that may linger or naturally fade—never treated as committed plans (e.g. personal_longing), "
-                     "lasting memories of meaningful gifts, cherished everyday objects, or recurring campus/neighborhood animals (e.g. cherished_object), "
-                     "or your own sharp aesthetic tastes, hot takes, opinions, and pet peeves from books, films, videos, and daily life (e.g. personal_taste)—"
+                     "lasting memories of meaningful gifts, cherished everyday objects, or recurring familiar animals (e.g. cherished_object), "
+                     "or your own sharp aesthetic tastes, opinions, and pet peeves from books, films, videos, and daily life (e.g. personal_taste)—"
                      "while leaving one-off numbers, dates, and receipt details in the underlying evidence_quotes. "
                      "understandings contains at most 3 updates TOTAL across the whole batch, not 3 per memory or facet. "
                      "Select which updates matter yourself. A source you choose to forget in choices cannot also support "
                      "an understanding in this batch. The top-level summary can explain retention/forgetting "
                      "choices; understandings are durable new memories, not explanations of why you forgot a source. "
-                     "You may choose [] when there is no consistent new understanding."
+                     "Choose [] only when all offered materials (m*/k*/p*/d*) add no genuine new realization or revision."
                      + (" evidence_quotes must copy an exact contiguous passage from "
                         "that token's supplied source prose; a paraphrase belongs in summary, never in quote."
                         if not quote_handles else "")

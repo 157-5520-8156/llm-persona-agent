@@ -1975,16 +1975,52 @@ def bounded_inbound_context(
                     else:
                         head = lbl.split("[", 1)[0].strip()
                         face_items.append(f"{oid}({head[:10]})" if head else oid)
+            recent_used_sticker_ids: list[str] = []
+            seen_recent_sticker_ids: set[str] = set()
+            for row in dialogue_rows[-10:]:
+                if not isinstance(row, Mapping):
+                    continue
+                sp = str(row.get("speaker") or "").strip().lower()
+                if sp and sp not in {"companion", "self", "assistant", "我"}:
+                    continue
+                candidates: list[str] = []
+                raw_sid = row.get("sticker_id")
+                if isinstance(raw_sid, str) and raw_sid.strip():
+                    candidates.append(raw_sid.strip())
+                raw_srefs = row.get("sticker_refs")
+                if isinstance(raw_srefs, (list, tuple)):
+                    candidates.extend(
+                        str(r).strip() for r in raw_srefs if isinstance(r, str) and str(r).strip()
+                    )
+                raw_txt = row.get("text")
+                if isinstance(raw_txt, str) and "meme:" in raw_txt:
+                    candidates.extend(re.findall(r"\bmeme:[a-z0-9_-]{1,64}\b", raw_txt))
+                for sid in candidates:
+                    if sid.startswith("meme:") and sid not in seen_recent_sticker_ids:
+                        seen_recent_sticker_ids.add(sid)
+                        recent_used_sticker_ids.append(sid)
             selected_memes = select_bounded_sticker_palette(
                 meme_entries,
                 rotation_seed=rotation_seed,
-                max_total=12,
-                max_collected_recent=4,
-                max_frequent=3,
-                max_exploration=3,
+                recent_used_ids=recent_used_sticker_ids,
+                max_total=8,
+                max_collected_recent=2,
+                max_frequent=2,
+                max_exploration=4,
             )
             meme_rendered = [format_sticker_palette_entry(entry) for entry in selected_memes]
-            shown = [*meme_rendered, *face_items[:9]]
+            face_budget = max(4, 12 - len(meme_rendered))
+            if len(face_items) > face_budget:
+                rotated_faces = sorted(
+                    face_items,
+                    key=lambda item: hashlib.sha256(
+                        f"{rotation_seed}|face|{item}".encode("utf-8")
+                    ).hexdigest(),
+                )
+                shown_faces = rotated_faces[:face_budget]
+            else:
+                shown_faces = face_items[:face_budget]
+            shown = [*meme_rendered, *shown_faces]
             if shown:
                 segments.append('表情包{"sticker_id":"ID"}：' + " / ".join(shown))
 
@@ -2033,7 +2069,9 @@ def bounded_inbound_context(
 
         voice_note = getattr(friction_snap, "voice_friction_note", None)
         if getattr(friction_snap, "voice_inconvenient", False) and voice_note:
-            segments.append(f"语音：{voice_note}")
+            segments.append(
+                f'语音：{{"voice":"（平实语气）口语台词"}}（此刻环境：{voice_note}）'
+            )
         else:
             segments.append('语音：{"voice":"（平实语气）口语台词"}')
         segments.append('戳一戳：{"poke":true}')
@@ -2106,20 +2144,22 @@ def bounded_inbound_context(
                         "引用单条：[CQ:reply,id=<ID>] 内容（近期：" + " / ".join(quotable_pairs) + "）"
                     )
 
-        has_collectable_img = bool(
+        collectable_img_ref: str | None = None
+        if (
             isinstance(copresence_anchor, Mapping)
             and copresence_anchor.get("kind") == "inbound_image"
-            and copresence_anchor.get("attachment_ref")
-        ) or bool(
-            isinstance(cur_msg_obj, Mapping)
-            and any(
-                isinstance(r, str) and r.startswith("qq-attachment:image:")
-                for r in (cur_msg_obj.get("attachment_refs") or ())
-            )
-        )
-        if has_collectable_img:
+            and isinstance(copresence_anchor.get("attachment_ref"), str)
+            and copresence_anchor["attachment_ref"].strip()
+        ):
+            collectable_img_ref = copresence_anchor["attachment_ref"].strip()
+        elif isinstance(cur_msg_obj, Mapping):
+            for r in cur_msg_obj.get("attachment_refs") or ():
+                if isinstance(r, str) and r.strip().startswith("qq-attachment:image:"):
+                    collectable_img_ref = r.strip()
+                    break
+        if collectable_img_ref:
             segments.append(
-                '收藏对方表情：可选collect_sticker{"attachment_ref":"<图ref>","sticker_note":"自用备注","mood_tag":"情绪词"}'
+                f'收藏对方表情：可选collect_sticker{{"attachment_ref":"{collectable_img_ref}","sticker_note":"自用备注","mood_tag":"情绪词"}}'
             )
 
         photo_hints = getattr(friction_snap, "shareable_photo_hints", ()) or ()
@@ -2223,17 +2263,23 @@ def bounded_inbound_context(
         )
         if not recallable_now and isinstance(materials.get("recallable_own_messages"), list):
             recallable_now = materials["recallable_own_messages"]
+        raw_turn_seed = str(
+            updated_cur_msg.get("event_ref")
+            or updated_cur_msg.get("observation_ref")
+            or updated_cur_msg.get("platform_message_id")
+            or updated_cur_msg.get("text")
+            or ""
+        )
+        turn_seed_digest = (
+            hashlib.sha256(raw_turn_seed.encode("utf-8")).hexdigest()[:24]
+            if raw_turn_seed
+            else ""
+        )
         rotation_seed = "|".join(
             part
             for part in (
                 str(raw_logical_time or "")[:10],
-                str(
-                    updated_cur_msg.get("event_ref")
-                    or updated_cur_msg.get("observation_ref")
-                    or updated_cur_msg.get("platform_message_id")
-                    or updated_cur_msg.get("text")
-                    or ""
-                )[:64],
+                turn_seed_digest,
             )
             if part
         )

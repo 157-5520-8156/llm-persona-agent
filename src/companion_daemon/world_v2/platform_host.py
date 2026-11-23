@@ -292,6 +292,20 @@ class WorldV2PlatformHost:
         return await self._application.drain_action(action_id)
     async def action_due_projection(self):
         return await self._application.action_due_projection()
+    async def micro_followup_wake_dues(
+        self, *, at_logical_time: datetime | None = None
+    ):
+        reader = getattr(self._application, "micro_followup_wake_dues", None)
+        if not callable(reader):
+            return ()
+        return await reader(at_logical_time=at_logical_time)
+    async def micro_followup_next_due(
+        self, *, at_logical_time: datetime | None = None
+    ) -> datetime | None:
+        reader = getattr(self._application, "micro_followup_next_due", None)
+        if not callable(reader):
+            return None
+        return await reader(at_logical_time=at_logical_time)
     async def life_ecology_next_due(self):
         reader = getattr(self._application, "life_ecology_next_due", None)
         if not callable(reader):

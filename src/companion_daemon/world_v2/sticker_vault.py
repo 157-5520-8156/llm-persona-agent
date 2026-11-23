@@ -9,6 +9,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import shutil
 import threading
 from typing import Any, Sequence
 import httpx
@@ -21,13 +22,53 @@ from .qq_attachment_archive import (
 _LOG = logging.getLogger(__name__)
 _VAULT_LOCK = threading.RLock()
 _DEFAULT_VAULT_DIR = Path("data/sticker_vault")
+_BUILTIN_ASSET_DIR = Path(__file__).resolve().parents[3] / "assets" / "sticker_vault"
 _MAX_HARVESTED_MEMES = 24
 _MAX_STICKER_IMAGE_BYTES = 4 * 1024 * 1024
 _MEME_ID_PATTERN = re.compile(r"^meme:[a-z0-9_-]{1,64}$")
-_QUOTED_TEXT_IN_LABEL_RE = re.compile(r"(?:配字|文字|写着)[：:\s]*[“\"]([^”\"]{1,24})[”\"]")
-_NOISY_VISION_PREFIX_RE = re.compile(
-    r"^(?:静态表情包|动态表情包|这是一张|画面中?呈现(?:一个|一只|一幅)?|呈现(?:一个|一只)?|图中(?:是|有|展示)?|表情包)[：:\s]*"
+_QUOTED_TEXT_IN_LABEL_RE = re.compile(
+    r"(?:配[^，。；\n“\"]{0,4}(?:字|字幕|文)|文字|字幕|写着)[：:\s]*[“\"]([^”\"]{1,24})[”\"]"
 )
+_INLINE_QUOTED_PHRASE_RE = re.compile(r"[“\"]([^”\"]{1,20})[”\"]")
+_SCENE_CAPTION_CLAUSE_RE = re.compile(
+    r"[，,、\s]*(?:配字|文字|写着)[：:\s]*[“\"][^”\"]+[”\"]"
+)
+_LABEL_NORM_PUNCT_RE = re.compile(r"[\s！!？?。.,，·:：]+")
+_NOISY_VISION_PREFIX_RE = re.compile(
+    r"^(?:【[^】]{1,16}】|二次元动漫GIF动图|这是GIF动图(?:的\d+帧关键画面)?|静态表情包|动态表情包|这是一张|画面中?呈现(?:一个|一只|一幅)?|呈现(?:一个|一只|一幅)?|图中(?:是|有|展示)?|表情包)[：:，,\s]*"
+)
+def _strip_noisy_vision_prefixes(text: str) -> str:
+    cleaned = text.strip(" ，,。；;：:")
+    for _ in range(4):
+        nxt = _NOISY_VISION_PREFIX_RE.sub("", cleaned).strip(" ，,。；;：:")
+        if nxt == cleaned:
+            break
+        cleaned = nxt
+    return cleaned
+def _truncate_cleanly(text: str, *, max_len: int) -> str:
+    cleaned = " ".join(text.split()).strip(" ，,、；;：:")
+    if max_len <= 0 or not cleaned:
+        return ""
+    if len(cleaned) <= max_len:
+        return cleaned
+    budget = max_len - 1
+    if budget <= 0:
+        return cleaned[:max_len]
+    head = cleaned[:budget]
+    best_break = -1
+    for sep in ("。", "；", "，", "、", "：", " "):
+        pos = head.rfind(sep)
+        if pos >= max(4, budget // 2) and pos > best_break:
+            best_break = pos
+    if best_break > 0:
+        head = head[:best_break]
+    head = head.rstrip("，,、；;：: （([【“\"")
+    for open_ch, close_ch in (("（", "）"), ("(", ")"), ("【", "】"), ("“", "”")):
+        if head.count(open_ch) > head.count(close_ch):
+            cut = head.rfind(open_ch)
+            if cut >= 4:
+                head = head[:cut].rstrip("，,、；;：: ")
+    return (head + "…") if head else cleaned[:max_len]
 def _sanitize_vault_text(value: object, *, max_len: int) -> str:
     text = " ".join(str(value or "").replace("「", "“").replace("」", "”").split()).strip()
     if len(text) <= max_len:
@@ -48,43 +89,123 @@ class StickerVaultEntry:
 BUILTIN_MEME_ENTRIES: tuple[StickerVaultEntry, ...] = (
     StickerVaultEntry(
         option_id="meme:cat_peek",
-        label="猫猫探头[画面:小猫从墙角悄悄探出半个脑袋睁圆眼睛张望]",
-        filename="cat_peek.png",
+        label="猫猫探头[画面:折耳小猫从墙角慢慢探出半个脑袋暗中观察]",
+        filename="cat_peek.gif",
     ),
     StickerVaultEntry(
         option_id="meme:cat_eyeroll",
-        label="猫猫无语翻白眼[画面:小猫半耷拉眼皮翻白眼]",
+        label="无语沉默[画面:橘白猫凑近镜头面无表情，配字“……”]",
         filename="cat_eyeroll.png",
     ),
     StickerVaultEntry(
         option_id="meme:cat_slump",
-        label="猫猫瘫倒[画面:小猫四仰八叉瘫成一张猫饼]",
+        label="摊会儿[画面:橘白小猫四仰八叉仰躺摆烂，配字“摊会儿”]",
         filename="cat_slump.png",
     ),
     StickerVaultEntry(
         option_id="meme:cat_sigh",
-        label="猫猫叹气[画面:小猫垂着耳朵低头吐出一口小白气]",
-        filename="cat_sigh.png",
+        label="墙角沮丧[画面:线条小狗缩在墙角瘫下去叹气沮丧]",
+        filename="cat_sigh.gif",
     ),
     StickerVaultEntry(
         option_id="meme:cat_smug",
-        label="猫猫偷笑[画面:小猫捂嘴弯眼偷笑露出小虎牙]",
-        filename="cat_smug.png",
+        label="得意偷笑[画面:柴犬眯着眼睛一脸得意坏笑]",
+        filename="cat_smug.gif",
     ),
     StickerVaultEntry(
         option_id="meme:cat_wronged",
-        label="猫猫委屈[画面:小猫飞机耳眼眶含泪低头瘪嘴]",
+        label="忍住不哭[画面:小猫眼含泪花拿爪子捂嘴，配字“捂住嘴巴不让自己哭出声”]",
         filename="cat_wronged.png",
     ),
     StickerVaultEntry(
         option_id="meme:cat_question",
-        label="猫猫问号[画面:小猫歪着脑袋满脸茫然头顶三个问号]",
+        label="啊？猫猫问号[画面:橘猫歪头睁大眼睛满脸茫然，经典“Huh?”表情]",
         filename="cat_question.png",
     ),
     StickerVaultEntry(
         option_id="meme:cat_bonk",
-        label="猫猫举锤·敲打[画面:小猫举起玩具小锤子]",
-        filename="cat_bonk.png",
+        label="举锤敲打[画面:白色线条小狗举起红锤子啪啪敲打小金毛]",
+        filename="cat_bonk.gif",
+    ),
+    StickerVaultEntry(
+        option_id="meme:sleepy_goodnight",
+        label="困困睁不开眼[画面:折耳小猫困到眼皮打架迷糊眯眼]",
+        filename="sleepy_goodnight.gif",
+    ),
+    StickerVaultEntry(
+        option_id="meme:shocked",
+        label="小猫震惊[画面:蓝白猫猛地转头张大嘴一脸震惊]",
+        filename="shocked.gif",
+    ),
+    StickerVaultEntry(
+        option_id="meme:happy_yay",
+        label="好耶撒花[画面:线条小狗戴派对小帽蹦高庆祝、彩带飘落]",
+        filename="happy_yay.gif",
+    ),
+    StickerVaultEntry(
+        option_id="meme:ok_sure",
+        label="行叭[画面:糊图小猫无奈比出OK手势，配字“行叭”]",
+        filename="ok_sure.png",
+    ),
+    StickerVaultEntry(
+        option_id="meme:sulk_humph",
+        label="哼[画面:橘白小猫别过脸不看人，配字“哼！”]",
+        filename="sulk_humph.png",
+    ),
+    StickerVaultEntry(
+        option_id="meme:flower_heart",
+        label="送你花花[画面:线条小狗小跑着递上一束花花]",
+        filename="flower_heart.gif",
+    ),
+    StickerVaultEntry(
+        option_id="meme:stare_watch",
+        label="盯[画面:白色柯尔鸭正脸直勾勾盯着镜头，配字“盯”]",
+        filename="stare_watch.png",
+    ),
+    StickerVaultEntry(
+        option_id="meme:awkward_sweat",
+        label="汗流浃背[画面:小八满头大汗尴尬紧张地挤出微笑]",
+        filename="awkward_sweat.gif",
+    ),
+    StickerVaultEntry(
+        option_id="meme:cat_choke",
+        label="哽住[画面:虎斑猫瞪大眼睛微张着嘴一脸无言以对，配字“哽住”]",
+        filename="cat_choke.png",
+    ),
+    StickerVaultEntry(
+        option_id="meme:cat_beg",
+        label="拜托求求了[画面:小猫闭眼双爪合十上下晃动讨好拜托]",
+        filename="cat_beg.gif",
+    ),
+    StickerVaultEntry(
+        option_id="meme:cat_slap",
+        label="小拳拳拍头[画面:橘色小奶猫站起来双爪连环轻拍白猫脑袋]",
+        filename="cat_slap.gif",
+    ),
+    StickerVaultEntry(
+        option_id="meme:anya_heh",
+        label="呵·意味深长笑[画面:阿尼亚半月眼狡黠微笑，配字“给你一个笑容自己体会”]",
+        filename="anya_heh.png",
+    ),
+    StickerVaultEntry(
+        option_id="meme:cat_weak",
+        label="弱小可怜但能吃[画面:橘白小猫委屈趴着，配字“弱小 可怜 又无助 但能吃”]",
+        filename="cat_weak.png",
+    ),
+    StickerVaultEntry(
+        option_id="meme:cat_smallscene",
+        label="别慌小场面[画面:折耳猫淡定蹲在灶台炒锅里，配字“别慌 小场面”]",
+        filename="cat_smallscene.png",
+    ),
+    StickerVaultEntry(
+        option_id="meme:chiikawa_cry",
+        label="委屈流泪[画面:吉伊卡哇眼眶含泪委屈巴巴叉着西兰花]",
+        filename="chiikawa_cry.gif",
+    ),
+    StickerVaultEntry(
+        option_id="meme:pingu_pretend",
+        label="假装听懂了[画面:Pingu企鹅呆滞张嘴，配字“假装认真听 假装听懂了”]",
+        filename="pingu_pretend.png",
     ),
 )
 def _load_cjk_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -352,6 +473,26 @@ def read_sticker_vault_entries(
         for entry in BUILTIN_MEME_ENTRIES
     ]
     return tuple([*builtins, *_trim_non_builtin_entries(harvested)])
+def _materialize_builtin_meme(entry: StickerVaultEntry, target_path: Path) -> None:
+    bundled = _BUILTIN_ASSET_DIR / entry.filename
+    if bundled.is_file():
+        bundled_size = bundled.stat().st_size
+        if bundled_size > 0:
+            if target_path.exists() and target_path.stat().st_size == bundled_size:
+                return
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            scratch = target_path.with_name(
+                f"{target_path.name}.tmp-{os.getpid()}-{threading.get_ident()}"
+            )
+            try:
+                shutil.copy2(bundled, scratch)
+                scratch.replace(target_path)
+                return
+            except OSError:
+                scratch.unlink(missing_ok=True)
+                raise
+    if not target_path.exists() or target_path.stat().st_size == 0:
+        _render_builtin_meme_png(entry.option_id, target_path)
 def ensure_sticker_vault_ready(vault_dir: Path = _DEFAULT_VAULT_DIR) -> list[StickerVaultEntry]:
     with _VAULT_LOCK:
         images_dir = vault_dir / "images"
@@ -359,11 +500,10 @@ def ensure_sticker_vault_ready(vault_dir: Path = _DEFAULT_VAULT_DIR) -> list[Sti
         catalog_path = vault_dir / "catalog.json"
         for entry in BUILTIN_MEME_ENTRIES:
             image_path = images_dir / entry.filename
-            if not image_path.exists() or image_path.stat().st_size == 0:
-                try:
-                    _render_builtin_meme_png(entry.option_id, image_path)
-                except Exception:
-                    _LOG.warning("failed rendering builtin meme %s", entry.option_id, exc_info=True)
+            try:
+                _materialize_builtin_meme(entry, image_path)
+            except Exception:
+                _LOG.warning("failed materializing builtin meme %s", entry.option_id, exc_info=True)
         builtin_usage: dict[str, tuple[int, str]] = {}
         harvested: list[StickerVaultEntry] = []
         if catalog_path.exists():
@@ -608,19 +748,28 @@ def record_sticker_usage(
             return False
         _write_catalog_unlocked(vault_dir / "catalog.json", updated)
         return True
+_OVERUSE_DAMPING_THRESHOLD = 5
+def _rotation_digest(rotation_seed: str, salt: str, option_id: str) -> str:
+    return hashlib.sha256(
+        f"{rotation_seed}|{salt}|{option_id}".encode("utf-8")
+    ).hexdigest()
 def select_bounded_sticker_palette(
     entries: Sequence[StickerVaultEntry] | None = None,
     *,
     vault_dir: Path = _DEFAULT_VAULT_DIR,
     rotation_seed: str = "",
-    max_total: int = 12,
-    max_collected_recent: int = 4,
-    max_frequent: int = 3,
-    max_exploration: int = 3,
+    recent_used_ids: Sequence[str] = (),
+    max_total: int = 8,
+    max_collected_recent: int = 2,
+    max_frequent: int = 2,
+    max_exploration: int = 4,
 ) -> tuple[StickerVaultEntry, ...]:
     pool = list(entries) if entries is not None else list(read_sticker_vault_entries(vault_dir))
     if max_total <= 0 or not pool:
         return ()
+    cooldown_ids = frozenset(
+        oid.strip() for oid in recent_used_ids if isinstance(oid, str) and oid.strip()
+    )
     selected: list[StickerVaultEntry] = []
     seen_ids: set[str] = set()
     def _add(item: StickerVaultEntry) -> bool:
@@ -629,65 +778,191 @@ def select_bounded_sticker_palette(
         seen_ids.add(item.option_id)
         selected.append(item)
         return True
-    # 1. Newly collected user stickers (character-collected first, then harvested, newest first).
-    indexed_non_builtins = [
-        (idx, item) for idx, item in enumerate(pool) if item.source != "builtin"
+    has_builtins = any(
+        item.source == "builtin" and item.option_id not in cooldown_ids for item in pool
+    )
+    effective_non_builtin_cap = (
+        min(max_collected_recent, 2) if has_builtins else max_collected_recent
+    )
+    # 1. Non-builtin stickers (capped <= 2 when builtins exist):
+    #    - Character-collected entries keep priority;
+    #    - Auto-harvested inbound entries rotate fairly by rotation_seed and participate in slot shuffle.
+    char_collected = [
+        item
+        for item in pool
+        if item.source == "collected_by_character" and item.option_id not in cooldown_ids
     ]
-    collected_sorted = sorted(
-        indexed_non_builtins,
-        key=lambda pair: (
-            1 if pair[1].source == "collected_by_character" else 0,
-            pair[1].collected_at,
-            pair[0],
+    char_collected.sort(
+        key=lambda item: (
+            item.collected_at,
+            _rotation_digest(rotation_seed, "collected", item.option_id),
         ),
         reverse=True,
     )
     collected_added = 0
-    for _, item in collected_sorted:
-        if collected_added >= max_collected_recent or len(selected) >= max_total:
+    for item in char_collected:
+        if collected_added >= effective_non_builtin_cap or len(selected) >= max_total:
             break
         if _add(item):
             collected_added += 1
-    # 2. Frequently used stickers.
-    frequent_candidates = [
-        item for item in pool if item.option_id not in seen_ids and item.use_count > 0
+    char_collected_prefix_count = len(selected)
+    if collected_added < effective_non_builtin_cap and len(selected) < max_total:
+        harvested_candidates = [
+            item
+            for item in pool
+            if item.source not in ("builtin", "collected_by_character")
+            and item.option_id not in seen_ids
+            and item.option_id not in cooldown_ids
+        ]
+        harvested_candidates.sort(
+            key=lambda item: (
+                1 if item.use_count >= _OVERUSE_DAMPING_THRESHOLD else 0,
+                _rotation_digest(rotation_seed, "harvested", item.option_id),
+            )
+        )
+        for item in harvested_candidates:
+            if collected_added >= effective_non_builtin_cap or len(selected) >= max_total:
+                break
+            if _add(item):
+                collected_added += 1
+    # 2. Identify familiar callbacks (fair seeded rotation across all used builtins; dampen heavy overuse).
+    used_non_cooldown = [
+        item
+        for item in pool
+        if (not has_builtins or item.source == "builtin")
+        and item.option_id not in seen_ids
+        and item.option_id not in cooldown_ids
+        and item.use_count > 0
     ]
-    frequent_candidates.sort(key=lambda item: item.option_id)
-    frequent_candidates.sort(key=lambda item: item.last_used_at, reverse=True)
-    frequent_candidates.sort(key=lambda item: item.use_count, reverse=True)
+    familiar_candidates: list[StickerVaultEntry] = []
+    for item in used_non_cooldown:
+        if item.use_count >= _OVERUSE_DAMPING_THRESHOLD:
+            gate = int(_rotation_digest(rotation_seed, "familiar-gate", item.option_id)[:8], 16)
+            if gate % 3 != 0:
+                continue
+        familiar_candidates.append(item)
+    familiar_candidates.sort(
+        key=lambda item: (
+            1 if item.use_count >= _OVERUSE_DAMPING_THRESHOLD else 0,
+            _rotation_digest(rotation_seed, "familiar", item.option_id),
+        )
+    )
+    remaining_budget = max_total - len(selected)
+    familiar_reserve = min(max_frequent, len(familiar_candidates), remaining_budget)
+    # 3. Stratified fresh exploration FIRST (unused / cooled-off builtins rotated deterministically).
+    explore_pool = [
+        item
+        for item in pool
+        if (not has_builtins or item.source == "builtin")
+        and item.option_id not in seen_ids
+        and item.option_id not in cooldown_ids
+    ]
+    explore_cap = min(max_exploration, max(0, remaining_budget - familiar_reserve))
+    if explore_pool and explore_cap > 0:
+        rotated_explore = sorted(
+            explore_pool,
+            key=lambda item: (
+                1 if item.use_count >= _OVERUSE_DAMPING_THRESHOLD else 0,
+                1 if item.use_count > 0 else 0,
+                _rotation_digest(rotation_seed, "explore", item.option_id),
+            ),
+        )
+        explore_added = 0
+        for item in rotated_explore:
+            if explore_added >= explore_cap or len(selected) >= max_total:
+                break
+            if _add(item):
+                explore_added += 1
+    # 4. Familiar callbacks (bounded, fairly rotated across all non-cooled-down used builtins).
     frequent_added = 0
-    for item in frequent_candidates:
+    for item in familiar_candidates:
         if frequent_added >= max_frequent or len(selected) >= max_total:
             break
         if _add(item):
             frequent_added += 1
-    # 3. Deterministic light exploration rotation over remaining items.
-    remaining = [item for item in pool if item.option_id not in seen_ids]
-    if remaining and max_exploration > 0 and len(selected) < max_total:
-        rotated = sorted(
-            remaining,
-            key=lambda item: hashlib.sha256(
-                f"{rotation_seed}|{item.option_id}".encode("utf-8")
-            ).hexdigest(),
+    # 5. Deterministic rotated backfill (never fixed index 0..N builtin order; cooldown only as last resort).
+    if len(selected) < max_total:
+        backfill_builtins = sorted(
+            (
+                item
+                for item in pool
+                if item.source == "builtin"
+                and item.option_id not in seen_ids
+                and item.option_id not in cooldown_ids
+            ),
+            key=lambda item: (
+                1 if item.use_count >= _OVERUSE_DAMPING_THRESHOLD else 0,
+                _rotation_digest(rotation_seed, "backfill", item.option_id),
+            ),
         )
-        explore_added = 0
-        for item in rotated:
-            if explore_added >= max_exploration or len(selected) >= max_total:
+        for item in backfill_builtins:
+            if not _add(item) or len(selected) >= max_total:
                 break
-            if _add(item):
-                explore_added += 1
-    # 4. Backfill up to max_total (preserving canonical builtin order first).
     if len(selected) < max_total:
-        for item in pool:
-            if item.source == "builtin" and item.option_id not in seen_ids:
-                if not _add(item) or len(selected) >= max_total:
-                    break
-    if len(selected) < max_total:
-        for item in pool:
-            if item.option_id not in seen_ids:
-                if not _add(item) or len(selected) >= max_total:
-                    break
+        backfill_other = sorted(
+            (
+                item
+                for item in pool
+                if item.option_id not in seen_ids and item.option_id not in cooldown_ids
+            ),
+            key=lambda item: _rotation_digest(rotation_seed, "backfill-ext", item.option_id),
+        )
+        for item in backfill_other:
+            if not _add(item) or len(selected) >= max_total:
+                break
+    if len(selected) < max_total and cooldown_ids:
+        cooldown_fallback = sorted(
+            (item for item in pool if item.option_id not in seen_ids),
+            key=lambda item: _rotation_digest(rotation_seed, "cooldown", item.option_id),
+        )
+        for item in cooldown_fallback:
+            if not _add(item) or len(selected) >= max_total:
+                break
+    # 6. Anti-position-bias deterministic slot shuffle (includes harvested_inbound + builtins; no permanent pinning).
+    if len(selected) > char_collected_prefix_count + 1:
+        tail = selected[char_collected_prefix_count:]
+        tail.sort(key=lambda item: _rotation_digest(rotation_seed, "slot", item.option_id))
+        selected = [*selected[:char_collected_prefix_count], *tail]
     return tuple(selected)
+def _format_vivid_builtin_description(raw_label: str, *, max_desc: int = 28) -> str:
+    short = raw_label.split("[", 1)[0].strip()
+    if "[画面:" not in raw_label:
+        return short[:max_desc]
+    scene = raw_label.split("[画面:", 1)[1].split("]", 1)[0].strip()
+    if not scene:
+        return short[:max_desc]
+    quoted_match = _QUOTED_TEXT_IN_LABEL_RE.search(scene)
+    if quoted_match is None:
+        quoted_match = _INLINE_QUOTED_PHRASE_RE.search(scene)
+    quoted = quoted_match.group(1).strip() if quoted_match else ""
+    visual = _SCENE_CAPTION_CLAUSE_RE.sub("", scene).strip(" ，,。；;：:")
+    visual = _NOISY_VISION_PREFIX_RE.sub("", visual).strip(" ，,。；;：:")
+    norm_short = _LABEL_NORM_PUNCT_RE.sub("", short)
+    norm_quoted = _LABEL_NORM_PUNCT_RE.sub("", quoted)
+    quoted_adds_info = bool(quoted) and (
+        not norm_quoted
+        or (norm_quoted != norm_short and norm_quoted not in norm_short)
+    )
+    prefix = f"{short}：" if short else ""
+    if quoted_adds_info:
+        quote_part = f"“{quoted}”"
+        if len(quoted) <= 4 and visual:
+            avail_vis = max_desc - len(prefix) - len(quote_part)
+            if avail_vis >= 4:
+                vis_head = visual[:avail_vis].rstrip("，、；;：: ")
+                return f"{prefix}{vis_head}{quote_part}"[:max_desc]
+        if len(prefix) + len(quote_part) <= max_desc:
+            return f"{prefix}{quote_part}"
+        avail_q = max_desc - len(prefix) - 2
+        if avail_q >= 6:
+            return f"{prefix}“{quoted[:avail_q].rstrip()}”"
+        return f"“{quoted[: max_desc - 2].rstrip()}”"
+    if visual:
+        avail_vis = max_desc - len(prefix)
+        if avail_vis >= 4:
+            vis_head = visual[:avail_vis].rstrip("，、；;：: ")
+            return f"{prefix}{vis_head}"[:max_desc]
+    return short[:max_desc]
 def format_sticker_palette_entry(entry: StickerVaultEntry) -> str:
     oid = entry.option_id.strip()
     if entry.sticker_note:
@@ -703,13 +978,16 @@ def format_sticker_palette_entry(entry: StickerVaultEntry) -> str:
     if oid.startswith("meme:user_"):
         quoted = _QUOTED_TEXT_IN_LABEL_RE.search(raw_label)
         if quoted:
-            return f"{oid}(收存:{quoted.group(1).strip()[:18]})"
+            clean_q = _truncate_cleanly(quoted.group(1), max_len=18)
+            if clean_q:
+                return f"{oid}(收存:“{clean_q}”)"
         inner = raw_label.removeprefix("收存表情包[").rstrip("]")
         inner = inner.split("[画面:", 1)[0].split("【潜台词", 1)[0].strip()
-        inner = _NOISY_VISION_PREFIX_RE.sub("", inner).strip(" ，,。；;：:")
-        return f"{oid}(收存:{inner[:18]})" if inner else oid
-    short = raw_label.split("[", 1)[0].strip()
-    return f"{oid}({short[:18]})" if short else oid
+        inner = _strip_noisy_vision_prefixes(inner)
+        compact_inner = _truncate_cleanly(inner, max_len=20)
+        return f"{oid}(收存:{compact_inner})" if compact_inner else oid
+    vivid = _format_vivid_builtin_description(raw_label, max_desc=28)
+    return f"{oid}({vivid})" if vivid else oid
 def harvest_inbound_meme_from_data_url(
     *,
     data_url: str,

@@ -8,7 +8,7 @@ class InteriorPurposeContext(FrozenModel):
     trigger_ref: str = Field(min_length=1, max_length=512)
     cursor: ProjectionCursor
     logical_time: datetime
-    source_refs: tuple[str, ...] = Field(min_length=1, max_length=32)
+    source_refs: tuple[str, ...] = Field(min_length=1, max_length=64)
     @field_validator("logical_time")
     @classmethod
     def logical_time_is_aware(cls, value: datetime) -> datetime:

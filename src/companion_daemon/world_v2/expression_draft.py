@@ -18,6 +18,12 @@ from .expression_cadence import (
     cadence_windows,
 )
 from .expression_payload_contract import QQ_REACTION_OPTIONS, QQ_STICKER_OPTIONS
+from .post_send_micro_followup import (
+    DEFAULT_MICRO_FOLLOWUP_MIN_DELAY_SECONDS,
+    DEFAULT_MICRO_FOLLOWUP_SHORT_WINDOW_MAX_SECONDS,
+    MICRO_FOLLOWUP_CANCEL_POLICY,
+    validate_micro_followup_window,
+)
 from .proposal_envelope import (
     CanonicalTypedPayload,
     DecisionProposal,
@@ -115,6 +121,17 @@ class ExpressionDraftCapabilities(FrozenModel):
         return (*non_meme, *vault_options)
     def prompt_value(self) -> dict[str, object]:
         live_stickers = self._live_sticker_options()
+        is_qq_napcat = self.profile_id == "expression:qq-napcat.1"
+        if is_qq_napcat:
+            later_modalities: tuple[str, ...] = (
+                ("text", "voice", "sticker")
+                if "sticker" in self.modalities
+                else ("text", "voice")
+            )
+        else:
+            later_modalities = (
+                tuple(m for m in ("text", "sticker") if m in self.modalities) or ("text",)
+            )
         value: dict[str, object] = {
             "profile_id": self.profile_id,
             "modalities": self.modalities,
@@ -124,10 +141,16 @@ class ExpressionDraftCapabilities(FrozenModel):
             "sticker_options": tuple(item.model_dump(mode="json") for item in live_stickers),
             "max_beats": self.max_beats,
             "max_later_beats": self.max_later_beats,
-            "later_modalities": ("text",),
+            "later_modalities": later_modalities,
             "private_turn_state_mode": self.private_turn_state_mode,
             "media_request_mode": self.media_request_mode,
         }
+        if is_qq_napcat:
+            value["qq_text_directives"] = {
+                "voice": "now_or_later",
+                "poke": "now_only",
+                "recall": "now_only",
+            }
         if self.media_request_mode == "candidate_only":
             value["media_request_timing"] = "now_only"
         if self.recorded_cadence_mode != "off":
@@ -207,6 +230,12 @@ class ExpressionBeatDraftChoice(FrozenModel):
     text: str | None = Field(default=None, min_length=1, max_length=4_096)
     reaction_id: str | None = Field(default=None, min_length=1, max_length=128)
     sticker_id: str | None = Field(default=None, min_length=1, max_length=128)
+    afterthought_delay_seconds: int | None = Field(
+        default=None,
+        ge=DEFAULT_MICRO_FOLLOWUP_MIN_DELAY_SECONDS,
+        le=DEFAULT_MICRO_FOLLOWUP_SHORT_WINDOW_MAX_SECONDS,
+        exclude_if=lambda value: value is None,
+    )
     @model_validator(mode="after")
     def carries_only_its_modality_value(self) -> "ExpressionBeatDraftChoice":
         supplied = {
@@ -219,6 +248,8 @@ class ExpressionBeatDraftChoice(FrozenModel):
         }
         if not supplied[self.modality] or sum(supplied.values()) != 1:
             raise ValueError("expression beat carries fields from another modality")
+        if self.afterthought_delay_seconds is not None and self.modality != "text":
+            raise ValueError("afterthought beat must use the text modality")
         return self
 class ResponseExpectationDraft(FrozenModel):
     hoped_response: str = Field(min_length=1, max_length=128)
@@ -315,6 +346,21 @@ class ExpressionDraft(FrozenModel):
             raise ValueError("visible expression requires at least one beat")
         if self.beats and self.beats[-1].modality == "typing":
             raise ValueError("typing beat must be followed by visible content")
+        afterthought_indices = [
+            idx
+            for idx, beat in enumerate(self.beats)
+            if beat.afterthought_delay_seconds is not None
+        ]
+        if afterthought_indices:
+            if self.timing_choice != "now":
+                raise ValueError("afterthought beat requires timing_choice='now'")
+            if len(afterthought_indices) != 1 or afterthought_indices[0] != len(self.beats) - 1:
+                raise ValueError("afterthought must be a single trailing beat")
+            leading_beats = self.beats[:-1]
+            if not leading_beats or not any(beat.modality != "typing" for beat in leading_beats):
+                raise ValueError("afterthought requires at least one immediate visible beat")
+            if leading_beats[-1].modality == "typing":
+                raise ValueError("typing beat must be followed by an immediate visible beat")
         if self.timing_choice == "now":
             if self.delay_seconds is not None or self.expires_after_seconds is not None:
                 raise ValueError("immediate expression cannot select a due window")
@@ -372,7 +418,7 @@ def validate_expression_draft_capabilities(
         if "[CQ:poke" in stripped_text:
             if stripped_text != "[CQ:poke]":
                 raise ValueError("poke beat must be a standalone [CQ:poke] directive")
-            if draft.timing_choice != "now":
+            if draft.timing_choice != "now" or item.afterthought_delay_seconds is not None:
                 raise ValueError("poke beat supports only timing_choice='now'")
             if capabilities.profile_id != "expression:qq-napcat.1":
                 raise ValueError("poke beat is not available in this deployment")
@@ -381,7 +427,7 @@ def validate_expression_draft_capabilities(
         recall_match = re.match(r"^\[CQ:recall,id=([A-Za-z0-9_-]{1,64})\]\Z", stripped_text)
         if recall_match is None:
             raise ValueError("recall beat must be a standalone [CQ:recall,id=<id>] directive")
-        if draft.timing_choice != "now":
+        if draft.timing_choice != "now" or item.afterthought_delay_seconds is not None:
             raise ValueError("recall beat supports only timing_choice='now'")
         if capabilities.profile_id != "expression:qq-napcat.1":
             raise ValueError("recall beat is not available in this deployment")
@@ -2452,18 +2498,23 @@ def materialize_expression_plan_beats(
     previous_beat_id: str | None = None
     previous_intent_id: str | None = None
     for position, choice in enumerate(draft.beats, start=1):
+        is_afterthought = choice.afterthought_delay_seconds is not None
         body, content_type, action_kind = _payload_for(
             choice=choice,
             timing_choice=draft.timing_choice,
             provider_message_id=provider_message_id,
         )
-        if choice.modality == "text" and draft.timing_choice == "now":
+        if is_afterthought:
+            action_kind = "followup"
+        elif choice.modality == "text" and draft.timing_choice == "now":
             action_kind = text_now_action_kind
         beat_id = f"beat:{namespace}:{identity}:{position}"
         intent_id = f"intent:{namespace}:{identity}:{position}"
         payload_ref = f"payload:{namespace}:{identity}:{position}"
         payload_hash = "sha256:" + hashlib.sha256(body.encode("utf-8")).hexdigest()
         effective_window = effective_windows[position - 1]
+        if is_afterthought and effective_window is None:
+            raise ValueError("afterthought beat requires a validated delay window")
         suggested_window = suggested_windows[position - 1] if suggested_windows else None
         delay_value = (
             {
@@ -2481,7 +2532,11 @@ def materialize_expression_plan_beats(
             "content_type": content_type,
             "dependency_beat_ids": [previous_beat_id] if previous_beat_id else [],
             "delay_window": delay_value,
-            "cancel_policy": "cancel-before-dispatch",
+            "cancel_policy": (
+                MICRO_FOLLOWUP_CANCEL_POLICY
+                if is_afterthought
+                else "cancel-before-dispatch"
+            ),
             "reconsider_policy": "reconsider-on-new-observation",
             "merge_policy": "model-reconsider",
         }
@@ -2665,16 +2720,22 @@ def materialize_expression_draft(
         capabilities=capabilities,
         provider_message_id=trigger.platform_message_id,
     )
+    immediate_beat_count = sum(
+        1 for beat in draft.beats if beat.afterthought_delay_seconds is None
+    )
+    has_afterthought = immediate_beat_count < len(draft.beats)
     cadence_draws = request.recorded_cadence_draws if cadence_draws is None else cadence_draws
-    cadence_draws = tuple(item for item in cadence_draws if item.beat_position <= len(draft.beats))
+    cadence_draws = tuple(
+        item for item in cadence_draws if item.beat_position <= immediate_beat_count
+    )
     cadence_draw_refs = tuple(dict.fromkeys(item.draw_ref for item in cadence_draws))
     if cadence_draw_refs and not set(cadence_draw_refs).issubset(request.recorded_draw_refs):
         raise ValueError("cadence draws are not bound to the model request")
     if (
         capabilities.recorded_cadence_mode == "on"
         and draft.timing_choice == "now"
-        and len(draft.beats) > 1
-        and len(cadence_draws) != len(draft.beats) - 1
+        and immediate_beat_count > 1
+        and len(cadence_draws) != immediate_beat_count - 1
     ):
         raise ValueError("on cadence requires one recorded draw per subsequent beat")
     identity_draft = draft.model_dump(mode="json")
@@ -2778,28 +2839,59 @@ def materialize_expression_draft(
             origin + timedelta(seconds=draft.delay_seconds),
             origin + timedelta(seconds=draft.expires_after_seconds),
         )
-    elif len(draft.beats) > 1 and capabilities.recorded_cadence_mode != "off":
+    elif has_afterthought or (
+        immediate_beat_count > 1 and capabilities.recorded_cadence_mode != "off"
+    ):
         try:
-            origin = datetime.fromisoformat(
-                str(json.loads(request.model_content_json)["logical_time"])
-            )
+            parsed_content = json.loads(request.model_content_json)
+            raw_origin = parsed_content.get("logical_time")
+            if raw_origin is None and has_afterthought:
+                snap_obj = parsed_content.get("inner_life_snapshot")
+                if isinstance(snap_obj, dict):
+                    raw_origin = snap_obj.get("logical_time")
+                    if raw_origin is None and isinstance(snap_obj.get("cursor"), dict):
+                        raw_origin = snap_obj["cursor"].get("logical_time")
+            if raw_origin is None:
+                raise KeyError("logical_time")
+            origin = datetime.fromisoformat(str(raw_origin))
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
-            raise ValueError("recorded cadence requires pinned logical_time") from exc
+            label = "afterthought expression" if has_afterthought else "recorded cadence"
+            raise ValueError(f"{label} requires pinned logical_time") from exc
         if origin.tzinfo is None or origin.utcoffset() is None:
-            raise ValueError("recorded cadence requires timezone-aware pinned logical_time")
-    expanded_cadence = (
-        cadence_windows(
+            label = "afterthought expression" if has_afterthought else "recorded cadence"
+            raise ValueError(f"{label} requires timezone-aware pinned logical_time")
+    if (
+        origin is not None
+        and draft.timing_choice == "now"
+        and immediate_beat_count > 1
+        and cadence_draws
+    ):
+        immediate_cadence = cadence_windows(
             origin=origin,
             profile=draft.cadence,
-            beat_count=len(draft.beats),
+            beat_count=immediate_beat_count,
             draws=cadence_draws,
         )
-        if origin is not None
-        and draft.timing_choice == "now"
-        and len(draft.beats) > 1
-        and cadence_draws
-        else tuple(None for _ in draft.beats)
-    )
+        expanded_cadence = (
+            *immediate_cadence,
+            *(None for _ in range(len(draft.beats) - immediate_beat_count)),
+        )
+    else:
+        expanded_cadence = tuple(None for _ in draft.beats)
+    effective_windows_list: list[tuple[datetime, datetime] | None] = []
+    for position, choice in enumerate(draft.beats):
+        if choice.afterthought_delay_seconds is not None:
+            assert origin is not None
+            micro_window = validate_micro_followup_window(
+                sent_at=origin,
+                delay_seconds=choice.afterthought_delay_seconds,
+                max_delay_seconds=DEFAULT_MICRO_FOLLOWUP_SHORT_WINDOW_MAX_SECONDS,
+            )
+            effective_windows_list.append((micro_window.not_before, micro_window.expires_at))
+        elif draft.timing_choice == "now" and capabilities.recorded_cadence_mode == "on":
+            effective_windows_list.append(expanded_cadence[position])
+        else:
+            effective_windows_list.append(due_window)
     change_id = f"change:expression:{identity}"
     plan_id = f"plan:expression:{identity}"
     beat_material = materialize_expression_plan_beats(
@@ -2809,12 +2901,7 @@ def materialize_expression_draft(
         change_id=change_id,
         target=trigger.reply_target,
         provider_message_id=trigger.platform_message_id,
-        effective_windows=tuple(
-            expanded_cadence[position]
-            if (draft.timing_choice == "now" and capabilities.recorded_cadence_mode == "on")
-            else due_window
-            for position in range(len(draft.beats))
-        ),
+        effective_windows=tuple(effective_windows_list),
         suggested_windows=(
             tuple(expanded_cadence) if capabilities.recorded_cadence_mode == "shadow" else None
         ),

@@ -30,8 +30,9 @@
 - **唯一线上运行环境与配置**：
   - 线上配置唯一真源为仓库根目录 `.env` 与 `configs/character.yaml`（虚拟环境固定为 `/Users/geoff/Projects/Girl-Agent/.venv`）。
   - 线上常驻服务唯一入口为 macOS LaunchAgent `com.girl-agent.napcat`（`~/Library/LaunchAgents/com.girl-agent.napcat.plist` -> `~/Library/Application Support/Girl-Agent/run-production-napcat.sh`），生产数据库固定为 `data/companion.epoch2.sqlite`。
-- **角色模型采样温度基线（Hot-Leaf / Cold-Writer 分域）**：
-  - **叶子表达域（高温鲜活）**：主角色模型（DeepSeek V4.1 Fast，`deepseek-chat`）前台实时对话温度基线为 `WORLD_V2_CHARACTER_TEMPERATURE=1.2`（定义于 `.env` 与 `src/companion_daemon/world_v2/character_interior/production.py`，温度 `> 1.05` 时 `llm.py` 自动配 `top_p=0.78`，在保持高温鲜活度的同时截断中文长尾乱码）；主动联系等叶子表达调用封顶 `<= 1.05`。
+- **角色模型路线与采样温度基线（Hot-Leaf / Cold-Writer 分域）**：
+  - **当前线上默认路线（2026-11 基线）**：前台主角色模型在 `.env` 配置为 `tokenhub / hy4-flash`（`WORLD_V2_CHARACTER_MODEL=hy4-flash`，`WORLD_V2_CHARACTER_TEMPERATURE=0.78`，`thinking=disabled`，`WORLD_V2_CHARACTER_TOOL_RESULT_CARRIER=json_object`）；后台世界模型为 `GLM-5.3-Flash`（`reasoning_effort=low`，`json_object`）；来源评审为 `deepseek-chat`；视觉理解 `qwen3-vl-plus`；本机 Embedding `bge-m3`。
+  - **叶子表达域（按底座适配高温/自然采样）**：在当前 `hy4-flash` 路线上保持 `WORLD_V2_CHARACTER_TEMPERATURE=0.78`；若切回 DeepSeek V4.1 Fast（`deepseek-chat`）路线，前台实时对话基线为 `WORLD_V2_CHARACTER_TEMPERATURE=1.2`（`llm.py` 在温度 `> 1.05` 时自动配 `top_p=0.78` 截断中文长尾乱码），主动联系等叶子表达封顶 `<= 1.05`。
   - **持久化状态写入域（低温防滚雪球）**：凡是将自产总结写入长期记忆/反思库并反复回灌未来上下文的后台写入器（`memory_consolidation`、`private_impression_reflection`、`fact_memory_retention`、`experience_memory_retention`、`memory_withdrawal_review`、`prehistory_memory_batch`），在 `StructuredCharacterRoleFaculty` 中统一封顶 `0.75`（`state_writer_temperature`），从源头杜绝高温长尾造怪词（如生僻四字词或互动剧本）沉淀污染长期记忆库。
-  - 智谱 GLM 系列模型（`glm-4.7-flash` / `GLM-5.3-Flash`，温度有效区间 `[0.0, 1.0]`）在角色相关调用中固定封顶为 `temperature=1.0` 且关闭 `thinking`（状态写入器同样受 `0.75` 封顶）。
-  - 严禁任何 Agent 在修复、重构或评测时擅自将前台实时表达温度降回 `0.2~0.7` 区间，也严禁通过堆砌违背协作宗旨的“禁词表/句式禁令”代替高温度采样与第一人称生活入戏认知。
+  - 智谱 GLM 系列模型（`glm-4.7-flash` / `GLM-5.3-Flash`，温度有效区间 `[0.0, 1.0]`）在角色相关调用中固定封顶为 `temperature=1.0` 且关闭/低档 `thinking`（状态写入器同样受 `0.75` 封顶）。
+  - 严禁任何 Agent 在修复、重构或评测时擅自将 `deepseek-chat` 前台温度降回 `0.2~0.7` 或破坏当前底座的已验证温度基线，也严禁通过堆砌违背协作宗旨的“禁词表/句式禁令”代替第一人称生活入戏认知。

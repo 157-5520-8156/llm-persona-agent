@@ -93,6 +93,7 @@ def required_recall_authority_refs(sources: RecallCorpusSources) -> frozenset[st
     for item in (*sources.memory_understandings, *sources.historical_memory_understandings):
         refs.add(item.receipt_ref)
         refs.update(b.authority_event_ref for c in item.sources for b in c.values.source_bindings)
+        refs.update(getattr(item, "context_source_refs", ()))
     for item in sources.npc_identities:
         refs.update(binding.ref for binding in item.bindings)
     for item in sources.biographical_context:
@@ -154,6 +155,117 @@ def _canonical_bindings(
     )
 def _subjects(*values: str) -> tuple[str, ...]:
     return tuple(sorted(set(value for value in values if value)))
+_STRICTLY_DYADIC_COUNTERPART_FACETS: frozenset[str] = frozenset(
+    {
+        "counterpart_portrait",
+        "shared_callback",
+        "shared_wishlist",
+        "relational_habit",
+        "relational_norms",
+        "open_curiosity",
+        "prospective_concern",
+    }
+)
+_STRICTLY_DYADIC_COUNTERPART_FACET_PREFIXES: tuple[str, ...] = (
+    "counterpart",
+    "shared_",
+    "wishlist",
+    "relational_",
+    "curiosity",
+    "prospective",
+)
+_DYADIC_UNDERSTANDING_SOURCE_KINDS: frozenset[str] = frozenset(
+    {"observation", "dialogue", "relationship", "expression"}
+)
+_DYADIC_EVENT_REF_PREFIXES: tuple[str, ...] = (
+    "event:obs:",
+    "event:trigger:observation:",
+    "event:expression:",
+    "event:dialogue:",
+)
+def _is_strictly_dyadic_counterpart_facet(facet: str) -> bool:
+    norm = str(facet or "").strip().lower()
+    if not norm:
+        return False
+    return (
+        norm in _STRICTLY_DYADIC_COUNTERPART_FACETS
+        or norm.startswith(_STRICTLY_DYADIC_COUNTERPART_FACET_PREFIXES)
+    )
+def _understanding_subject_refs(
+    item: UnderstandingVersion,
+    *,
+    actor_ref: str,
+    counterpart_scope_refs: tuple[str, ...],
+    fact_subject_by_id: dict[str, str],
+    impression_subject_by_event: dict[str, str],
+    candidate_excerpt_subjects: dict[str, set[str]],
+    experience_participants_by_id: dict[str, tuple[str, ...]] = {},
+    dialogue_event_refs: frozenset[str] = frozenset(),
+) -> tuple[str, ...]:
+    found: list[str] = [actor_ref]
+    dyadic_candidate_sourced = False
+    for subj in getattr(item, "context_subject_refs", ()) or ():
+        if isinstance(subj, str) and subj:
+            found.append(subj)
+    for ev_ref in getattr(item, "context_source_refs", ()) or ():
+        imp_subj = impression_subject_by_event.get(ev_ref)
+        if imp_subj:
+            found.append(imp_subj)
+        elif ev_ref in dialogue_event_refs or (
+            isinstance(ev_ref, str) and ev_ref.startswith(_DYADIC_EVENT_REF_PREFIXES)
+        ):
+            dyadic_candidate_sourced = True
+    for cand in (*item.sources, *item.dependencies):
+        excerpt_subjs = candidate_excerpt_subjects.get(cand.candidate_id)
+        if excerpt_subjs:
+            found.extend(excerpt_subjs)
+        values = getattr(cand, "values", None)
+        if values is None:
+            continue
+        direct_subj = getattr(values, "subject_ref", None)
+        if isinstance(direct_subj, str) and direct_subj:
+            found.append(direct_subj)
+        direct_subjs = getattr(values, "subject_refs", None)
+        if isinstance(direct_subjs, (list, tuple, set, frozenset)):
+            found.extend(s for s in direct_subjs if isinstance(s, str) and s)
+        for binding in getattr(values, "source_bindings", ()) or ():
+            if binding.source_kind == "fact":
+                fact_subj = fact_subject_by_id.get(binding.source_id)
+                if fact_subj:
+                    found.append(fact_subj)
+            elif binding.source_kind == "experience":
+                exp_parts = experience_participants_by_id.get(binding.source_id)
+                if exp_parts:
+                    found.extend(exp_parts)
+                if (
+                    ":counterpart-ix-" in binding.source_id
+                    or ":counterpart-ix-" in binding.authority_event_ref
+                ):
+                    dyadic_candidate_sourced = True
+            elif binding.source_kind in _DYADIC_UNDERSTANDING_SOURCE_KINDS:
+                dyadic_candidate_sourced = True
+    has_explicit_counterpart = any(
+        r.startswith(("user:", "counterpart")) for r in found
+    )
+    has_npc_only = any(r.startswith("npc:") for r in found) and not has_explicit_counterpart
+    if counterpart_scope_refs and (
+        dyadic_candidate_sourced
+        or (_is_strictly_dyadic_counterpart_facet(item.facet) and not has_npc_only)
+    ):
+        found.extend(counterpart_scope_refs)
+    canonical = _subjects(*found)
+    if len(canonical) <= 8:
+        return canonical
+    counterparts = [
+        ref for ref in canonical if ref != actor_ref and ref.startswith(("user:", "counterpart"))
+    ]
+    non_counterparts = [
+        ref
+        for ref in canonical
+        if ref != actor_ref and not ref.startswith(("user:", "counterpart"))
+    ]
+    others = [*counterparts, *non_counterparts][:7]
+    return _subjects(actor_ref, *others)
 class RecallCorpusCompiler:
     VERSION = "world-v2-recall-corpus.14"
     def __init__(
@@ -998,7 +1110,7 @@ class RecallCorpusCompiler:
                     occurred_to=item.last_supported,
                     valid_from=item.last_supported,
                     status=item.status,
-                    privacy_class="withhold",
+                    privacy_class="private",
                     authority="defeasible_interpretation",
                     interpretation_scope=(
                         "current_revisable_understanding" if item.status == "active"
@@ -1006,17 +1118,67 @@ class RecallCorpusCompiler:
                     ),
                 )
             )
+        counterpart_scope_refs = tuple(
+            ref for ref in subject_refs
+            if ref != actor_ref and ref.startswith(("user:", "counterpart"))
+        ) or tuple(
+            ref for ref in subject_refs
+            if ref != actor_ref and not ref.startswith("npc:")
+        )
+        fact_subject_by_id = {
+            f.fact_id: f.subject_ref
+            for f in (*sources.relevant_facts, *sources.historical_facts)
+        }
+        impression_subject_by_event = {
+            imp.origin.accepted_event_ref: imp.subject_ref
+            for imp in sources.private_impressions
+            if imp.origin is not None
+        }
+        candidate_excerpt_subjects: dict[str, set[str]] = {}
+        for active_cand in sources.active_memory_candidates:
+            subjs: set[str] = set()
+            for excerpt in active_cand.source_excerpts:
+                if excerpt.subject_ref:
+                    subjs.add(excerpt.subject_ref)
+                if excerpt.speaker_ref:
+                    subjs.add(excerpt.speaker_ref)
+            if subjs:
+                candidate_excerpt_subjects[active_cand.candidate_id] = subjs
+        experience_participants_by_id = {
+            exp.experience_id: tuple(exp.values.participant_refs)
+            for exp in sources.recent_experiences
+        }
+        dialogue_event_refs = frozenset(
+            claim.authority_event_ref
+            for dlg in sources.recent_dialogue
+            for claim in dlg.source_claims
+        )
         for item in (*sources.memory_understandings, *sources.historical_memory_understandings):
             if item.actor_ref != actor_ref:
                 continue
-            refs = {item.receipt_ref, *(b.authority_event_ref for c in item.sources for b in c.values.source_bindings)}
+            ctx_source_refs = getattr(item, "context_source_refs", ()) or ()
+            refs = {
+                item.receipt_ref,
+                *(b.authority_event_ref for c in item.sources for b in c.values.source_bindings),
+                *ctx_source_refs,
+            }
             bindings = self._bindings_for_refs(refs, authority)
-            if bindings is None or len(bindings) > 16:
+            if bindings is None or len(bindings) > 32:
                 continue
+            mu_subjects = _understanding_subject_refs(
+                item,
+                actor_ref=actor_ref,
+                counterpart_scope_refs=counterpart_scope_refs,
+                fact_subject_by_id=fact_subject_by_id,
+                impression_subject_by_event=impression_subject_by_event,
+                candidate_excerpt_subjects=candidate_excerpt_subjects,
+                experience_participants_by_id=experience_participants_by_id,
+                dialogue_event_refs=dialogue_event_refs,
+            )
             documents.append(self._document(
                 memory_kind="reflective", source_item_ref=item.version_ref, source_slice="private_impressions",
                 bindings=bindings, text=item.summary, retrieval_text=item.facet + "\n" + item.summary,
-                actor_ref=actor_ref, subject_refs=(actor_ref,),
+                actor_ref=actor_ref, subject_refs=mu_subjects,
                 link_refs=(*tuple(c.candidate_id for c in item.sources),
                            "understanding-history:" + item.version_ref,
                            *("understanding-history:" + ref for ref in item.predecessor_refs)),
