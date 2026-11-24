@@ -65,6 +65,12 @@ def _cross_source_identity_match_sql(other_alias: str) -> str:
                 = json_extract(revision.normalized_json, '$.upstream_publisher_ref')
             AND {other_alias}.upstream_item_id = revision.upstream_item_id
         )
+        OR (
+            revision.correction_of_ref IS NULL
+            AND LENGTH(TRIM(COALESCE(json_extract(revision.normalized_json, '$.headline'), ''))) >= 8
+            AND LOWER(TRIM(COALESCE(json_extract({other_alias}.normalized_json, '$.headline'), '')))
+                = LOWER(TRIM(COALESCE(json_extract(revision.normalized_json, '$.headline'), '')))
+        )
     """
 class SQLiteShadowAttentionCoordinator:
     _requires_durable_snapshot: bool = False

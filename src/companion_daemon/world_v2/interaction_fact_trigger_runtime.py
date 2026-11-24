@@ -127,7 +127,7 @@ class InteractionFactTriggerRuntime:
         memory_lifecycle: FactMemoryCandidateLifecycle | None = None,
         memory_actor_ref: str | None = None,
         owner_id: str,
-        lease_seconds: int = 120,
+        lease_seconds: int = 300,
         source: str = "world-v2:interaction-fact-trigger-runtime",
         commit_gate: FactBackgroundCommitGate | None = None,
     ) -> None:
@@ -2006,10 +2006,11 @@ class InteractionFactTriggerRuntime:
         if process.state == "claimed" and process.claim_lease is not None:
             if (
                 process.claim_lease.owner_id == self._owner_id
-                and at <= process.claim_lease.expires_at
+                and at + timedelta(seconds=min(60, max(1, self._lease_seconds // 3)))
+                < process.claim_lease.expires_at
             ):
                 return process
-            if at < process.claim_lease.expires_at:
+            if process.claim_lease.owner_id != self._owner_id and at < process.claim_lease.expires_at:
                 return None
         attempt_id = "attempt:interaction-fact:" + _digest(
             {"trigger_id": process.trigger_id, "attempt": len(process.attempt_ids) + 1}
@@ -2071,7 +2072,32 @@ class InteractionFactTriggerRuntime:
             projection.logical_time or source_event.logical_time, process.claim_lease.acquired_at
         )
         if at > process.claim_lease.expires_at:
-            raise ValueError("interaction fact lease expired before completion")
+            # If the logical clock advanced past lease during a slow model call but
+            # no other owner reclaimed this trigger, renew our own lease cleanly.
+            current_proc = next(
+                (item for item in projection.trigger_processes if item.trigger_id == process.trigger_id),
+                None,
+            )
+            if (
+                current_proc is not None
+                and current_proc.state == "claimed"
+                and current_proc.claim_lease is not None
+                and current_proc.claim_lease.owner_id == self._owner_id
+                and current_proc.claim_lease.attempt_id == process.claim_lease.attempt_id
+            ):
+                renewed = await self._claim_or_reclaim(
+                    process=current_proc, source_event=source_event, projection=projection
+                )
+                if renewed is not None and renewed.claim_lease is not None:
+                    process = renewed
+                    projection = await self._project()
+                    cursor = self._cursor(projection)
+                    at = max(
+                        projection.logical_time or source_event.logical_time,
+                        process.claim_lease.acquired_at,
+                    )
+            if at > process.claim_lease.expires_at:
+                raise ValueError("interaction fact lease expired before completion")
         payload = {
             "trigger_id": process.trigger_id,
             "owner_id": process.claim_lease.owner_id,

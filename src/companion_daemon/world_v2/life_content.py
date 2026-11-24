@@ -125,6 +125,7 @@ class LifeContentResult(FrozenModel):
 class LifeContentCompiler:
     def __init__(self, *, store: ImmutableLifeContentStore | None) -> None:
         self._store = store
+        self._stable_materials_cache: dict[tuple[object, ...], tuple[object, ...]] = {}
     def current_planning(self, *, projection, actor_ref, viewer_privacy_ceiling, user_channel_limited_content_refs):
         from datetime import datetime, time, timedelta
         from zoneinfo import ZoneInfo
@@ -230,13 +231,62 @@ class LifeContentCompiler:
         return self._present_materials(rows, budget)
     def _collect_materials(self, *, cursor, actor_ref, viewer_privacy_ceiling, projection,
                            user_channel_limited_content_refs, include_suppressions=True):
-        item_characters = None
         if (
             projection.world_revision != cursor.world_revision
             or projection.deliberation_revision != cursor.deliberation_revision
             or projection.ledger_sequence != cursor.ledger_sequence
         ):
             raise ValueError("life content projection does not match its pinned cursor")
+        read_gens = getattr(self._store, "read_generations", None)
+        cache_key = (actor_ref, viewer_privacy_ceiling, user_channel_limited_content_refs, include_suppressions)
+        committed_refs = projection.committed_world_event_refs
+        store_gen = None
+        if callable(read_gens):
+            try:
+                store_gen = read_gens()
+            except Exception:  # noqa: BLE001
+                store_gen = None
+        if store_gen is not None:
+            cached = self._stable_materials_cache.get(cache_key)
+            if cached is not None:
+                (c_wid, c_plans, c_occs, c_exps, c_descs, c_clen, c_clast, c_sgen, c_rows) = cached
+                if (
+                    projection.world_id == c_wid
+                    and projection.plans is c_plans
+                    and projection.world_occurrences is c_occs
+                    and projection.experiences is c_exps
+                    and projection.life_content_descriptors is c_descs
+                    and store_gen == c_sgen
+                    and len(committed_refs) >= c_clen
+                    and (c_clen == 0 or committed_refs[c_clen - 1] is c_clast)
+                ):
+                    return c_rows
+        rows = self._collect_materials_uncached(
+            cursor=cursor,
+            actor_ref=actor_ref,
+            viewer_privacy_ceiling=viewer_privacy_ceiling,
+            projection=projection,
+            user_channel_limited_content_refs=user_channel_limited_content_refs,
+            include_suppressions=include_suppressions,
+        )
+        if store_gen is not None:
+            if len(self._stable_materials_cache) >= 4:
+                self._stable_materials_cache.clear()
+            self._stable_materials_cache[cache_key] = (
+                projection.world_id,
+                projection.plans,
+                projection.world_occurrences,
+                projection.experiences,
+                projection.life_content_descriptors,
+                len(committed_refs),
+                committed_refs[-1] if committed_refs else None,
+                store_gen,
+                rows,
+            )
+        return rows
+    def _collect_materials_uncached(self, *, cursor, actor_ref, viewer_privacy_ceiling, projection,
+                                    user_channel_limited_content_refs, include_suppressions=True):
+        item_characters = None
         committed_refs = projection.committed_world_event_refs
         owned_plans = {
             item.plan_id

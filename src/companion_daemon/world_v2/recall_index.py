@@ -1642,8 +1642,13 @@ class SQLiteRecallIndex(_RecallIndexCore):
         rows = tuple((entry.document or _decode_snapshot_document(entry.document_json), entry.vector)
                      for _, entry in sorted(entries.items()))
         snapshot = RecallIndexSnapshot(core=self, cursor=cursor, rows=rows)
-        size = sum(len(e.document_json.encode()) + len(e.vector_json.encode())
-                   + 32 * len(e.vector) for e in entries.values())
+        est_size = sum(len(e.document_json) * 3 + len(e.vector_json) + 32 * len(e.vector) for e in entries.values())
+        size = (
+            est_size
+            if est_size <= 256 * 1024 * 1024
+            else sum(len(e.document_json.encode()) + len(e.vector_json.encode())
+                     + 32 * len(e.vector) for e in entries.values())
+        )
         if len(entries) <= 65536 and size <= 256 * 1024 * 1024:
             self._prepared_rows = entries
             self._prepared_generation = generation
@@ -1713,52 +1718,74 @@ class SQLiteRecallIndex(_RecallIndexCore):
         ):
             raise ValueError("cached recall embedding is incompatible with its adapter")
         prepared_vectors_canonical = self._prepared_generation == generation
-        vector_jsons = {
-            document.document_id: (
-                reusable[document.document_id].vector_json
-                if document.document_id not in fresh_rows and prepared_vectors_canonical
-                else _canonical_snapshot_vector(reusable[document.document_id].vector_json)
-                if document.document_id not in fresh_rows
-                else _canonical_json(vector)
+        unchanged_set = (
+            head is not None
+            and str(head[3]) == self._index_version
+            and prepared_vectors_canonical
+            and not fresh_rows
+            and len(ordered) == len(reusable)
+            and all(
+                doc.document_id in reusable
+                and reusable[doc.document_id].document_json == document_jsons[doc.document_id]
+                for doc in ordered
             )
-            for document, vector in rows
-        }
-        hasher = hashlib.sha256()
-        hasher.update(b"[")
-        for ordinal, (document, _) in enumerate(rows):
-            if ordinal:
-                hasher.update(b",")
-            hasher.update(b'{"document":')
-            hasher.update(document_jsons[document.document_id].encode("utf-8"))
-            hasher.update(b',"embedding":')
-            hasher.update(vector_jsons[document.document_id].encode("utf-8"))
-            hasher.update(b"}")
-        hasher.update(b"]")
-        set_hash = hasher.hexdigest()
-        entries = {
-            document.document_id: _StoredRecallRow(
-                document_jsons[document.document_id], vector, vector_jsons[document.document_id],
-                document if immutable_material(document) else None,
-                (
-                    reusable[document.document_id].document
-                    if document.document_id in reusable
-                    and reusable[document.document_id].document is not None
-                    and reusable[document.document_id].document_json
-                    == document_jsons[document.document_id]
-                    else _decode_snapshot_document(document_jsons[document.document_id])
-                ),
-            ) for document, vector in rows
-        }
-        exact_cursor = (cursor.world_revision, cursor.deliberation_revision, cursor.ledger_sequence)
-        if (head is not None and tuple(head[:3]) == exact_cursor
-                and str(head[3]) == self._index_version and str(head[4]) == set_hash):
-            self._publish_prepared(generation, entries, cursor)
-            return RecallRebuildReport(mode="noop", document_count=len(rows), sqlite_changes=0)
-        changed_ids = tuple(doc_id for doc_id, entry in entries.items()
-                            if doc_id not in reusable
-                            or entry.document_json != reusable[doc_id].document_json
-                            or entry.vector_json != reusable[doc_id].vector_json)
-        removed_ids = tuple(doc_id for doc_id in reusable if doc_id not in entries)
+        )
+        if unchanged_set:
+            set_hash = str(head[4])
+            entries = reusable
+            exact_cursor = (cursor.world_revision, cursor.deliberation_revision, cursor.ledger_sequence)
+            if tuple(head[:3]) == exact_cursor:
+                self._publish_prepared(generation, entries, cursor)
+                return RecallRebuildReport(mode="noop", document_count=len(rows), sqlite_changes=0)
+            changed_ids = ()
+            removed_ids = ()
+        else:
+            vector_jsons = {
+                document.document_id: (
+                    reusable[document.document_id].vector_json
+                    if document.document_id not in fresh_rows and prepared_vectors_canonical
+                    else _canonical_snapshot_vector(reusable[document.document_id].vector_json)
+                    if document.document_id not in fresh_rows
+                    else _canonical_json(vector)
+                )
+                for document, vector in rows
+            }
+            hasher = hashlib.sha256()
+            hasher.update(b"[")
+            for ordinal, (document, _) in enumerate(rows):
+                if ordinal:
+                    hasher.update(b",")
+                hasher.update(b'{"document":')
+                hasher.update(document_jsons[document.document_id].encode("utf-8"))
+                hasher.update(b',"embedding":')
+                hasher.update(vector_jsons[document.document_id].encode("utf-8"))
+                hasher.update(b"}")
+            hasher.update(b"]")
+            set_hash = hasher.hexdigest()
+            entries = {
+                document.document_id: _StoredRecallRow(
+                    document_jsons[document.document_id], vector, vector_jsons[document.document_id],
+                    document if immutable_material(document) else None,
+                    (
+                        reusable[document.document_id].document
+                        if document.document_id in reusable
+                        and reusable[document.document_id].document is not None
+                        and reusable[document.document_id].document_json
+                        == document_jsons[document.document_id]
+                        else _decode_snapshot_document(document_jsons[document.document_id])
+                    ),
+                ) for document, vector in rows
+            }
+            exact_cursor = (cursor.world_revision, cursor.deliberation_revision, cursor.ledger_sequence)
+            if (head is not None and tuple(head[:3]) == exact_cursor
+                    and str(head[3]) == self._index_version and str(head[4]) == set_hash):
+                self._publish_prepared(generation, entries, cursor)
+                return RecallRebuildReport(mode="noop", document_count=len(rows), sqlite_changes=0)
+            changed_ids = tuple(doc_id for doc_id, entry in entries.items()
+                                if doc_id not in reusable
+                                or entry.document_json != reusable[doc_id].document_json
+                                or entry.vector_json != reusable[doc_id].vector_json)
+            removed_ids = tuple(doc_id for doc_id in reusable if doc_id not in entries)
         changes_before = self._connection.total_changes
         with self._write_lock:
             self._connection.execute("BEGIN IMMEDIATE")

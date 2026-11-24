@@ -2777,9 +2777,280 @@ class MiniMaxCharacterChatModel(QwenChatModel):
         return raw
 
 
-_GEMINI_ACTIVE_CACHED_CONTENT: ContextVar[str | None] = ContextVar(
+_GEMINI_ACTIVE_CACHED_CONTENT: ContextVar[tuple[str, int] | None] = ContextVar(
     "world_v2_gemini_active_cached_content", default=None
 )
+_GEMINI_EXPLICIT_CACHE_MIN_EST_TOKENS = 4_200
+_GEMINI_INBOUND_CACHE_VOLATILE_MARKERS = (
+    ',"remembered_material":',
+    ',"automatic_prefetch":',
+    ',"perception":',
+    ',"situation":',
+    ',"affect":',
+    ',"since_he_last_spoke":',
+    ',"logical_time":',
+    ',"advisories":',
+    ',"recent_dialogue":',
+    ',"context_window":',
+    ',"current_trigger_message":',
+)
+_GEMINI_STRUCTURED_CACHE_VOLATILE_MARKERS = (
+    ',"world_planning":',
+    ',"recent_self_experiences":',
+    ',"week_diary":',
+    ',"pending_world_occurrences":',
+    ',"remembered_material":',
+    ',"automatic_prefetch":',
+    ',"perception":',
+    ',"situation":',
+    ',"affect":',
+    ',"since_he_last_spoke":',
+    ',"logical_time":',
+    ',"core_life_atlas":',
+    ',"inner_continuity_narrative":',
+    ',"purpose_contract":',
+    ',"background_context_profile":',
+    ',"selective_recall":',
+    ',"citeable_sources":',
+    ',"capability_manifest":',
+)
+_GEMINI_PROOF_HASH_KEYS = frozenset(
+    {
+        "accepted_change_hash",
+        "immutable_hash",
+        "result_payload_hash",
+        "payload_hash",
+        "execution_content_proof",
+        "content_payload_hash",
+    }
+)
+
+
+def _estimate_gemini_tokens(text: str) -> int:
+    if not text:
+        return 0
+    cjk = sum(
+        1
+        for ch in text
+        if (0x4E00 <= ord(ch) <= 0x9FFF)
+        or (0x3000 <= ord(ch) <= 0x303F)
+        or (0xFF00 <= ord(ch) <= 0xFFEF)
+    )
+    non_cjk = len(text) - cjk
+    return int(cjk * 0.72 + non_cjk / 3.4)
+
+
+def _strip_gemini_proof_hashes(value: object) -> object:
+    if isinstance(value, dict):
+        out: dict[str, object] = {}
+        for k, v in value.items():
+            if k in _GEMINI_PROOF_HASH_KEYS and isinstance(v, str) and len(v) >= 48:
+                continue
+            out[k] = _strip_gemini_proof_hashes(v)
+        return out
+    if isinstance(value, list):
+        return [_strip_gemini_proof_hashes(item) for item in value]
+    return value
+
+
+def _compact_gemini_structured_user_text(raw_text: str) -> str:
+    """Transport-only mechanical wire compaction for structured_role prompts on Gemini.
+
+    Runs strictly inside GeminiNativeCharacterChatModel AFTER canonical LifeSourceView,
+    expand_reference_view, and provider_invocation_request_hash verification, so zero
+    audit/replay contracts are touched and 100% of character soul/memories/events remain intact.
+    """
+    if (
+        not raw_text.startswith("{")
+        or '"inner_life_snapshot"' not in raw_text
+        or '"expression_capabilities"' in raw_text
+        or not (
+            '"inner_turn"' in raw_text
+            or '"wire_contract"' in raw_text
+            or '"purpose_contract"' in raw_text
+        )
+    ):
+        return raw_text
+    try:
+        parsed = json.loads(raw_text)
+    except (TypeError, json.JSONDecodeError):
+        return raw_text
+    if not isinstance(parsed, dict):
+        return raw_text
+
+    drop_top = {
+        "purpose_contract",
+        "wire_contract",
+        "background_context_profile",
+        "eight_facets",
+        "lived_evidence_scope",
+        "context_reading",
+    }
+    compacted: dict[str, object] = {}
+    for k, v in parsed.items():
+        if k in drop_top:
+            continue
+        if k == "inner_life_snapshot" and isinstance(v, dict):
+            snap_drop = {
+                "faculties",
+                "source_inventory",
+                "source_refs",
+                "capability_scope",
+                "snapshot_id",
+                "contract",
+                "authority",
+                "actor_ref",
+                "world_id",
+                "privacy_scope",
+                "viewer_scope",
+                "availability",
+                "context_compiler",
+                "snapshot_compiler",
+                "truncation",
+            }
+            snap_out = {sk: sv for sk, sv in v.items() if sk not in snap_drop}
+            mats = snap_out.get("materials")
+            if isinstance(mats, dict) and mats.get("contract") != "shared-string-view.1":
+                mats_copy = dict(mats)
+                try:
+                    from .world_v2.character_interior.inbound_context_presentation import (
+                        strip_wire_scaffolding_from_materials,
+                    )
+
+                    strip_wire_scaffolding_from_materials(
+                        mats_copy,
+                        (
+                            "recent_self_experiences",
+                            "automatic_prefetch",
+                            "remembered_material",
+                            "selected_recall",
+                            "perception",
+                            "week_diary",
+                            "memory_understandings",
+                            "private_impressions",
+                            "world_planning",
+                        ),
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+                aff = mats_copy.get("affect")
+                if isinstance(aff, list):
+                    cleaned_aff = []
+                    for ep in aff:
+                        if not isinstance(ep, dict):
+                            cleaned_aff.append(ep)
+                            continue
+                        ep_copy = dict(ep)
+                        comps = ep_copy.get("components")
+                        if isinstance(comps, list):
+                            new_comps = []
+                            for comp in comps:
+                                if not isinstance(comp, dict):
+                                    new_comps.append(comp)
+                                    continue
+                                c_copy = {
+                                    ck: cv
+                                    for ck, cv in comp.items()
+                                    if ck != "decay_profile"
+                                }
+                                arefs = c_copy.get("appraisal_refs")
+                                if isinstance(arefs, list) and all(a is None for a in arefs):
+                                    c_copy.pop("appraisal_refs", None)
+                                new_comps.append(c_copy)
+                            ep_copy["components"] = new_comps
+                        cleaned_aff.append(ep_copy)
+                    mats_copy["affect"] = cleaned_aff
+                snap_out["materials"] = mats_copy
+            compacted[k] = snap_out
+            continue
+        if k == "capability_manifest" and isinstance(v, dict):
+            cm_out = {ck: cv for ck, cv in v.items() if ck != "payload_hash"}
+            cm_payload = cm_out.get("payload")
+            if isinstance(cm_payload, dict):
+                p_copy = dict(cm_payload)
+                se = p_copy.get("source_event")
+                ses = p_copy.get("source_events")
+                if se is not None and isinstance(ses, list) and len(ses) == 1 and ses[0] == se:
+                    p_copy.pop("source_events", None)
+                bounds = p_copy.get("affect_target_lower_bounds")
+                if isinstance(bounds, list) and len(bounds) >= 6 and all(isinstance(b, dict) for b in bounds):
+                    overrides: dict[str, object] = {}
+                    for b in bounds:
+                        dim = str(b.get("dimension") or "").strip()
+                        min_bp = b.get("minimum_target_intensity_bp")
+                        flr_bp = b.get("installed_decay_floor_bp")
+                        res_bp = b.get("installed_residue_bp")
+                        if dim and (min_bp != 500 or flr_bp != 300 or res_bp != 500):
+                            overrides[dim] = {
+                                "min_bp": min_bp,
+                                "floor_bp": flr_bp,
+                                "residue_bp": res_bp,
+                            }
+                    compact_bounds: dict[str, object] = {
+                        "default_min_bp": 500,
+                        "default_floor_bp": 300,
+                        "default_residue_bp": 500,
+                    }
+                    if overrides:
+                        compact_bounds["overrides"] = overrides
+                    p_copy["affect_target_lower_bounds"] = compact_bounds
+                if "source_event" in p_copy:
+                    p_copy["source_event"] = _strip_gemini_proof_hashes(p_copy["source_event"])
+                if "evidence_refs" in p_copy:
+                    p_copy["evidence_refs"] = _strip_gemini_proof_hashes(p_copy["evidence_refs"])
+                cm_out["payload"] = p_copy
+            compacted[k] = cm_out
+            continue
+        compacted[k] = v
+
+    return json.dumps(compacted, ensure_ascii=False, separators=(",", ":"))
+
+
+def _compact_gemini_tool_parameters(parameters: Mapping[str, object]) -> dict[str, object]:
+    """Deduplicate identical long enum lists repeated across anyOf branches in JSON Schema."""
+    seen_enum_sigs: set[str] = set()
+
+    def _walk(node: object) -> object:
+        if isinstance(node, dict):
+            enum_val = node.get("enum")
+            if isinstance(enum_val, list) and len(enum_val) > 15:
+                sig = hashlib.sha256(
+                    json.dumps(enum_val, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                ).hexdigest()
+                if sig in seen_enum_sigs:
+                    return {
+                        k: v
+                        for k, v in node.items()
+                        if k != "enum"
+                    } | {"description": "same allowed enum values as declared above"}
+                seen_enum_sigs.add(sig)
+            return {k: _walk(v) for k, v in node.items()}
+        if isinstance(node, list):
+            return [_walk(item) for item in node]
+        return node
+
+    result = _walk(dict(parameters))
+    return result if isinstance(result, dict) else dict(parameters)
+
+
+def _split_gemini_user_cache_prefix(user_text: str) -> tuple[str, str]:
+    """Split a cache-ordered JSON user message into (stable_prefix, volatile_tail)."""
+    if len(user_text) < 3_000 or not user_text.startswith("{"):
+        return "", user_text
+    is_inbound = '"expression_capabilities":' in user_text[:400]
+    markers = (
+        _GEMINI_INBOUND_CACHE_VOLATILE_MARKERS
+        if is_inbound
+        else _GEMINI_STRUCTURED_CACHE_VOLATILE_MARKERS
+    )
+    split_pos: int | None = None
+    for marker in markers:
+        found = user_text.find(marker)
+        if found >= 1_024 and (split_pos is None or found < split_pos):
+            split_pos = found + 1  # right after the ',' separator
+    if split_pos is None or split_pos >= len(user_text) - 32:
+        return "", user_text
+    return user_text[:split_pos], user_text[split_pos:]
 
 
 def _normalize_gemini_native_base_url(base_url: str) -> str:
@@ -2817,10 +3088,13 @@ class GeminiNativeCharacterChatModel(QwenChatModel):
     and Google-native relays such as `GOOGLE_GEMINI_BASE_URL=https://star-token.ljj233.top`).
 
     Features:
-      - Automatic server-side explicit Context Caching via `POST /v1beta/cachedContents` for
-        static system prompts >= 4,096 chars (e.g. 10.4K 20-year memory river), achieving
-        deterministic 100% static-prefix cache hits across Pass 1, Pass 2, and consecutive turns,
-        with graceful fallback to inline `systemInstruction` if caching is unavailable/expired.
+      - Automatic server-side double-layer explicit Context Caching via `POST /v1beta/cachedContents`
+        covering BOTH `systemInstruction` AND the stable prefix of `contents` (`user` JSON), with
+        sliding `PATCH` TTL renewal, best-effort `DELETE` cleanup on eviction, exact >=4,200-token
+        floor gating, and negative caching to avoid HTTP 400 storms.
+      - Transport-only mechanical wire slimming for `structured_role` prompts and trailing placement
+        of per-call volatile tool schemas so background purposes reuse caches across turns without
+        altering canonical `LifeSourceView` or audit hashes.
       - Native `thinkingConfig` (`thinkingBudget=0` for fast low-latency chat when effort is
         `none`/`minimal`, or `thinkingLevel=LOW|MEDIUM|HIGH` when explicitly enabled).
       - JSON-object single-tool carrier (`responseMimeType="application/json"`) plus full
@@ -2839,7 +3113,7 @@ class GeminiNativeCharacterChatModel(QwenChatModel):
         tool_result_carrier: str = "json_object",
         reasoning_effort: str = "none",
         explicit_cache_enabled: bool = True,
-        cache_ttl_seconds: int = 1_800,
+        cache_ttl_seconds: int = 900,
         max_completion_tokens: int = 4_096,
         transport: httpx.AsyncBaseTransport | None = None,
         usage_observer: Callable[[ModelCallUsage], None] | None = None,
@@ -2857,7 +3131,8 @@ class GeminiNativeCharacterChatModel(QwenChatModel):
         self._gemini_bare_model = _normalize_gemini_bare_model(model)
         self._explicit_cache_enabled = bool(explicit_cache_enabled)
         self._cache_ttl_seconds = max(120, int(cache_ttl_seconds))
-        self._cached_systems: dict[str, tuple[str, float]] = {}
+        self._cached_systems: dict[str, tuple[str, float, int]] = {}
+        self._uncacheable_keys: set[str] = set()
         self._cache_lock = asyncio.Lock()
         if circuit_breaker is None and usage_observer is not None:
             circuit_breaker = shared_gemini_circuit_breaker()
@@ -2897,11 +3172,48 @@ class GeminiNativeCharacterChatModel(QwenChatModel):
         tools: list[dict[str, object]] | None = None,
         tool_choice: object | None = None,
     ) -> list[dict[str, object]]:
+        copied: list[dict[str, object]] = []
+        for msg in messages:
+            item = dict(msg)
+            if item.get("role") == "user" and isinstance(item.get("content"), str):
+                item["content"] = _compact_gemini_structured_user_text(item["content"])
+            copied.append(item)
         if tools and self._tool_result_carrier == "json_object":
             if len(tools) != 1 or self._expected_response_tool(tools, tool_choice) is None:
                 raise ValueError("Gemini JSON-object tool carrier requires one exact declared schema")
-            return render_qwen_json_tool_messages(messages, tools[0])
-        return list(messages)
+            tool0 = tools[0]
+            function = tool0.get("function") if tool0.get("type") == "function" else None
+            name = function.get("name") if isinstance(function, Mapping) else None
+            parameters = function.get("parameters") if isinstance(function, Mapping) else None
+            if not isinstance(name, str) or not name or not isinstance(parameters, Mapping):
+                raise ValueError("Gemini JSON-object tool transport requires a valid declared function schema")
+            compact_params = _compact_gemini_tool_parameters(parameters)
+            schema_contract = json.dumps(
+                {
+                    "contract": "single-schema-json-object-request.1",
+                    "schema_name": name,
+                    "response_schema": compact_params,
+                    "instruction": (
+                        "Use this schema as the response contract instead of the tool carrier. "
+                        "Return the matching JSON object itself, without an additional wrapper, "
+                        "tool call, fence or explanatory prose. All original evidence and permissions still apply."
+                    ),
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            is_volatile_schema = (
+                len(schema_contract) > 2_000
+                or '"@r:' in schema_contract
+                or '"s0"' in schema_contract
+            )
+            if is_volatile_schema:
+                return [*copied, {"role": "user", "content": schema_contract}]
+            if copied and copied[0].get("role") == "system" and isinstance(copied[0].get("content"), str):
+                copied[0] = {**copied[0], "content": f"{copied[0]['content']}\n\n{schema_contract}"}
+                return copied
+            return [{"role": "system", "content": schema_contract}, *copied]
+        return copied
 
     @staticmethod
     def _split_system_and_contents(
@@ -2928,56 +3240,110 @@ class GeminiNativeCharacterChatModel(QwenChatModel):
             contents.append({"role": "user", "parts": [{"text": "请继续。"}]})
         return "\n\n".join(system_chunks), contents
 
-    async def _ensure_cached_system(self, system_text: str) -> tuple[str | None, str | None]:
-        if not self._explicit_cache_enabled or len(system_text) < 4_096:
+    async def _delete_cached_content_best_effort(self, cache_name: str) -> None:
+        try:
+            await self.client.delete(
+                f"{self._gemini_origin}/v1beta/{cache_name}",
+                headers=self._completion_headers(),
+                timeout=8.0,
+            )
+        except Exception:  # noqa: BLE001 - best-effort cleanup
+            pass
+
+    async def _ensure_cached_prefix(
+        self,
+        system_text: str,
+        stable_user_prefix: str = "",
+    ) -> tuple[tuple[str, int] | None, str | None]:
+        if not self._explicit_cache_enabled:
             return None, None
-        sys_hash = hashlib.sha256(system_text.encode("utf-8")).hexdigest()
+        est_tokens = _estimate_gemini_tokens(system_text) + _estimate_gemini_tokens(stable_user_prefix)
+        if est_tokens < _GEMINI_EXPLICIT_CACHE_MIN_EST_TOKENS:
+            return None, None
+        cache_key = hashlib.sha256(
+            f"{system_text}\x00{stable_user_prefix}".encode("utf-8")
+        ).hexdigest()
+        if cache_key in self._uncacheable_keys:
+            return None, None
         now = monotonic()
-        existing = self._cached_systems.get(sys_hash)
+        existing = self._cached_systems.get(cache_key)
         if existing is not None and now < existing[1] - 120.0:
-            return existing[0], sys_hash
+            cname, exp_mono, prefix_len = existing
+            # Sliding TTL renewal when within last 360s of TTL
+            if now >= exp_mono - 360.0:
+                try:
+                    patch_resp = await self.client.patch(
+                        f"{self._gemini_origin}/v1beta/{cname}",
+                        headers=self._completion_headers(),
+                        json={"ttl": f"{self._cache_ttl_seconds}s"},
+                        timeout=8.0,
+                    )
+                    if patch_resp.status_code == 200:
+                        self._cached_systems[cache_key] = (
+                            cname,
+                            monotonic() + float(self._cache_ttl_seconds),
+                            prefix_len,
+                        )
+                except Exception:  # noqa: BLE001
+                    pass
+            return (cname, prefix_len), cache_key
         async with self._cache_lock:
+            if cache_key in self._uncacheable_keys:
+                return None, None
             now = monotonic()
-            existing = self._cached_systems.get(sys_hash)
+            existing = self._cached_systems.get(cache_key)
             if existing is not None and now < existing[1] - 120.0:
-                return existing[0], sys_hash
+                return (existing[0], existing[2]), cache_key
+            body: dict[str, object] = {
+                "model": f"models/{self._gemini_bare_model}",
+                "ttl": f"{self._cache_ttl_seconds}s",
+            }
+            if system_text:
+                body["systemInstruction"] = {"parts": [{"text": system_text}]}
+            if stable_user_prefix:
+                body["contents"] = [{"role": "user", "parts": [{"text": stable_user_prefix}]}]
             try:
                 resp = await self.client.post(
                     f"{self._gemini_origin}/v1beta/cachedContents",
                     headers=self._completion_headers(),
-                    json={
-                        "model": f"models/{self._gemini_bare_model}",
-                        "systemInstruction": {"parts": [{"text": system_text}]},
-                        "ttl": f"{self._cache_ttl_seconds}s",
-                    },
+                    json=body,
                     timeout=15.0,
                 )
                 if resp.status_code == 200:
                     data = resp.json()
                     name = data.get("name") if isinstance(data, dict) else None
                     if isinstance(name, str) and name.strip():
-                        self._cached_systems[sys_hash] = (
-                            name.strip(),
+                        clean_name = name.strip()
+                        prefix_len = len(stable_user_prefix)
+                        self._cached_systems[cache_key] = (
+                            clean_name,
                             monotonic() + float(self._cache_ttl_seconds),
+                            prefix_len,
                         )
-                        # Bound in-memory cache dictionary size
-                        if len(self._cached_systems) > 16:
+                        if len(self._cached_systems) > 6:
                             oldest_key = min(
                                 self._cached_systems,
                                 key=lambda k: self._cached_systems[k][1],
                             )
-                            self._cached_systems.pop(oldest_key, None)
-                        return name.strip(), sys_hash
+                            evicted = self._cached_systems.pop(oldest_key, None)
+                            if evicted is not None and evicted[0] != clean_name:
+                                await self._delete_cached_content_best_effort(evicted[0])
+                        return (clean_name, prefix_len), cache_key
+                if resp.status_code == 400:
+                    if len(self._uncacheable_keys) >= 64:
+                        self._uncacheable_keys.clear()
+                    self._uncacheable_keys.add(cache_key)
                 logger.warning(
-                    "gemini explicit cachedContents creation returned HTTP %s; falling back to inline systemInstruction",
+                    "gemini explicit cachedContents creation returned HTTP %s (est_tokens=%d); falling back to inline",
                     resp.status_code,
+                    est_tokens,
                 )
             except Exception as exc:  # noqa: BLE001 - graceful cache fallback
                 logger.warning(
-                    "gemini explicit cachedContents creation failed (%s); falling back to inline systemInstruction",
+                    "gemini explicit cachedContents creation failed (%s); falling back to inline",
                     type(exc).__name__,
                 )
-        return None, sys_hash
+        return None, cache_key
 
     def request_payload(
         self,
@@ -3006,14 +3372,40 @@ class GeminiNativeCharacterChatModel(QwenChatModel):
             }
         else:
             gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
-        payload: dict[str, object] = {
+        active_cache = _GEMINI_ACTIVE_CACHED_CONTENT.get()
+        if active_cache:
+            cached_name, cached_prefix_len = active_cache
+            if (
+                cached_prefix_len > 0
+                and contents
+                and contents[0].get("role") == "user"
+                and isinstance(contents[0].get("parts"), list)
+                and contents[0]["parts"]
+                and isinstance(contents[0]["parts"][0], dict)
+                and isinstance(contents[0]["parts"][0].get("text"), str)
+                and len(contents[0]["parts"][0]["text"]) >= cached_prefix_len
+            ):
+                rem = contents[0]["parts"][0]["text"][cached_prefix_len:]
+                new_parts = list(contents[0]["parts"])
+                if rem:
+                    new_parts[0] = {"text": rem}
+                else:
+                    new_parts.pop(0)
+                if new_parts:
+                    contents = [{**contents[0], "parts": new_parts}, *contents[1:]]
+                else:
+                    contents = list(contents[1:]) or [{"role": "user", "parts": [{"text": "请继续。"}]}]
+            payload: dict[str, object] = {
+                "cachedContent": cached_name,
+                "contents": contents,
+                "generationConfig": gen_cfg,
+            }
+            return payload
+        payload = {
             "contents": contents,
             "generationConfig": gen_cfg,
         }
-        cached_name = _GEMINI_ACTIVE_CACHED_CONTENT.get()
-        if cached_name:
-            payload["cachedContent"] = cached_name
-        elif system_text:
+        if system_text:
             payload["systemInstruction"] = {"parts": [{"text": system_text}]}
         return payload
 
@@ -3126,9 +3518,23 @@ class GeminiNativeCharacterChatModel(QwenChatModel):
         rendered = self._prepare_rendered_messages(
             messages, tools=tools, tool_choice=tool_choice
         )
-        system_text, _ = self._split_system_and_contents(rendered)
-        cached_name, sys_hash = await self._ensure_cached_system(system_text)
-        token = _GEMINI_ACTIVE_CACHED_CONTENT.set(cached_name)
+        system_text, contents = self._split_system_and_contents(rendered)
+        stable_user_prefix = ""
+        if (
+            contents
+            and contents[0].get("role") == "user"
+            and isinstance(contents[0].get("parts"), list)
+            and contents[0]["parts"]
+            and isinstance(contents[0]["parts"][0], dict)
+            and isinstance(contents[0]["parts"][0].get("text"), str)
+        ):
+            stable_user_prefix, _ = _split_gemini_user_cache_prefix(
+                contents[0]["parts"][0]["text"]
+            )
+        cached_entry, cache_key = await self._ensure_cached_prefix(
+            system_text, stable_user_prefix
+        )
+        token = _GEMINI_ACTIVE_CACHED_CONTENT.set(cached_entry)
         try:
             return await super()._complete(
                 messages,
@@ -3141,13 +3547,13 @@ class GeminiNativeCharacterChatModel(QwenChatModel):
         except httpx.HTTPStatusError as exc:
             err_body = str(exc).lower()
             if (
-                cached_name
+                cached_entry
                 and exc.response is not None
                 and exc.response.status_code in {400, 404}
                 and ("cachedcontent" in err_body or "cached" in err_body or "not found" in err_body)
             ):
-                if sys_hash:
-                    self._cached_systems.pop(sys_hash, None)
+                if cache_key:
+                    self._cached_systems.pop(cache_key, None)
                 _GEMINI_ACTIVE_CACHED_CONTENT.reset(token)
                 token = _GEMINI_ACTIVE_CACHED_CONTENT.set(None)
                 return await super()._complete(

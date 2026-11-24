@@ -41,7 +41,7 @@ def compose_character_interior_perception_deliberation(
         main_model=interior_port,
         quick_recovery=None,
         technical_recovery_enabled=False,
-        main_timeout_seconds=12.0,
+        main_timeout_seconds=25.0,
         proposal_grammar=ProductionProposalGrammar(
             lane_id="perception",
             capabilities=(_CAPABILITY,),

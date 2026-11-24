@@ -209,12 +209,12 @@ def cache_ordered_background_material(material: dict[str, object]) -> dict[str, 
                 "memory_understandings",
                 "relationship",
                 "unresolved",
-                "world_planning",
             ),
         )
         snapshot["materials"] = _tail(
             ordered,
             (
+                "world_planning",
                 "recent_self_experiences",
                 "week_diary",
                 "moments_i_can_share",
@@ -441,7 +441,6 @@ def dialogue_tail_inbound_material(material: dict[str, object]) -> dict[str, obj
         result,
         (
             "inner_life_snapshot",
-            "activity_source_rule",
             "context_reading",
             "context_window",
             "appraisal_affect_hard_boundaries",
@@ -1567,7 +1566,115 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
         result["inner_life_snapshot"] = snap_copy
     from .fuzzy_trace_hygiene import enforce_single_place_slim4_hygiene
 
+    # Wave 7: break 3+ consecutive companion sticker snowballs without mutating stable prefix
+    cur_msg_tail = result.get("current_trigger_message")
+    if isinstance(cur_msg_tail, dict):
+        snap_tail = result.get("inner_life_snapshot")
+        mats_tail = snap_tail.get("materials") if isinstance(snap_tail, Mapping) else None
+        consec_stickers = _count_consecutive_companion_sticker_turns(
+            cur_msg_tail, mats_tail if isinstance(mats_tail, Mapping) else None
+        )
+        if consec_stickers >= 2 and not _counterpart_turn_has_sticker_or_image(cur_msg_tail):
+            result["current_trigger_message"] = {
+                **cur_msg_tail,
+                "sticker_rhythm_note": (
+                    "你刚才已经连续两轮发了表情包，这轮正常聊不用再带表情包，直接纯文字回更像真人（除非正在斗图）。"
+                ),
+            }
+
     return enforce_single_place_slim4_hygiene(result)
+
+
+def _line_has_sticker_marker(text: str) -> bool:
+    return (
+        "[发了个表情包" in text
+        or '"sticker_id"' in text
+        or "[贴纸" in text
+        or "expression-sticker" in text
+    )
+
+
+def _counterpart_turn_has_sticker_or_image(cur_msg: Mapping[str, object]) -> bool:
+    if cur_msg.get("attachment_refs") or cur_msg.get("attachments"):
+        return True
+    chunks: list[str] = []
+    txt = cur_msg.get("text")
+    if isinstance(txt, str):
+        chunks.append(txt)
+    bubbles = cur_msg.get("inbound_bubbles")
+    if isinstance(bubbles, list):
+        for b in bubbles:
+            if isinstance(b, str):
+                chunks.append(b)
+            elif isinstance(b, Mapping):
+                bt = b.get("text")
+                if isinstance(bt, str):
+                    chunks.append(bt)
+                if b.get("attachment_refs") or b.get("attachments"):
+                    return True
+    joined = "\n".join(chunks)
+    return (
+        _line_has_sticker_marker(joined)
+        or "[图片" in joined
+        or "[CQ:image" in joined
+        or "[表情" in joined
+    )
+
+
+def _count_consecutive_companion_sticker_turns(
+    cur_msg: Mapping[str, object],
+    mats: Mapping[str, object] | None,
+) -> int:
+    # Build ordered list of (speaker, text) bubbles from live_chat_window or recent_dialogue
+    bubbles: list[tuple[str, str]] = []
+    lw = cur_msg.get("live_chat_window")
+    if isinstance(lw, list) and lw:
+        from .fuzzy_trace_hygiene import _COMPANION_PREFIX_RE, _strip_speaker_prefix
+
+        for line in lw:
+            if not isinstance(line, str) or not line.strip():
+                continue
+            if _COMPANION_PREFIX_RE.match(line):
+                bubbles.append(("companion", _strip_speaker_prefix(line)))
+            else:
+                bubbles.append(("counterpart", line))
+    elif isinstance(mats, Mapping):
+        rd = mats.get("recent_dialogue")
+        rd_entries: list[object] = []
+        if isinstance(rd, list):
+            rd_entries = rd
+        elif isinstance(rd, Mapping):
+            rd_entries = list(rd.get("stable_turns") or [])
+            if isinstance(rd.get("volatile_last_turn"), Mapping):
+                rd_entries.append(rd["volatile_last_turn"])
+        for entry in rd_entries:
+            if not isinstance(entry, Mapping):
+                continue
+            spk = str(entry.get("speaker") or "").strip().lower()
+            txt = str(entry.get("text") or "").strip()
+            if spk in {"companion", "assistant", "self", "agent"}:
+                bubbles.append(("companion", txt))
+            elif spk:
+                bubbles.append(("counterpart", txt))
+    if not bubbles:
+        return 0
+    # Collapse adjacent bubbles by the same speaker into speaker turns
+    turns: list[tuple[str, str]] = []
+    for spk, txt in bubbles:
+        if turns and turns[-1][0] == spk:
+            turns[-1] = (spk, turns[-1][1] + "\n" + txt)
+        else:
+            turns.append((spk, txt))
+    # Count trailing companion turns that included a sticker (skipping trailing counterpart turn)
+    consecutive = 0
+    for spk, combined in reversed(turns):
+        if spk != "companion":
+            continue
+        if _line_has_sticker_marker(combined):
+            consecutive += 1
+        else:
+            break
+    return consecutive
 
 
 def compact_inbound_media_rows(material: dict[str, object]) -> dict[str, object]:

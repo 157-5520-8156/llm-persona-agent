@@ -288,6 +288,7 @@ class WorldLifeContextCompiler:
         self._biography = biography
         self._biography_timezone = biography_timezone
         self._detail_origin_cache: dict[tuple[str, str], str | None] = {}
+        self._settled_cache: dict[tuple[object, ...], tuple[object, ...]] = {}
     def compile(
         self,
         *,
@@ -322,6 +323,21 @@ class WorldLifeContextCompiler:
             projection, logical_time=projection.logical_time
         )
         active_items: list[ActiveWorldOccurrenceContextItem] = []
+        settled_cache_key = (actor_ref, viewer_privacy_ceiling, user_channel_limited_content_refs)
+        cached_settled = self._settled_cache.get(settled_cache_key)
+        settled: tuple[WorldLifeContextItem, ...] | None = None
+        if cached_settled is not None:
+            (cs_wid, cs_occs, cs_clen, cs_clast, cs_photos, cs_planning, cs_excerpts, cs_items) = cached_settled
+            if (
+                projection.world_id == cs_wid
+                and projection.world_occurrences is cs_occs
+                and len(committed_refs) >= cs_clen
+                and (cs_clen == 0 or committed_refs[cs_clen - 1] is cs_clast)
+                and available_photos == cs_photos
+                and planning == cs_planning
+                and excerpts == cs_excerpts
+            ):
+                settled = cs_items
         items: list[WorldLifeContextItem] = []
         for occurrence in projection.world_occurrences:
             if (
@@ -350,6 +366,8 @@ class WorldLifeContextCompiler:
                     and active.privacy_class == occurrence.visibility
                 ):
                     active_items.append(active)
+                continue
+            if settled is not None:
                 continue
             if occurrence.status != "settled":
                 continue
@@ -432,9 +450,22 @@ class WorldLifeContextCompiler:
             projection,
             timeline_source=biographical_timeline_source,
         )
-        settled = tuple(
-            sorted(items, key=lambda item: (-item.settled_at.timestamp(), item.occurrence_id))
-        )
+        if settled is None:
+            settled = tuple(
+                sorted(items, key=lambda item: (-item.settled_at.timestamp(), item.occurrence_id))
+            )
+            if len(self._settled_cache) >= 4:
+                self._settled_cache.clear()
+            self._settled_cache[settled_cache_key] = (
+                projection.world_id,
+                projection.world_occurrences,
+                len(committed_refs),
+                committed_refs[-1] if committed_refs else None,
+                available_photos,
+                planning,
+                excerpts,
+                settled,
+            )
         active = tuple(
             sorted(
                 active_items,
