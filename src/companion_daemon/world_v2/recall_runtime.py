@@ -729,6 +729,51 @@ class RecallCoordinator:
     def cancel_index_preparation(self) -> None:
         if self._semantic_index is not None:
             self._semantic_index.close()
+    @staticmethod
+    def _clean_prehistory_doc_text(raw_text: object) -> str:
+        return re.sub(
+            r"^(?:\[(?:该经历或信息|记录时段|事件发生时间)[^\]]*\]\s*)+",
+            "",
+            str(raw_text or ""),
+        ).strip()
+
+    def _warm_clean_prehistory_vectors(self, snapshot: RecallIndexSnapshot) -> int:
+        if self._semantic_embedding is None:
+            return 0
+        emb_ver = str(getattr(self._semantic_embedding, "version", "default"))
+        missing: list[str] = []
+        seen: set[str] = set()
+        for doc in snapshot.documents:
+            if (
+                doc.prehistory is None
+                or doc.context_only
+                or doc.privacy_class == "withhold"
+            ):
+                continue
+            clean_txt = self._clean_prehistory_doc_text(doc.text)
+            if (
+                not clean_txt
+                or (emb_ver, clean_txt) in self._clean_prehistory_vectors
+                or clean_txt in seen
+            ):
+                continue
+            seen.add(clean_txt)
+            missing.append(clean_txt)
+        if not missing:
+            return 0
+        warmed = 0
+        for idx in range(0, len(missing), 64):
+            chunk = tuple(missing[idx : idx + 64])
+            vecs = self._semantic_embedding.embed(chunk)
+            for c_txt, c_vec in zip(chunk, vecs, strict=True):
+                v_norm = math.sqrt(sum(float(x) * float(x) for x in c_vec))
+                if v_norm > 0.0:
+                    self._clean_prehistory_vectors[(emb_ver, c_txt)] = tuple(
+                        float(x) / v_norm for x in c_vec
+                    )
+                    warmed += 1
+        return warmed
+
     def prepare_semantic(self, *, expected_cursor: RecallCursor,
                          trigger_ref: str | None = None) -> dict[str, object]:
         if self._semantic_index is None:
@@ -745,6 +790,10 @@ class RecallCoordinator:
                     if document.retrieval_text is not None:
                         _text_recall_features(document.retrieval_text)
             self._semantic_index.prepare(context.snapshot)
+            try:
+                self._warm_clean_prehistory_vectors(context.snapshot)
+            except (RecallEmbeddingUnavailable, ValueError):
+                pass
             return self._semantic_index.health()
         finally:
             self._end_recall()
@@ -1399,11 +1448,7 @@ class RecallCoordinator:
                     for doc in snapshot.documents:
                         if doc.document_id not in prehistory_doc_ids:
                             continue
-                        clean_txt = re.sub(
-                            r"^(?:\[(?:该经历或信息|记录时段|事件发生时间)[^\]]*\]\s*)+",
-                            "",
-                            str(doc.text or ""),
-                        ).strip()
+                        clean_txt = self._clean_prehistory_doc_text(doc.text)
                         if not clean_txt:
                             continue
                         clean_pairs.append((doc, clean_txt))

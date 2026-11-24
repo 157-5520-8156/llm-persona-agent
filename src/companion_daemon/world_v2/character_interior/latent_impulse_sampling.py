@@ -2106,5 +2106,9 @@ async def sample_latent_impulse_spotlight(
             purpose=purpose,
         )
     except Exception as exc:
-        logger.warning("latent impulse sampling fell back cleanly: %s", exc)
+        logger.warning(
+            "latent impulse sampling fell back cleanly: %s: %s",
+            type(exc).__name__,
+            exc,
+        )
         return None

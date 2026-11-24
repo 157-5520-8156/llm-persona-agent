@@ -17,14 +17,14 @@ from companion_daemon.llm import (
 )
 from .recall_index import RecallEmbedding, RecallEmbeddingUnavailable
 from .sqlite_coordination import configure_shared_sqlite_connection, sqlite_write_lock
-_MAX_CACHED_VECTORS_TOTAL = 8_192
-@lru_cache(maxsize=4096)
+_MAX_CACHED_VECTORS_TOTAL = 32_768
+@lru_cache(maxsize=16384)
 def _decoded_vector(vector_json: str, dimensions: int) -> tuple[float, ...]:
     value = json.loads(vector_json)
     if not _is_numeric_vector(value) or len(value) != dimensions:
         raise ValueError("cached semantic recall vector is invalid")
     return tuple(float(item) for item in value)
-_MAX_CACHED_VECTOR_BYTES_TOTAL = 64 * 1024 * 1024
+_MAX_CACHED_VECTOR_BYTES_TOTAL = 512 * 1024 * 1024
 _TRANSIENT_FAILURE_CODE = "semantic recall provider unavailable"
 class _RecallEmbeddingCooldown(RecallEmbeddingUnavailable):
     """Fast local rejection proving no provider request was started."""
@@ -193,6 +193,9 @@ class SQLiteCachedRecallEmbedding:
         self._world_id = world_id
         self._lock = RLock()
         self._write_lock = sqlite_write_lock(path)
+        self._cached_rows_approx: int | None = None
+        self._cached_bytes_approx: int | None = None
+        self._writes_since_eviction_sync: int = 0
         with self._write_lock:
             self._connection = sqlite3.connect(
                 str(path),
@@ -704,6 +707,18 @@ class SQLiteCachedRecallEmbedding:
                 values[str(text_hash)] = _decoded_vector(str(vector_json), self.dimensions)
         return values
     def _write_vectors(self, values: dict[str, tuple[float, ...]]) -> None:
+        if not values:
+            return
+        payload_rows = tuple(
+            (
+                self._world_id,
+                self.version,
+                text_hash,
+                json.dumps(vector, separators=(",", ":"), allow_nan=False),
+            )
+            for text_hash, vector in values.items()
+        )
+        added_bytes = sum(len(row[3]) for row in payload_rows)
         with self._write_lock:
             self._connection.executemany(
                 """
@@ -711,48 +726,68 @@ class SQLiteCachedRecallEmbedding:
                     world_id, embedding_version, text_hash, vector_json
                 ) VALUES (?, ?, ?, ?)
                 """,
-                tuple(
-                    (
-                        self._world_id,
-                        self.version,
-                        text_hash,
-                        json.dumps(vector, separators=(",", ":"), allow_nan=False),
-                    )
-                    for text_hash, vector in values.items()
-                ),
+                payload_rows,
             )
-            rows = tuple(
-                self._connection.execute(
-                    """
-                    SELECT inserted_order, length(vector_json)
-                    FROM world_recall_embedding_cache
-                    ORDER BY inserted_order DESC
-                    """
-                )
-            )
-            retained = 0
-            retained_bytes = 0
-            minimum_retained_order: int | None = None
-            for inserted_order, vector_bytes in rows:
-                encoded_bytes = int(vector_bytes)
-                if (
-                    retained >= _MAX_CACHED_VECTORS_TOTAL
-                    or retained_bytes + encoded_bytes > _MAX_CACHED_VECTOR_BYTES_TOTAL
-                ):
-                    break
-                retained += 1
-                retained_bytes += encoded_bytes
-                minimum_retained_order = int(inserted_order)
-            if minimum_retained_order is None:
-                self._connection.execute("DELETE FROM world_recall_embedding_cache")
+            self._writes_since_eviction_sync += 1
+            actual_count_row = self._connection.execute(
+                "SELECT COUNT(*) FROM world_recall_embedding_cache"
+            ).fetchone()
+            actual_rows = int(actual_count_row[0]) if actual_count_row is not None else 0
+            if (
+                self._cached_rows_approx is None
+                or self._cached_bytes_approx is None
+                or actual_rows > self._cached_rows_approx + len(payload_rows)
+                or actual_rows < self._cached_rows_approx
+            ):
+                stats = self._connection.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(length(vector_json)), 0) FROM world_recall_embedding_cache"
+                ).fetchone()
+                self._cached_rows_approx = int(stats[0]) if stats is not None else 0
+                self._cached_bytes_approx = int(stats[1]) if stats is not None else 0
             else:
-                self._connection.execute(
-                    """
-                    DELETE FROM world_recall_embedding_cache
-                    WHERE inserted_order < ?
-                    """,
-                    (minimum_retained_order,),
+                self._cached_rows_approx = actual_rows
+                self._cached_bytes_approx += added_bytes
+            needs_eviction = (
+                self._cached_rows_approx > _MAX_CACHED_VECTORS_TOTAL
+                or self._cached_bytes_approx > _MAX_CACHED_VECTOR_BYTES_TOTAL
+                or self._writes_since_eviction_sync >= 128
+            )
+            if needs_eviction:
+                rows = tuple(
+                    self._connection.execute(
+                        """
+                        SELECT inserted_order, length(vector_json)
+                        FROM world_recall_embedding_cache
+                        ORDER BY inserted_order DESC
+                        """
+                    )
                 )
+                retained = 0
+                retained_bytes = 0
+                minimum_retained_order: int | None = None
+                for inserted_order, vector_bytes in rows:
+                    encoded_bytes = int(vector_bytes)
+                    if (
+                        retained >= _MAX_CACHED_VECTORS_TOTAL
+                        or retained_bytes + encoded_bytes > _MAX_CACHED_VECTOR_BYTES_TOTAL
+                    ):
+                        break
+                    retained += 1
+                    retained_bytes += encoded_bytes
+                    minimum_retained_order = int(inserted_order)
+                if minimum_retained_order is None:
+                    self._connection.execute("DELETE FROM world_recall_embedding_cache")
+                elif retained < len(rows):
+                    self._connection.execute(
+                        """
+                        DELETE FROM world_recall_embedding_cache
+                        WHERE inserted_order < ?
+                        """,
+                        (minimum_retained_order,),
+                    )
+                self._cached_rows_approx = retained
+                self._cached_bytes_approx = retained_bytes
+                self._writes_since_eviction_sync = 0
             self._connection.commit()
     def _validate_vectors(self, values: Sequence[Sequence[float]]) -> None:
         if any(not _is_numeric_vector(value) or len(value) != self.dimensions for value in values):

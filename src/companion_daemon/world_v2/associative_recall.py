@@ -68,14 +68,14 @@ def _uncached_recall_features(texts: tuple[str, ...]) -> frozenset[str]:
                 run.append(character)
         _flush_feature_run(features, run=run, kind=kind)
     return frozenset(features)
-@lexical_feature_cache(max_bytes=64 * 1024 * 1024, maxsize=8192)
+@lexical_feature_cache(max_bytes=256 * 1024 * 1024, maxsize=16384)
 def _text_recall_features(text: str) -> frozenset[str]:
     return _uncached_recall_features((text,))
 def _recall_features(texts: tuple[str, ...]) -> frozenset[str]:
     if len(texts) == 1:
         return _text_recall_features(texts[0])
     return frozenset(term for text in texts for term in _text_recall_features(text))
-@lru_cache(maxsize=4096)
+@lru_cache(maxsize=16384)
 def _cached_lexical_relevance_bp(query_text: str, document_texts: tuple[str, ...]) -> int:
     query = _recall_features((query_text,))
     document = _recall_features(document_texts)

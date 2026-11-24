@@ -1881,33 +1881,39 @@ class LifeDevelopmentRuntime:
     async def prepare_outlook_once(self, *, wake_event_ref: str):
         if self._world_outlook is None:
             return {"status": "disabled"}
-        state = self._ledger.project()
-        view = await read_life_source(self._ledger, self._world_outlook.view, projection=state)
-        if not view["needs_revision"]:
-            return {"status": "unchanged"}
-        next_prep = getattr(self._world_outlook, "next_preparation_due", None)
-        if callable(next_prep):
-            prep_due = next_prep(projection=state, view=view)
-            if prep_due is not None and prep_due > state.logical_time:
-                return {"status": "unchanged"}
         located = self._ledger.lookup_event_commit(wake_event_ref)
         if located is None or located[0].event_type != "ClockAdvanced":
             return {"status": "rejected", "failure_code": "outlook_requires_committed_clock"}
-        pinned = await read_life_source(self._ledger, self._compile_pinned, projection=state, wake=located[0])
-        if isinstance(pinned, LifeDevelopmentResult):
-            return {"status": "technical_failure", "failure_code": pinned.reason_code}
-        _capsule, _cursor_value, context, manifest = pinned
-        profile = background_context_profile_for_purpose(
-            "world_consequence_draft"
-            if manifest.outcome_contract == "world-consequence.2"
-            else "life_development_draft"
-        )
-        return await self._world_outlook.refresh(
-            projection=state,
-            context=slice_background_capsule_context(context, profile), manifest=manifest,
-            history_trigger_ref=_capsule.trigger_ref,
-            history_query_context=context,
-        )
+        for attempt in range(2):
+            state = self._ledger.project()
+            view = await read_life_source(self._ledger, self._world_outlook.view, projection=state)
+            if not view["needs_revision"]:
+                return {"status": "unchanged"}
+            next_prep = getattr(self._world_outlook, "next_preparation_due", None)
+            if callable(next_prep):
+                prep_due = next_prep(projection=state, view=view)
+                if prep_due is not None and prep_due > state.logical_time:
+                    return {"status": "unchanged"}
+            pinned = await read_life_source(self._ledger, self._compile_pinned, projection=state, wake=located[0])
+            if isinstance(pinned, LifeDevelopmentResult):
+                if pinned.status == "stale_prefix":
+                    if attempt == 0:
+                        continue
+                    return {"status": "stale_prefix", "failure_code": pinned.reason_code}
+                return {"status": "technical_failure", "failure_code": pinned.reason_code}
+            _capsule, _cursor_value, context, manifest = pinned
+            profile = background_context_profile_for_purpose(
+                "world_consequence_draft"
+                if manifest.outcome_contract == "world-consequence.2"
+                else "life_development_draft"
+            )
+            return await self._world_outlook.refresh(
+                projection=state,
+                context=slice_background_capsule_context(context, profile), manifest=manifest,
+                history_trigger_ref=_capsule.trigger_ref,
+                history_query_context=context,
+            )
+        return {"status": "stale_prefix", "failure_code": "life_development.context_prefix_stale"}
     def _resolve_occasion_draw(
         self,
         *,
@@ -3151,6 +3157,24 @@ class LifeDevelopmentRuntime:
                 reason_code="life_development.context_prefix_stale",
             )
         except (TypeError, ValueError) as exc:
+            if (
+                isinstance(exc, ValueError)
+                and "historical Context resolution requires an indexed projection reader"
+                in str(exc)
+            ):
+                try:
+                    current_head = self._ledger.project()
+                except Exception:
+                    current_head = None
+                if (
+                    current_head is not None
+                    and getattr(current_head, "ledger_sequence", None)
+                    != getattr(projection, "ledger_sequence", None)
+                ):
+                    return LifeDevelopmentResult(
+                        status="stale_prefix",
+                        reason_code="life_development.context_prefix_stale",
+                    )
             _LOG.warning(
                 "Life Development Context unavailable error_type=%s",
                 type(exc).__name__,
