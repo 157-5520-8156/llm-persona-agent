@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     deepseek_debug_api_key: str | None = Field(default=None, alias="DEEPSEEK_DEBUG_API_KEY")
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-v4-flash"
-    world_v2_character_provider: Literal["deepseek", "qwen", "openrouter", "tokenhub"] = Field(
+    world_v2_character_provider: Literal["deepseek", "qwen", "openrouter", "tokenhub", "minimax"] = Field(
         default="deepseek",
         alias="WORLD_V2_CHARACTER_PROVIDER",
     )
@@ -44,6 +44,10 @@ class Settings(BaseSettings):
     world_v2_character_tool_result_carrier: Literal["auto", "native", "json_object"] = Field(
         default="auto",
         alias="WORLD_V2_CHARACTER_TOOL_RESULT_CARRIER",
+    )
+    world_v2_character_reasoning_effort: Literal["none", "minimal", "low", "medium", "high"] = Field(
+        default="none",
+        alias="WORLD_V2_CHARACTER_REASONING_EFFORT",
     )
     world_v2_character_temperature: float = Field(
         default=1.2,
@@ -554,6 +558,14 @@ class Settings(BaseSettings):
     )
     tokenhub_base_url: str = Field(
         default="https://tokenhub.tencentmaas.com/v1", alias="TOKENHUB_BASE_URL"
+    )
+    minimax_api_key: str | None = Field(
+        default_factory=lambda: _macos_launchctl_env("MINIMAX_API_KEY"),
+        alias="MINIMAX_API_KEY",
+        repr=False,
+    )
+    minimax_base_url: str = Field(
+        default="https://api.minimaxi.com/v1", alias="MINIMAX_BASE_URL"
     )
     hermes_private_prompt_enabled: bool = Field(
         default=True, alias="HERMES_PRIVATE_PROMPT_ENABLED"

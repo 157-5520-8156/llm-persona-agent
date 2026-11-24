@@ -958,6 +958,7 @@ def clean_and_budget_current_inner_moment(
     raw_moment: str,
     *,
     strip_long_term_reflections: bool = True,
+    strip_browsed_tidbit: bool = False,
     max_chars: int = CURRENT_INNER_MOMENT_MAX_CHARS,
 ) -> str:
     """Keep current_inner_moment strictly a compact live present-moment slice.
@@ -965,6 +966,10 @@ def clean_and_budget_current_inner_moment(
     Drops long-term memory/prehistory copies that already reside in materials /
     core_life_atlas and enforces a hard character budget so volatile spotlight
     text never silently bloats into a 1,700-char self-hypnosis essay.
+    When `strip_browsed_tidbit=True` (i.e. `materials.perception` already holds
+    external browsed items in slim4), drops duplicate `手边刚刷到的闲事：`
+    headline/quote banners from `current_inner_moment` to prevent Context-as-Exam
+    news reporting.
     """
     text = str(raw_moment or "").strip()
     if not text:
@@ -973,6 +978,8 @@ def clean_and_budget_current_inner_moment(
     filtered: list[str] = []
     for clause in raw_clauses:
         if strip_long_term_reflections and clause.startswith(_NON_PRESENT_INNER_MOMENT_PREFIXES):
+            continue
+        if strip_browsed_tidbit and clause.startswith("手边刚刷到的闲事："):
             continue
         filtered.append(clause)
     if not filtered:
@@ -1011,7 +1018,6 @@ def clean_and_budget_current_inner_moment(
                 "此刻情绪余波：",
                 "这股劲上一轮压着没露出来",
                 "此刻身心底色：",
-                "手边刚刷到的闲事：",
             )
         ):
             rem = max_chars - used - sep
@@ -1042,11 +1048,14 @@ def enforce_single_place_slim4_hygiene(packet: dict[str, object]) -> dict[str, o
     result = dict(packet)
     snapshot = result.get("inner_life_snapshot")
     understanding_texts: list[str] = []
+    has_perception_in_materials = False
     if isinstance(snapshot, Mapping):
         snap_copy = dict(snapshot)
         mats_raw = snap_copy.get("materials")
         if isinstance(mats_raw, Mapping):
             mats = dict(mats_raw)
+            perc_raw = mats.get("perception")
+            has_perception_in_materials = bool(isinstance(perc_raw, list) and perc_raw)
             understanding_texts = _extract_material_understanding_texts(mats)
             # 1a. Deduplicate near-duplicate memory_understandings (newest-first)
             # and keep at most 1 active `subjective_relationship` (1v1 counterpart
@@ -1106,6 +1115,7 @@ def enforce_single_place_slim4_hygiene(packet: dict[str, object]) -> dict[str, o
             cleaned_im = clean_and_budget_current_inner_moment(
                 raw_im,
                 strip_long_term_reflections=True,
+                strip_browsed_tidbit=has_perception_in_materials,
                 max_chars=CURRENT_INNER_MOMENT_MAX_CHARS,
             )
             if cleaned_im:

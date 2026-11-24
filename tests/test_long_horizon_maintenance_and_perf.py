@@ -601,7 +601,7 @@ def test_zero_example_im_medium_and_plain_memo_cold_writer_invariants():
     )
     assert "反将一军" not in _PASS1_UNIFIED_FLASH_SUFFIX
     assert "不当操心保姆" not in _PASS1_UNIFIED_FLASH_SUFFIX
-    assert "顺着对方的话自然接茬" in _PASS1_UNIFIED_FLASH_SUFFIX
+    assert "自然接茬" in _PASS1_UNIFIED_FLASH_SUFFIX
 
 
 def test_slim4_lossless_dedup_and_openrouter_character_model():

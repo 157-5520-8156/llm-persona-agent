@@ -186,6 +186,40 @@ TENCENT_HY4_FLASH_TOKENHUB_PRICE = ModelPrice(
     cache_miss_cny_per_million=0.50,
     output_cny_per_million=2.00,
 )
+MINIMAX_M31_FLASH_DIRECT_PRICE = ModelPrice(
+    model="MiniMax-M3.1-Flash",
+    version="minimax-direct-m3.1-flash-2026-11-24",
+    cache_hit_usd_per_million=0.10 / 7.2,
+    cache_miss_usd_per_million=1.00 / 7.2,
+    output_usd_per_million=4.00 / 7.2,
+    cache_hit_cny_per_million=0.10,
+    cache_miss_cny_per_million=1.00,
+    output_cny_per_million=4.00,
+)
+MINIMAX_M3_DIRECT_PRICE = ModelPrice(
+    model="MiniMax-M3",
+    version="minimax-direct-m3-2026-11-24",
+    cache_hit_usd_per_million=0.42 / 7.2,
+    cache_miss_usd_per_million=2.10 / 7.2,
+    output_usd_per_million=8.40 / 7.2,
+    cache_hit_cny_per_million=0.42,
+    cache_miss_cny_per_million=2.10,
+    output_cny_per_million=8.40,
+)
+MINIMAX_M31_FLASH_OPENROUTER_PRICE = ModelPrice(
+    model="minimax/minimax-m3.1-flash",
+    version="openrouter-minimax-m3.1-flash-2026-11-24",
+    cache_hit_usd_per_million=0.015,
+    cache_miss_usd_per_million=0.15,
+    output_usd_per_million=0.60,
+)
+MINIMAX_M3_OPENROUTER_PRICE = ModelPrice(
+    model="minimax/minimax-m3",
+    version="openrouter-minimax-m3-2026-11-24",
+    cache_hit_usd_per_million=0.06,
+    cache_miss_usd_per_million=0.30,
+    output_usd_per_million=1.20,
+)
 QWEN_PLUS_PRICE = ModelPrice(
     model="qwen/qwen-plus",
     version="qwen-2026-07-15",
@@ -324,6 +358,14 @@ MODEL_PRICES: Mapping[str, ModelPrice] = {
     "deepseek-v3.2": DEEPSEEK_V32_OPENROUTER_BAIDU_PRICE,
     TENCENT_HY4_FLASH_OPENROUTER_PRICE.model: TENCENT_HY4_FLASH_OPENROUTER_PRICE,
     TENCENT_HY4_FLASH_TOKENHUB_PRICE.model: TENCENT_HY4_FLASH_TOKENHUB_PRICE,
+    MINIMAX_M31_FLASH_DIRECT_PRICE.model: MINIMAX_M31_FLASH_DIRECT_PRICE,
+    "minimax-m3.1-flash": MINIMAX_M31_FLASH_DIRECT_PRICE,
+    "MiniMax/MiniMax-M3.1-Flash": MINIMAX_M31_FLASH_DIRECT_PRICE,
+    MINIMAX_M3_DIRECT_PRICE.model: MINIMAX_M3_DIRECT_PRICE,
+    "minimax-m3": MINIMAX_M3_DIRECT_PRICE,
+    "MiniMax/MiniMax-M3": MINIMAX_M3_DIRECT_PRICE,
+    MINIMAX_M31_FLASH_OPENROUTER_PRICE.model: MINIMAX_M31_FLASH_OPENROUTER_PRICE,
+    MINIMAX_M3_OPENROUTER_PRICE.model: MINIMAX_M3_OPENROUTER_PRICE,
     QWEN_PLUS_PRICE.model: QWEN_PLUS_PRICE,
     "qwen-plus": QWEN_PLUS_PRICE,
     QWEN_3_5_PLUS_PRICE.model: QWEN_3_5_PLUS_PRICE,

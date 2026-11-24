@@ -160,17 +160,17 @@ def _external_source_epistemic_note(
         or signal_kind == "bilibili_popular_video"
         or "bilibili" in source_id
     ):
-        return "刚刷到的视频见闻（UP主与网友内容，非自己亲身遭遇），无关不必硬插，聊起兴或对上茬再自然带一句"
+        return "刚刷到的视频见闻（UP主与网友内容，非自己亲身遭遇）"
     if signal_kind in _CULTURE_EDITORIAL_SIGNAL_KINDS or source_id.startswith("cn.culture."):
-        return "刚刷到的书影/文化见闻（作者与媒体内容，非自己亲身遭遇），无关不必硬插，聊起兴或对上茬再自然带一句"
+        return "刚刷到的书影/文化见闻（作者与媒体内容，非自己亲身遭遇）"
     if signal_kind in _SOCIAL_LIFE_SIGNAL_KINDS or source_id.startswith(
         ("cn.life.", "cn.news.", "cn.gov.")
     ):
-        return "刚刷到的生活/社会观察（媒体与作者内容，非自己亲身遭遇），无关不必硬插，聊起兴或对上茬再自然带一句"
+        return "刚刷到的生活/社会观察（媒体与作者内容，非自己亲身遭遇）"
     if not source_id and not signal_kind:
         # Legacy perception items without source metadata default to general external framing
-        return "刚刷到的外界见闻（外部作者与网友内容，非自己亲身遭遇），无关不必硬插，聊起兴或对上茬再自然带一句"
-    return "刚刷到的外界见闻（外部来源内容，非自己亲身遭遇），无关不必硬插，聊起兴或对上茬再自然带一句"
+        return "刚刷到的外界见闻（外部作者与网友内容，非自己亲身遭遇）"
+    return "刚刷到的外界见闻（外部来源内容，非自己亲身遭遇）"
 
 
 def _walking_in_recent_browsed_tidbit(

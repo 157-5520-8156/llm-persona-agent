@@ -2474,7 +2474,6 @@ def bounded_inbound_context(
     if isinstance(perception_items, list):
         latest_chat_sec = max(dialogue_seconds) if dialogue_seconds else None
         kept_perception = []
-        fallback_external_perception = []
         for p_item in perception_items:
             if not isinstance(p_item, dict):
                 kept_perception.append(p_item)
@@ -2485,20 +2484,8 @@ def bounded_inbound_context(
                 and acc_sec is not None
                 and (latest_chat_sec - acc_sec).total_seconds() > 6 * 3600
             ):
-                if (
-                    len(fallback_external_perception) < 2
-                    and (latest_chat_sec - acc_sec).total_seconds() <= 48 * 3600
-                    and (
-                        p_item.get("headline")
-                        or p_item.get("subjective_summary")
-                        or p_item.get("licensed_summary")
-                    )
-                ):
-                    fallback_external_perception.append(p_item)
                 continue
             kept_perception.append(p_item)
-        if not kept_perception and fallback_external_perception:
-            kept_perception = fallback_external_perception
         if kept_perception:
             materials["perception"] = kept_perception
         else:

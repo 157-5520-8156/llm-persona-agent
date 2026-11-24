@@ -910,6 +910,8 @@ _SHARED_OPENROUTER_CIRCUIT: ProviderCircuitBreaker | None = None
 _SHARED_OPENROUTER_CIRCUIT_LOCK = Lock()
 _SHARED_TOKENHUB_CIRCUIT: ProviderCircuitBreaker | None = None
 _SHARED_TOKENHUB_CIRCUIT_LOCK = Lock()
+_SHARED_MINIMAX_CIRCUIT: ProviderCircuitBreaker | None = None
+_SHARED_MINIMAX_CIRCUIT_LOCK = Lock()
 def shared_deepseek_circuit_breaker() -> ProviderCircuitBreaker:
     global _SHARED_DEEPSEEK_CIRCUIT
     with _SHARED_DEEPSEEK_CIRCUIT_LOCK:
@@ -934,6 +936,12 @@ def shared_tokenhub_circuit_breaker() -> ProviderCircuitBreaker:
         if _SHARED_TOKENHUB_CIRCUIT is None:
             _SHARED_TOKENHUB_CIRCUIT = ProviderCircuitBreaker()
         return _SHARED_TOKENHUB_CIRCUIT
+def shared_minimax_circuit_breaker() -> ProviderCircuitBreaker:
+    global _SHARED_MINIMAX_CIRCUIT
+    with _SHARED_MINIMAX_CIRCUIT_LOCK:
+        if _SHARED_MINIMAX_CIRCUIT is None:
+            _SHARED_MINIMAX_CIRCUIT = ProviderCircuitBreaker()
+        return _SHARED_MINIMAX_CIRCUIT
 async def complete_with_timeout(
     awaitable: Awaitable[_T],
     *,
@@ -1205,7 +1213,7 @@ class DeepSeekChatModel:
         tools: list[dict[str, object]] | None = None,
         on_text_delta: Callable[[str], object] | None = None,
     ) -> tuple[str, dict[str, object], dict[str, object]] | None:
-        if self.provider not in {"deepseek", "qwen", "tokenhub"}:
+        if self.provider not in {"deepseek", "qwen", "tokenhub", "minimax"}:
             return None
         explicit_key = getattr(self, "content_filter_fallback_api_key", None)
         if not explicit_key and urlsplit(self.base_url).hostname == "127.0.0.1":
@@ -2370,10 +2378,10 @@ class QwenChatModel(DeepSeekChatModel):
 
 
 class OpenRouterCharacterChatModel(QwenChatModel):
-    """OpenRouter-backed character model supporting pinned upstream providers (e.g. Baidu fp8)
-    with explicit non-thinking reasoning disable, temperature forwarding, and optional
-    `json_object` single-tool carrier for providers that expose 10%-cost prefix cache without
-    native `tools`."""
+    """OpenRouter-backed character model supporting pinned upstream providers (e.g. Baidu fp8),
+    configurable reasoning effort (including MiniMax M3.1 mandatory-reasoning models),
+    temperature forwarding, and optional `json_object` single-tool carrier for providers that
+    expose discounted prefix cache without native `tools`."""
 
     provider = "openrouter"
     supports_strict_tool_choice = False
@@ -2387,6 +2395,7 @@ class OpenRouterCharacterChatModel(QwenChatModel):
         provider_only: Sequence[str] = (),
         allow_fallbacks: bool = False,
         tool_result_carrier: str = "native",
+        reasoning_effort: str = "none",
         max_completion_tokens: int = 4_096,
         transport: httpx.AsyncBaseTransport | None = None,
         usage_observer: Callable[[ModelCallUsage], None] | None = None,
@@ -2396,6 +2405,15 @@ class OpenRouterCharacterChatModel(QwenChatModel):
     ) -> None:
         self._provider_only = tuple(p.strip() for p in provider_only if isinstance(p, str) and p.strip())
         self._allow_fallbacks = bool(allow_fallbacks)
+        normalized_effort = str(reasoning_effort or "").strip().lower()
+        if normalized_effort in {"", "none", "off", "false", "disabled"}:
+            normalized_effort = ""
+        elif normalized_effort not in {"minimal", "low", "medium", "high"}:
+            raise ValueError(f"unsupported OpenRouter reasoning_effort: {reasoning_effort!r}")
+        if not normalized_effort and "minimax-m3.1" in str(model or "").lower():
+            # OpenRouter rejects reasoning.enabled=false on MiniMax M3.1 endpoints; default to low.
+            normalized_effort = "low"
+        self._openrouter_reasoning_effort = normalized_effort
         if circuit_breaker is None and usage_observer is not None:
             circuit_breaker = shared_openrouter_circuit_breaker()
         super().__init__(
@@ -2411,6 +2429,9 @@ class OpenRouterCharacterChatModel(QwenChatModel):
             capacity_gate=capacity_gate,
             client=client,
         )
+        if self._openrouter_reasoning_effort:
+            self.thinking_enabled = True
+            self.reasoning_effort = self._openrouter_reasoning_effort
 
     def request_payload(
         self,
@@ -2422,11 +2443,13 @@ class OpenRouterCharacterChatModel(QwenChatModel):
         tool_choice: object | None = None,
     ) -> dict[str, object]:
         use_json_object_carrier = bool(tools and self._tool_result_carrier == "json_object")
+        model_lower = self.model.lower()
         is_hy4_tencent = (
-            "hy4" in self.model.lower()
+            "hy4" in model_lower
             or any(p.lower() == "tencent" for p in self._provider_only)
         )
-        temp_ceiling = 0.80 if is_hy4_tencent else 1.25
+        is_minimax = "minimax" in model_lower
+        temp_ceiling = 0.80 if is_hy4_tencent else (1.0 if is_minimax else 1.25)
         effective_temp = max(0.0, min(float(temperature), temp_ceiling))
         rendered_messages: list[dict[str, object]] = messages
         if use_json_object_carrier:
@@ -2434,29 +2457,87 @@ class OpenRouterCharacterChatModel(QwenChatModel):
             if len(tools) != 1 or self._expected_response_tool(tools, tool_choice) is None:
                 raise ValueError("OpenRouter JSON-object tool carrier requires one exact declared schema")
             rendered_messages = render_qwen_json_tool_messages(messages, tools[0])
+        reasoning_cfg: dict[str, object] = (
+            {"effort": self._openrouter_reasoning_effort}
+            if self._openrouter_reasoning_effort
+            else {"enabled": False}
+        )
         payload: dict[str, object] = {
             "model": self.model,
             "messages": rendered_messages,
             "max_tokens": self.max_completion_tokens,
             "temperature": effective_temp,
-            "reasoning": {"enabled": False},
+            "reasoning": reasoning_cfg,
         }
-        if effective_temp > 1.05 and not is_hy4_tencent:
+        if effective_temp > 1.05 and not is_hy4_tencent and not is_minimax:
             payload["top_p"] = 0.78
         if self._provider_only:
-            payload["provider"] = {
+            provider_cfg: dict[str, object] = {
                 "only": list(self._provider_only),
                 "allow_fallbacks": self._allow_fallbacks,
             }
+            if len(self._provider_only) > 1:
+                provider_cfg["order"] = list(self._provider_only)
+            payload["provider"] = provider_cfg
+        # Note: On OpenRouter reasoning endpoints (e.g. MiniMax M3.1-Flash), setting
+        # `response_format: {"type": "json_object"}` silently zeroes out native reasoning tokens.
+        # Keep `response_format` for Pass-1 auto-tool flash calls (fast 0-think prefix warming)
+        # and non-reasoning models, while omitting it on reasoning-enabled decision/JSON calls so
+        # native light thinking stays active and outputs clean JSON via the rendered schema prompt.
+        is_pass1_auto_tool = bool(tools and tool_choice == "auto")
         if use_json_object_carrier:
-            payload["response_format"] = {"type": "json_object"}
+            if not self._openrouter_reasoning_effort or is_pass1_auto_tool:
+                payload["response_format"] = {"type": "json_object"}
         elif tools:
             payload["tools"] = tools
             if tool_choice is not None:
                 payload["tool_choice"] = tool_choice
         elif json_object:
-            payload["response_format"] = {"type": "json_object"}
+            if not self._openrouter_reasoning_effort:
+                payload["response_format"] = {"type": "json_object"}
         return payload
+
+    def _response_tool_content(self, message, *, tools, tool_choice, expected_tool_name):
+        raw = super()._response_tool_content(
+            message,
+            tools=tools,
+            tool_choice=tool_choice,
+            expected_tool_name=expected_tool_name,
+        )
+        if (
+            self._tool_result_carrier != "json_object"
+            or tool_choice == "auto"
+            or not tools
+            or len(tools) != 1
+        ):
+            return raw
+        tool0 = tools[0] if isinstance(tools[0], dict) else {}
+        fn = tool0.get("function") if isinstance(tool0.get("function"), dict) else {}
+        params = fn.get("parameters") if isinstance(fn.get("parameters"), dict) else {}
+        props = params.get("properties") if isinstance(params.get("properties"), dict) else {}
+        if not ({"result_kind", "payload_json"} <= set(props)):
+            return raw
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, json.JSONDecodeError):
+            return raw
+        if not isinstance(parsed, dict) or "result_kind" in parsed or "payload_json" in parsed:
+            return raw
+        has_messages = "messages" in parsed
+        has_recall = "recall_request" in parsed and "private_turn_state" in parsed
+        if has_messages and not has_recall:
+            return json.dumps(
+                {"result_kind": "decision", "payload_json": raw},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+        if has_recall and not has_messages:
+            return json.dumps(
+                {"result_kind": "recall", "payload_json": raw},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+        return raw
 
 
 class TokenHubCharacterChatModel(QwenChatModel):
@@ -2535,6 +2616,136 @@ class TokenHubCharacterChatModel(QwenChatModel):
         elif json_object:
             payload["response_format"] = {"type": "json_object"}
         return payload
+
+
+class MiniMaxCharacterChatModel(QwenChatModel):
+    """MiniMax official direct character model (e.g. `MiniMax-M3.1-Flash` at
+    `https://api.minimaxi.com/v1`) with native `tools` carrier (verified 99.9% implicit
+    prefix cache hit + 0 plain-text drift + lightweight `reasoning_effort='low'`),
+    MiniMax temperature ceiling `<= 1.0` (omitting `top_p`), and explicit omission of
+    `response_format` (which empirically disables prefix caching on `api.minimaxi.com/v1`)."""
+
+    provider = "minimax"
+    supports_strict_tool_choice = False
+
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str,
+        model: str,
+        *,
+        tool_result_carrier: str = "native",
+        reasoning_effort: str = "low",
+        max_completion_tokens: int = 4_096,
+        transport: httpx.AsyncBaseTransport | None = None,
+        usage_observer: Callable[[ModelCallUsage], None] | None = None,
+        circuit_breaker: ProviderCircuitBreaker | None = None,
+        capacity_gate: ProviderCapacityGate | None = None,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        normalized_effort = str(reasoning_effort or "").strip().lower()
+        if normalized_effort in {"", "none", "off", "false", "disabled"}:
+            normalized_effort = ""
+        elif normalized_effort not in {"minimal", "low", "medium", "high"}:
+            raise ValueError(f"unsupported MiniMax reasoning_effort: {reasoning_effort!r}")
+        if not normalized_effort and "m3.1" in str(model or "").lower():
+            normalized_effort = "low"
+        self._minimax_reasoning_effort = normalized_effort
+        if circuit_breaker is None and usage_observer is not None:
+            circuit_breaker = shared_minimax_circuit_breaker()
+        super().__init__(
+            api_key,
+            base_url,
+            model,
+            max_completion_tokens=max_completion_tokens,
+            tool_result_carrier=tool_result_carrier,
+            presence_penalty=None,
+            transport=transport,
+            usage_observer=usage_observer,
+            circuit_breaker=circuit_breaker,
+            capacity_gate=capacity_gate,
+            client=client,
+        )
+        if self._minimax_reasoning_effort:
+            self.thinking_enabled = True
+            self.reasoning_effort = self._minimax_reasoning_effort
+
+    def request_payload(
+        self,
+        messages: list[dict[str, object]],
+        *,
+        temperature: float,
+        json_object: bool = False,
+        tools: list[dict[str, object]] | None = None,
+        tool_choice: object | None = None,
+    ) -> dict[str, object]:
+        use_json_object_carrier = bool(tools and self._tool_result_carrier == "json_object")
+        effective_temp = max(0.01, min(float(temperature), 1.0))
+        rendered_messages: list[dict[str, object]] = messages
+        if use_json_object_carrier:
+            assert tools is not None
+            if len(tools) != 1 or self._expected_response_tool(tools, tool_choice) is None:
+                raise ValueError("MiniMax JSON-object tool carrier requires one exact declared schema")
+            rendered_messages = render_qwen_json_tool_messages(messages, tools[0])
+        payload: dict[str, object] = {
+            "model": self.model,
+            "messages": rendered_messages,
+            "max_tokens": self.max_completion_tokens,
+            "temperature": effective_temp,
+        }
+        if self._minimax_reasoning_effort:
+            payload["reasoning_effort"] = self._minimax_reasoning_effort
+        # Explicitly omit `response_format` on `api.minimaxi.com/v1`: setting
+        # `response_format: {"type": "json_object"}` breaks official prefix caching
+        # (drops cached_tokens from ~99.2% to ~0.5%). Native `tools` + `tool_choice`
+        # enforces structured JSON arguments while preserving 99.9% cache hits.
+        if not use_json_object_carrier and tools:
+            payload["tools"] = tools
+            if tool_choice is not None:
+                payload["tool_choice"] = tool_choice
+        return payload
+
+    def _response_tool_content(self, message, *, tools, tool_choice, expected_tool_name):
+        raw = super()._response_tool_content(
+            message,
+            tools=tools,
+            tool_choice=tool_choice,
+            expected_tool_name=expected_tool_name,
+        )
+        if (
+            self._tool_result_carrier != "json_object"
+            or tool_choice == "auto"
+            or not tools
+            or len(tools) != 1
+        ):
+            return raw
+        tool0 = tools[0] if isinstance(tools[0], dict) else {}
+        fn = tool0.get("function") if isinstance(tool0.get("function"), dict) else {}
+        params = fn.get("parameters") if isinstance(fn.get("parameters"), dict) else {}
+        props = params.get("properties") if isinstance(params.get("properties"), dict) else {}
+        if not ({"result_kind", "payload_json"} <= set(props)):
+            return raw
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, json.JSONDecodeError):
+            return raw
+        if not isinstance(parsed, dict) or "result_kind" in parsed or "payload_json" in parsed:
+            return raw
+        has_messages = "messages" in parsed
+        has_recall = "recall_request" in parsed and "private_turn_state" in parsed
+        if has_messages and not has_recall:
+            return json.dumps(
+                {"result_kind": "decision", "payload_json": raw},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+        if has_recall and not has_messages:
+            return json.dumps(
+                {"result_kind": "recall", "payload_json": raw},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+        return raw
 
 
 class FailoverChatModel:

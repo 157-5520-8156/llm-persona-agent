@@ -491,11 +491,15 @@ def _normalize_clean_message_id(raw: object, *, field_name: str) -> str:
 def _canonicalize_single_slim_message(item: object) -> object:
     if isinstance(item, str):
         stripped = item.strip()
-        if stripped.startswith("{") and stripped.endswith("}"):
+        if (stripped.startswith("{") and stripped.endswith("}")) or (
+            stripped.startswith("[") and stripped.endswith("]")
+        ):
             try:
                 parsed = json.loads(stripped)
             except ValueError:
                 parsed = None
+            if isinstance(parsed, list) and len(parsed) == 1 and isinstance(parsed[0], dict):
+                parsed = parsed[0]
             if isinstance(parsed, dict) and (
                 set(parsed)
                 & {
