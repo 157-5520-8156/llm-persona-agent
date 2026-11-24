@@ -1892,7 +1892,7 @@ class _InboundCharacterAuthor:
             )
             _impulse_timeout = (
                 15.0
-                if getattr(provider, "provider", "") in {"openrouter", "qwen", "tokenhub"}
+                if getattr(provider, "provider", "") in {"openrouter", "qwen", "tokenhub", "gemini"}
                 else 8.5
             )
             impulse_res = await sample_unified_pre_impulse(
@@ -1914,9 +1914,19 @@ class _InboundCharacterAuthor:
                         shape=impulse_res.chosen_shape,
                     ),
                 }
+        wire_ehb = displayed.get("expression_hard_boundaries") if isinstance(displayed, dict) else None
+        extra_source_aliases = (
+            source_ref_aliases.prompt_value()
+            if (
+                self._atomic_tool_envelope_version == "slim4"
+                and not (isinstance(wire_ehb, Mapping) and isinstance(wire_ehb.get("source_ref_aliases"), Mapping))
+            )
+            else None
+        )
         invocation_extras = {
             **({"tool_contract_identity": cognition_contract_identity} if effective_forced_tool else {}),
             **({"reference_bindings": reference_bindings} if reference_bindings is not None else {}),
+            **({"source_ref_aliases": extra_source_aliases} if extra_source_aliases is not None else {}),
         } or None
         winning_provider_identity = _provider_invocation_identity(
             parent_call_id=provider_request.call_id,
@@ -1927,6 +1937,7 @@ class _InboundCharacterAuthor:
             tool_choice=(cognition_tool_choice if effective_forced_tool else None),
             tool_contract_identity=(cognition_contract_identity if effective_forced_tool else None),
             reference_bindings=reference_bindings,
+            source_ref_aliases=extra_source_aliases,
         )
         if request.visible_source_requirement_json is not None:
             from ..visible_source_author_request import prepare_visible_source_author_request

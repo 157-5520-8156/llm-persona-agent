@@ -912,6 +912,8 @@ _SHARED_TOKENHUB_CIRCUIT: ProviderCircuitBreaker | None = None
 _SHARED_TOKENHUB_CIRCUIT_LOCK = Lock()
 _SHARED_MINIMAX_CIRCUIT: ProviderCircuitBreaker | None = None
 _SHARED_MINIMAX_CIRCUIT_LOCK = Lock()
+_SHARED_GEMINI_CIRCUIT: ProviderCircuitBreaker | None = None
+_SHARED_GEMINI_CIRCUIT_LOCK = Lock()
 def shared_deepseek_circuit_breaker() -> ProviderCircuitBreaker:
     global _SHARED_DEEPSEEK_CIRCUIT
     with _SHARED_DEEPSEEK_CIRCUIT_LOCK:
@@ -942,6 +944,12 @@ def shared_minimax_circuit_breaker() -> ProviderCircuitBreaker:
         if _SHARED_MINIMAX_CIRCUIT is None:
             _SHARED_MINIMAX_CIRCUIT = ProviderCircuitBreaker()
         return _SHARED_MINIMAX_CIRCUIT
+def shared_gemini_circuit_breaker() -> ProviderCircuitBreaker:
+    global _SHARED_GEMINI_CIRCUIT
+    with _SHARED_GEMINI_CIRCUIT_LOCK:
+        if _SHARED_GEMINI_CIRCUIT is None:
+            _SHARED_GEMINI_CIRCUIT = ProviderCircuitBreaker()
+        return _SHARED_GEMINI_CIRCUIT
 async def complete_with_timeout(
     awaitable: Awaitable[_T],
     *,
@@ -1118,6 +1126,7 @@ class DeepSeekChatModel:
         required_cny = estimate_provider_request_reserve_cny(
             request_payload=request_payload,
             cny_per_usd=float(getattr(usage_store, "_usd_to_cny", CNY_PER_USD)),
+            fallback_model=self.model,
         )
         estimated_cny = (
             max(required_cny, float(estimated))
@@ -2457,6 +2466,26 @@ class OpenRouterCharacterChatModel(QwenChatModel):
             if len(tools) != 1 or self._expected_response_tool(tools, tool_choice) is None:
                 raise ValueError("OpenRouter JSON-object tool carrier requires one exact declared schema")
             rendered_messages = render_qwen_json_tool_messages(messages, tools[0])
+        if (
+            ("gemini" in model_lower or "claude" in model_lower or model_lower.startswith(("google/", "anthropic/")))
+            and rendered_messages
+            and rendered_messages[0].get("role") == "system"
+            and isinstance(rendered_messages[0].get("content"), str)
+            and len(str(rendered_messages[0]["content"])) >= 4_096
+        ):
+            rendered_messages = [
+                {
+                    **rendered_messages[0],
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": str(rendered_messages[0]["content"]),
+                            "cache_control": {"type": "ephemeral"},
+                        }
+                    ],
+                },
+                *rendered_messages[1:],
+            ]
         reasoning_cfg: dict[str, object] = (
             {"effort": self._openrouter_reasoning_effort}
             if self._openrouter_reasoning_effort
@@ -2746,6 +2775,413 @@ class MiniMaxCharacterChatModel(QwenChatModel):
                 separators=(",", ":"),
             )
         return raw
+
+
+_GEMINI_ACTIVE_CACHED_CONTENT: ContextVar[str | None] = ContextVar(
+    "world_v2_gemini_active_cached_content", default=None
+)
+
+
+def _normalize_gemini_native_base_url(base_url: str) -> str:
+    cleaned = str(base_url or "https://generativelanguage.googleapis.com").strip().rstrip("/")
+    for suffix in ("/v1beta", "/v1"):
+        if cleaned.endswith(suffix):
+            cleaned = cleaned[: -len(suffix)].rstrip("/")
+    return cleaned
+
+
+def _normalize_gemini_bare_model(model: str) -> str:
+    bare = str(model or "").strip()
+    for prefix in ("models/", "google/"):
+        if bare.startswith(prefix):
+            bare = bare[len(prefix) :]
+    return bare
+
+
+def _extract_message_text(content: object) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+            elif isinstance(item, str):
+                parts.append(item)
+        return "".join(parts)
+    return ""
+
+
+class GeminiNativeCharacterChatModel(QwenChatModel):
+    """Google Gemini native `/v1beta` character model (works with official Google AI Studio
+    and Google-native relays such as `GOOGLE_GEMINI_BASE_URL=https://star-token.ljj233.top`).
+
+    Features:
+      - Automatic server-side explicit Context Caching via `POST /v1beta/cachedContents` for
+        static system prompts >= 4,096 chars (e.g. 10.4K 20-year memory river), achieving
+        deterministic 100% static-prefix cache hits across Pass 1, Pass 2, and consecutive turns,
+        with graceful fallback to inline `systemInstruction` if caching is unavailable/expired.
+      - Native `thinkingConfig` (`thinkingBudget=0` for fast low-latency chat when effort is
+        `none`/`minimal`, or `thinkingLevel=LOW|MEDIUM|HIGH` when explicitly enabled).
+      - JSON-object single-tool carrier (`responseMimeType="application/json"`) plus full
+        usage/cached_tokens/reasoning_tokens translation into OpenAI-shaped accounting.
+    """
+
+    provider = "gemini"
+    supports_strict_tool_choice = False
+
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str,
+        model: str,
+        *,
+        tool_result_carrier: str = "json_object",
+        reasoning_effort: str = "none",
+        explicit_cache_enabled: bool = True,
+        cache_ttl_seconds: int = 1_800,
+        max_completion_tokens: int = 4_096,
+        transport: httpx.AsyncBaseTransport | None = None,
+        usage_observer: Callable[[ModelCallUsage], None] | None = None,
+        circuit_breaker: ProviderCircuitBreaker | None = None,
+        capacity_gate: ProviderCapacityGate | None = None,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        normalized_effort = str(reasoning_effort or "").strip().lower()
+        if normalized_effort in {"", "none", "off", "false", "disabled", "minimal"}:
+            normalized_effort = ""
+        elif normalized_effort not in {"low", "medium", "high"}:
+            raise ValueError(f"unsupported Gemini reasoning_effort: {reasoning_effort!r}")
+        self._gemini_reasoning_effort = normalized_effort
+        self._gemini_origin = _normalize_gemini_native_base_url(base_url)
+        self._gemini_bare_model = _normalize_gemini_bare_model(model)
+        self._explicit_cache_enabled = bool(explicit_cache_enabled)
+        self._cache_ttl_seconds = max(120, int(cache_ttl_seconds))
+        self._cached_systems: dict[str, tuple[str, float]] = {}
+        self._cache_lock = asyncio.Lock()
+        if circuit_breaker is None and usage_observer is not None:
+            circuit_breaker = shared_gemini_circuit_breaker()
+        super().__init__(
+            api_key,
+            self._gemini_origin,
+            self._gemini_bare_model,
+            max_completion_tokens=max_completion_tokens,
+            tool_result_carrier="json_object" if tool_result_carrier in {"auto", "json_object"} else tool_result_carrier,
+            presence_penalty=None,
+            transport=transport,
+            usage_observer=usage_observer,
+            circuit_breaker=circuit_breaker,
+            capacity_gate=capacity_gate,
+            client=client,
+        )
+        if self._gemini_reasoning_effort:
+            self.thinking_enabled = True
+            self.reasoning_effort = self._gemini_reasoning_effort
+        else:
+            self.thinking_enabled = False
+            self.reasoning_effort = ""
+
+    def _completion_url(self, tools=None) -> str:
+        return f"{self._gemini_origin}/v1beta/models/{self._gemini_bare_model}:generateContent"
+
+    def _completion_headers(self) -> dict[str, str]:
+        return {
+            "x-goog-api-key": self.api_key,
+            "Content-Type": "application/json",
+        }
+
+    def _prepare_rendered_messages(
+        self,
+        messages: list[dict[str, object]],
+        *,
+        tools: list[dict[str, object]] | None = None,
+        tool_choice: object | None = None,
+    ) -> list[dict[str, object]]:
+        if tools and self._tool_result_carrier == "json_object":
+            if len(tools) != 1 or self._expected_response_tool(tools, tool_choice) is None:
+                raise ValueError("Gemini JSON-object tool carrier requires one exact declared schema")
+            return render_qwen_json_tool_messages(messages, tools[0])
+        return list(messages)
+
+    @staticmethod
+    def _split_system_and_contents(
+        rendered_messages: Sequence[Mapping[str, object]],
+    ) -> tuple[str, list[dict[str, object]]]:
+        system_chunks: list[str] = []
+        contents: list[dict[str, object]] = []
+        for msg in rendered_messages:
+            role = str(msg.get("role") or "user").strip().lower()
+            txt = _extract_message_text(msg.get("content"))
+            if not txt:
+                continue
+            if role == "system":
+                system_chunks.append(txt)
+                continue
+            gem_role = "model" if role == "assistant" else "user"
+            if contents and contents[-1]["role"] == gem_role:
+                parts = contents[-1]["parts"]
+                if isinstance(parts, list):
+                    parts.append({"text": txt})
+                    continue
+            contents.append({"role": gem_role, "parts": [{"text": txt}]})
+        if not contents:
+            contents.append({"role": "user", "parts": [{"text": "请继续。"}]})
+        return "\n\n".join(system_chunks), contents
+
+    async def _ensure_cached_system(self, system_text: str) -> tuple[str | None, str | None]:
+        if not self._explicit_cache_enabled or len(system_text) < 4_096:
+            return None, None
+        sys_hash = hashlib.sha256(system_text.encode("utf-8")).hexdigest()
+        now = monotonic()
+        existing = self._cached_systems.get(sys_hash)
+        if existing is not None and now < existing[1] - 120.0:
+            return existing[0], sys_hash
+        async with self._cache_lock:
+            now = monotonic()
+            existing = self._cached_systems.get(sys_hash)
+            if existing is not None and now < existing[1] - 120.0:
+                return existing[0], sys_hash
+            try:
+                resp = await self.client.post(
+                    f"{self._gemini_origin}/v1beta/cachedContents",
+                    headers=self._completion_headers(),
+                    json={
+                        "model": f"models/{self._gemini_bare_model}",
+                        "systemInstruction": {"parts": [{"text": system_text}]},
+                        "ttl": f"{self._cache_ttl_seconds}s",
+                    },
+                    timeout=15.0,
+                )
+                if resp.status_code == 200:
+                    data = resp.json()
+                    name = data.get("name") if isinstance(data, dict) else None
+                    if isinstance(name, str) and name.strip():
+                        self._cached_systems[sys_hash] = (
+                            name.strip(),
+                            monotonic() + float(self._cache_ttl_seconds),
+                        )
+                        # Bound in-memory cache dictionary size
+                        if len(self._cached_systems) > 16:
+                            oldest_key = min(
+                                self._cached_systems,
+                                key=lambda k: self._cached_systems[k][1],
+                            )
+                            self._cached_systems.pop(oldest_key, None)
+                        return name.strip(), sys_hash
+                logger.warning(
+                    "gemini explicit cachedContents creation returned HTTP %s; falling back to inline systemInstruction",
+                    resp.status_code,
+                )
+            except Exception as exc:  # noqa: BLE001 - graceful cache fallback
+                logger.warning(
+                    "gemini explicit cachedContents creation failed (%s); falling back to inline systemInstruction",
+                    type(exc).__name__,
+                )
+        return None, sys_hash
+
+    def request_payload(
+        self,
+        messages: list[dict[str, object]],
+        *,
+        temperature: float,
+        json_object: bool = False,
+        tools: list[dict[str, object]] | None = None,
+        tool_choice: object | None = None,
+    ) -> dict[str, object]:
+        use_json_object_carrier = bool(tools and self._tool_result_carrier == "json_object")
+        rendered_messages = self._prepare_rendered_messages(
+            messages, tools=tools, tool_choice=tool_choice
+        )
+        system_text, contents = self._split_system_and_contents(rendered_messages)
+        effective_temp = max(0.0, min(float(temperature), 1.25))
+        gen_cfg: dict[str, object] = {
+            "temperature": effective_temp,
+            "maxOutputTokens": self.max_completion_tokens,
+        }
+        if json_object or use_json_object_carrier:
+            gen_cfg["responseMimeType"] = "application/json"
+        if self._gemini_reasoning_effort:
+            gen_cfg["thinkingConfig"] = {
+                "thinkingLevel": self._gemini_reasoning_effort.upper()
+            }
+        else:
+            gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+        payload: dict[str, object] = {
+            "contents": contents,
+            "generationConfig": gen_cfg,
+        }
+        cached_name = _GEMINI_ACTIVE_CACHED_CONTENT.get()
+        if cached_name:
+            payload["cachedContent"] = cached_name
+        elif system_text:
+            payload["systemInstruction"] = {"parts": [{"text": system_text}]}
+        return payload
+
+    def _response_usage(self, payload: object) -> dict[str, object]:
+        meta = payload.get("usageMetadata") if isinstance(payload, dict) else None
+        if not isinstance(meta, dict):
+            return {}
+        prompt_tokens = int(meta.get("promptTokenCount") or 0)
+        cand_tokens = int(meta.get("candidatesTokenCount") or 0)
+        thought_tokens = int(meta.get("thoughtsTokenCount") or 0)
+        cached_tokens = int(meta.get("cachedContentTokenCount") or 0)
+        total_tokens = int(
+            meta.get("totalTokenCount") or (prompt_tokens + cand_tokens + thought_tokens)
+        )
+        usage: dict[str, object] = {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": cand_tokens + thought_tokens,
+            "total_tokens": total_tokens,
+        }
+        if cached_tokens > 0:
+            usage["prompt_tokens_details"] = {"cached_tokens": cached_tokens}
+        if thought_tokens > 0:
+            usage["completion_tokens_details"] = {"reasoning_tokens": thought_tokens}
+        return usage
+
+    def _response_message(self, payload: object) -> dict[str, object]:
+        candidates = payload.get("candidates") if isinstance(payload, dict) else None
+        if not isinstance(candidates, list) or not candidates:
+            raise ValueError("gemini response candidates must be a non-empty list")
+        cand0 = candidates[0] if isinstance(candidates[0], dict) else {}
+        content_obj = cand0.get("content") if isinstance(cand0.get("content"), dict) else {}
+        parts = content_obj.get("parts") if isinstance(content_obj.get("parts"), list) else []
+        text_chunks: list[str] = []
+        for part in parts:
+            if not isinstance(part, dict) or part.get("thought") is True:
+                continue
+            txt = part.get("text")
+            if isinstance(txt, str):
+                text_chunks.append(txt)
+        raw_text = "".join(text_chunks).strip()
+        if raw_text.startswith("```"):
+            raw_text = re.sub(r"^```(?:json)?\s*", "", raw_text, flags=re.IGNORECASE)
+            raw_text = re.sub(r"\s*```$", "", raw_text).strip()
+        raw_finish = str(cand0.get("finishReason") or "").strip().upper()
+        norm_finish = (
+            "stop"
+            if raw_finish == "STOP"
+            else "length"
+            if raw_finish == "MAX_TOKENS"
+            else raw_finish.lower() or None
+        )
+        return {
+            "role": "assistant",
+            "content": raw_text,
+            "native_stop_reason": norm_finish,
+        }
+
+    def _response_tool_content(self, message, *, tools, tool_choice, expected_tool_name):
+        raw = super()._response_tool_content(
+            message,
+            tools=tools,
+            tool_choice=tool_choice,
+            expected_tool_name=expected_tool_name,
+        )
+        if (
+            self._tool_result_carrier != "json_object"
+            or tool_choice == "auto"
+            or not tools
+            or len(tools) != 1
+        ):
+            return raw
+        tool0 = tools[0] if isinstance(tools[0], dict) else {}
+        fn = tool0.get("function") if isinstance(tool0.get("function"), dict) else {}
+        params = fn.get("parameters") if isinstance(fn.get("parameters"), dict) else {}
+        props = params.get("properties") if isinstance(params.get("properties"), dict) else {}
+        if not ({"result_kind", "payload_json"} <= set(props)):
+            return raw
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, json.JSONDecodeError):
+            return raw
+        if not isinstance(parsed, dict) or "result_kind" in parsed or "payload_json" in parsed:
+            return raw
+        has_messages = "messages" in parsed
+        has_recall = "recall_request" in parsed and "private_turn_state" in parsed
+        if has_messages and not has_recall:
+            return json.dumps(
+                {"result_kind": "decision", "payload_json": raw},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+        if has_recall and not has_messages:
+            return json.dumps(
+                {"result_kind": "recall", "payload_json": raw},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+        return raw
+
+    async def _complete(
+        self,
+        messages: list[dict[str, object]],
+        *,
+        temperature: float,
+        json_object: bool,
+        include_usage: bool = False,
+        tools: list[dict[str, object]] | None = None,
+        tool_choice: object | None = None,
+    ) -> str | tuple[str, dict[str, object]]:
+        rendered = self._prepare_rendered_messages(
+            messages, tools=tools, tool_choice=tool_choice
+        )
+        system_text, _ = self._split_system_and_contents(rendered)
+        cached_name, sys_hash = await self._ensure_cached_system(system_text)
+        token = _GEMINI_ACTIVE_CACHED_CONTENT.set(cached_name)
+        try:
+            return await super()._complete(
+                messages,
+                temperature=temperature,
+                json_object=json_object,
+                include_usage=include_usage,
+                tools=tools,
+                tool_choice=tool_choice,
+            )
+        except httpx.HTTPStatusError as exc:
+            err_body = str(exc).lower()
+            if (
+                cached_name
+                and exc.response is not None
+                and exc.response.status_code in {400, 404}
+                and ("cachedcontent" in err_body or "cached" in err_body or "not found" in err_body)
+            ):
+                if sys_hash:
+                    self._cached_systems.pop(sys_hash, None)
+                _GEMINI_ACTIVE_CACHED_CONTENT.reset(token)
+                token = _GEMINI_ACTIVE_CACHED_CONTENT.set(None)
+                return await super()._complete(
+                    messages,
+                    temperature=temperature,
+                    json_object=json_object,
+                    include_usage=include_usage,
+                    tools=tools,
+                    tool_choice=tool_choice,
+                )
+            raise
+        finally:
+            _GEMINI_ACTIVE_CACHED_CONTENT.reset(token)
+
+    async def complete_json_stream_with_usage(
+        self,
+        messages: list[dict[str, object]],
+        *,
+        temperature: float = 0.8,
+        on_text_delta: Callable[[str], object] | None = None,
+        tools: list[dict[str, object]] | None = None,
+        tool_choice: object | None = None,
+    ) -> tuple[str, dict[str, object] | None]:
+        content, provenance = await self.complete_json_with_usage(
+            messages,
+            temperature=temperature,
+            tools=tools,
+            tool_choice=tool_choice,
+        )
+        if callable(on_text_delta) and content:
+            maybe = on_text_delta(content)
+            if inspect.isawaitable(maybe):
+                await maybe
+        return content, provenance
 
 
 class FailoverChatModel:

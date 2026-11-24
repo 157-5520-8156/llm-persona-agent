@@ -731,8 +731,7 @@ def test_step1_chinese_wire_projection_and_compact_identity_strip_json_bloat():
     assert "context_reading" not in compacted
     assert "personal_action_evidence" not in compacted
     assert compacted["expression_capabilities"]["sticker_options"] == {"qq-face:1": "pout"}
-    assert compacted["expression_hard_boundaries"]["source_ref_aliases"] == {"S10": exp_ref, "S11": fact_ref}
-    assert compacted["expression_hard_boundaries"]["biographical_coordinate_authority"]["S15"] == "/academic_year=3"
+    assert "expression_hard_boundaries" not in compacted
     mats = compacted["inner_life_snapshot"]["materials"]
     assert "stable_self" not in mats
     assert "夜间休息" in mats["routine_background"]

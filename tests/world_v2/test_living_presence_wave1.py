@@ -825,8 +825,8 @@ def test_stale_closed_biographical_coordinate_ttl_across_slim4_and_atlas() -> No
     arcs = compacted["context_window"]["core_life_atlas"]["active_life_arcs_and_recent_clusters"]
     assert not any("范予安" in a for a in arcs)
     assert any("稿件汇总" in a for a in arcs)
-    # Citation authority remains available if explicitly recalled/referenced
-    assert "S01" in compacted["expression_hard_boundaries"]["biographical_coordinate_authority"]
+    # Wave 6 slim4 strips host-internal expression_hard_boundaries/biographical_coordinate_authority plumbing from LLM wire
+    assert "expression_hard_boundaries" not in compacted
 
 
 def test_unified_pre_impulse_shape_bandwidth_and_backward_compat() -> None:

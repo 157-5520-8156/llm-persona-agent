@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     deepseek_debug_api_key: str | None = Field(default=None, alias="DEEPSEEK_DEBUG_API_KEY")
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-v4-flash"
-    world_v2_character_provider: Literal["deepseek", "qwen", "openrouter", "tokenhub", "minimax"] = Field(
+    world_v2_character_provider: Literal["deepseek", "qwen", "openrouter", "tokenhub", "minimax", "gemini"] = Field(
         default="deepseek",
         alias="WORLD_V2_CHARACTER_PROVIDER",
     )
@@ -566,6 +566,15 @@ class Settings(BaseSettings):
     )
     minimax_base_url: str = Field(
         default="https://api.minimaxi.com/v1", alias="MINIMAX_BASE_URL"
+    )
+    gemini_api_key: str | None = Field(
+        default_factory=lambda: _macos_launchctl_env("GEMINI_API_KEY"),
+        alias="GEMINI_API_KEY",
+        repr=False,
+    )
+    gemini_base_url: str = Field(
+        default="https://generativelanguage.googleapis.com",
+        validation_alias=AliasChoices("GOOGLE_GEMINI_BASE_URL", "GEMINI_BASE_URL"),
     )
     hermes_private_prompt_enabled: bool = Field(
         default=True, alias="HERMES_PRIVATE_PROMPT_ENABLED"

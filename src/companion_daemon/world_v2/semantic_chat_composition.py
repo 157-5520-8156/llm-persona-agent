@@ -13,6 +13,7 @@ from companion_daemon.character import load_character
 from companion_daemon.config import Settings
 from companion_daemon.llm import (
     DeepSeekChatModel,
+    GeminiNativeCharacterChatModel,
     MiniMaxCharacterChatModel,
     OpenAICompatibleChatModel,
     OpenRouterCharacterChatModel,
@@ -736,6 +737,7 @@ def build_semantic_chat_composition(
     use_openrouter_character = settings.world_v2_character_provider == "openrouter"
     use_tokenhub_character = settings.world_v2_character_provider == "tokenhub"
     use_minimax_character = settings.world_v2_character_provider == "minimax"
+    use_gemini_character = settings.world_v2_character_provider == "gemini"
     effective_qwen_key = (settings.qwen_api_key or "").strip() if use_qwen_character else ""
     effective_openrouter_key = (
         (settings.openrouter_api_key or "").strip() if use_openrouter_character else ""
@@ -745,6 +747,9 @@ def build_semantic_chat_composition(
     )
     effective_minimax_key = (
         (settings.minimax_api_key or "").strip() if use_minimax_character else ""
+    )
+    effective_gemini_key = (
+        (settings.gemini_api_key or "").strip() if use_gemini_character else ""
     )
     if flash_model is None:
         if use_qwen_character:
@@ -803,6 +808,20 @@ def build_semantic_chat_composition(
                 raise ValueError("configured minimax character provider requires an HTTP endpoint")
             if mm_ep.username or mm_ep.password or mm_ep.query or mm_ep.fragment:
                 raise ValueError("configured minimax endpoint cannot embed credentials or query")
+        elif use_gemini_character:
+            if not effective_gemini_key:
+                raise ValueError(
+                    "configured gemini character provider requires GEMINI_API_KEY"
+                )
+            if not settings.world_v2_character_model.strip():
+                raise ValueError(
+                    "configured gemini character provider requires WORLD_V2_CHARACTER_MODEL"
+                )
+            gm_ep = urlsplit(settings.gemini_base_url)
+            if gm_ep.scheme not in {"http", "https"} or not gm_ep.hostname:
+                raise ValueError("configured gemini character provider requires an HTTP endpoint")
+            if gm_ep.username or gm_ep.password or gm_ep.query or gm_ep.fragment:
+                raise ValueError("configured gemini endpoint cannot embed credentials or query")
         elif not effective_deepseek_key:
             raise ValueError(
                 "production CharacterInterior requires an explicit character model "
@@ -874,6 +893,7 @@ def build_semantic_chat_composition(
                         any(p.lower() in {"baidu", "tencent"} for p in provider_only)
                         or "hy4" in or_model_lower
                         or "minimax" in or_model_lower
+                        or "gemini" in or_model_lower
                     )
                 )
                 else ("native" if req_carrier == "auto" else req_carrier)
@@ -923,6 +943,20 @@ def build_semantic_chat_composition(
             )
             flash_model = provider_flash
             owned.append(provider_flash)
+        elif use_gemini_character:
+            req_carrier = settings.world_v2_character_tool_result_carrier
+            resolved_carrier = "json_object" if req_carrier == "auto" else req_carrier
+            provider_flash = GeminiNativeCharacterChatModel(
+                api_key=effective_gemini_key,
+                base_url=settings.gemini_base_url,
+                model=settings.world_v2_character_model.strip(),
+                tool_result_carrier=resolved_carrier,
+                reasoning_effort=settings.world_v2_character_reasoning_effort,
+                max_completion_tokens=4_096,
+                usage_observer=usage_observer,
+            )
+            flash_model = provider_flash
+            owned.append(provider_flash)
         elif effective_deepseek_key:
             provider_flash = DeepSeekChatModel(
                 api_key=effective_deepseek_key,
@@ -943,6 +977,7 @@ def build_semantic_chat_composition(
         and not use_openrouter_character
         and not use_tokenhub_character
         and not use_minimax_character
+        and not use_gemini_character
         and effective_deepseek_key
         and settings.deepseek_character_thinking_enabled
     ):

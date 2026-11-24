@@ -147,12 +147,15 @@ def verify_visible_source_author_request(
             permitted_refs = set(aliases.values())
             aliases.update({alias: ref for alias, ref in reference_bindings["entries"].items() if ref in permitted_refs})
         return aliases
-    reference_bindings = (value["identity_extras"] or {}).get("reference_bindings")
+    extras = value["identity_extras"] or {}
+    reference_bindings = extras.get("reference_bindings")
     if reference_bindings is not None:
         from .reference_wire import expand_reference_view
         user = expand_reference_view(user, reference_bindings)
-    boundaries = user.get("expression_hard_boundaries") if isinstance(user, dict) else None
-    aliases = boundaries.get("source_ref_aliases") if isinstance(boundaries, dict) else None
+    aliases = extras.get("source_ref_aliases")
+    if aliases is None:
+        boundaries = user.get("expression_hard_boundaries") if isinstance(user, dict) else None
+        aliases = boundaries.get("source_ref_aliases") if isinstance(boundaries, dict) else None
     if not isinstance(aliases, dict) or any(
         not isinstance(alias, str) or not alias or not isinstance(ref, str) or not ref
         for alias, ref in aliases.items()

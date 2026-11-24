@@ -1637,16 +1637,17 @@ def _build_latent_impulse_task_prompt(purpose: str) -> str:
     if purpose == "proactive_contact":
         return (
             "此刻是你过自己日常时脑海里掠过念头的瞬间。人面对手机与当下生活，真实可能冒出的念头往往不只一种惯性反应："
-            "请先扫一眼上下文里此刻真实存在的材料——眼前见闻与照片（shareable_visual_moments、fresh_world_tidbits、fresh_browsed_tidbit）、"
+            "请先扫一眼上下文里此刻真实存在的材料——此刻真实情绪与心里憋着的未决烦心事（active_affect、unresolved_worries）、"
+            "眼前见闻与照片（shareable_visual_moments、just_shared_photo_standalone、fresh_world_tidbits、fresh_browsed_tidbit）、"
             "身边人动态（npc_recent_drama）、已排定回访或可撤回消息（scheduled_come_back、recallable_own_messages）、"
             "对方近况与前瞻线索（prospective_cues、counterpart_recent_facts）、共享旧梗/畅想/常伴物件与特殊日子（counterpart_and_shared_understandings、special_date_cues）、"
             "个人口味观点与未拍板小犹豫（personal_taste_and_dilemmas）、心事余波（private_afterglow），"
-            "以及零负担随口闲扯、悬念吊胃口或干脆不想开口的沉默——"
+            "以及零负担随口闲扯、发图或给刚发出的照片补一句随口的话、悬念吊胃口、想找熟人倒苦水求安慰/显摆乐子，或干脆不想开口的沉默——"
             "只针对眼下确有真实触动的方向，自由写出 2 到 5 个彼此角度明显不同、不换皮重复的自然念头，并按真实直觉标上各自权重 weight（总和约 1.0）。"
             "切忌为了凑数硬编弱念头或无中生有：若此刻平淡犯懒或真没话想说，只写 2 条并把绝大部分权重给沉默完全自然；"
             "若此刻也可能干脆不打扰或先做自己的事，把沉默也作为一个真实选项标上对应权重；无真实对方线索绝不硬凑尬问，白日梦畅想不算既定承诺。"
             "注意分清主体与倾诉：自己的学业、社团、兼职排班、室友与家事属于自己的生活，不要把该找校内人办的事误当成对方是当事人；"
-            "但这不妨碍向朋友吐槽倾诉、留白露半句心事、聊观点或抛日常小纠结让他参谋，也不必在结尾强行拐回关系敲打或说教。"
+            "但这完全不妨碍在委屈憋闷时找信任的人吐槽垮掉求安慰、开心时显摆乐子、留半句悬念吊胃口或抛日常小纠结让他参谋，也不必在结尾强行拐回关系敲打或说教。"
             "严格基于上下文真实事实，绝不无中生有虚构上下文之外的新物品、新场景或新经历（纯假设脑洞与无目的轻闲扯不构成虚构世界事实）。"
             "每条一句平实第一人称大白话，不写心理学术语或格言口号，"
             '只返回严格 JSON：{"candidates":[{"id":"c1","weight":0.50,"impulse":"..."},...]}'
@@ -1827,7 +1828,86 @@ def _compact_sampling_context(
     fresh_world_tidbits: list[str] = []
     private_afterglow: list[str] = []
     special_date_cues: list[str] = []
+    active_affect_cues: list[str] = []
+    unresolved_worries: list[str] = []
+    just_shared_photo_standalone: str | None = None
+
+    raw_affect = full_materials.get("affect")
+    affect_items = (
+        raw_affect
+        if isinstance(raw_affect, list)
+        else raw_affect.get("active_episodes")
+        if isinstance(raw_affect, Mapping) and isinstance(raw_affect.get("active_episodes"), list)
+        else raw_affect.get("items")
+        if isinstance(raw_affect, Mapping) and isinstance(raw_affect.get("items"), list)
+        else ()
+    )
+    for af in affect_items:
+        if not isinstance(af, Mapping):
+            continue
+        comps = af.get("components")
+        if isinstance(comps, list) and comps:
+            for c in comps:
+                if not isinstance(c, Mapping):
+                    continue
+                dim = str(c.get("dimension") or "").strip()
+                val = c.get("intensity_bp") or c.get("current_intensity_bp")
+                if dim and isinstance(val, (int, float)) and val >= 1500:
+                    active_affect_cues.append(f"{dim}({int(val)}bp)")
+        else:
+            dim = str(af.get("dimension") or "").strip()
+            val = af.get("intensity_bp") or af.get("current_intensity_bp")
+            if dim and isinstance(val, (int, float)) and val >= 1500:
+                active_affect_cues.append(f"{dim}({int(val)}bp)")
+    active_affect_cues = active_affect_cues[:4]
+
+    raw_unres = full_materials.get("unresolved")
+    unres_items = (
+        raw_unres
+        if isinstance(raw_unres, list)
+        else raw_unres.get("items")
+        if isinstance(raw_unres, Mapping) and isinstance(raw_unres.get("items"), list)
+        else ()
+    )
+    for u_item in unres_items[:3]:
+        if isinstance(u_item, str) and u_item.strip():
+            unresolved_worries.append(u_item.strip()[:120])
+        elif isinstance(u_item, Mapping):
+            utxt = str(u_item.get("summary") or u_item.get("text") or u_item.get("label") or "").strip()
+            if utxt:
+                unresolved_worries.append(utxt[:120])
+
     if purpose == "proactive_contact":
+        raw_shared_photos = full_materials.get("photos_i_shared")
+        photo_rows = (
+            raw_shared_photos
+            if isinstance(raw_shared_photos, list)
+            else raw_shared_photos.get("items")
+            if isinstance(raw_shared_photos, Mapping) and isinstance(raw_shared_photos.get("items"), list)
+            else ()
+        )
+        if photo_rows and now_dt is not None:
+            latest_photo = next(
+                (p for p in reversed(photo_rows) if isinstance(p, Mapping)),
+                None,
+            )
+            if latest_photo is not None and latest_photo.get("he_spoke_after") is False:
+                shared_at_dt = _parse_local_datetime(
+                    str(latest_photo.get("shared_at") or latest_photo.get("occurred_at") or "")
+                )
+                if shared_at_dt is not None:
+                    age_sec = (now_dt - shared_at_dt).total_seconds()
+                    if 0 <= age_sec <= 1_800:
+                        about = str(
+                            latest_photo.get("photo_about")
+                            or latest_photo.get("about")
+                            or latest_photo.get("caption")
+                            or "一张刚拍的照片"
+                        ).strip()[:80]
+                        mins = max(1, int(age_sec // 60))
+                        just_shared_photo_standalone = (
+                            f"{mins}分钟前刚发出照片“{about}”（未附带文字，对方暂未回；可保持纯图不补话，也可随口补一两句）"
+                        )
         from .fuzzy_trace_hygiene import prettify_dialogue_history_text
 
         comp_texts = [
@@ -1926,6 +2006,12 @@ def _compact_sampling_context(
         ctx_payload["npc_recent_drama"] = npc_recent_drama
     if fresh_world_tidbits:
         ctx_payload["fresh_world_tidbits"] = fresh_world_tidbits
+    if active_affect_cues:
+        ctx_payload["active_affect"] = active_affect_cues
+    if unresolved_worries:
+        ctx_payload["unresolved_worries"] = unresolved_worries
+    if just_shared_photo_standalone:
+        ctx_payload["just_shared_photo_standalone"] = just_shared_photo_standalone
     if private_afterglow:
         ctx_payload["private_afterglow"] = private_afterglow
     if special_date_cues:

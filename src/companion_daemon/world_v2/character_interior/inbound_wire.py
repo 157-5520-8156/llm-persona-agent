@@ -764,17 +764,21 @@ def _provider_invocation_identity(
     tool_choice: object | None = None,
     tool_contract_identity: dict[str, str] | None = None,
     reference_bindings: dict | None = None,
+    source_ref_aliases: dict[str, str] | None = None,
 ) -> _ProviderInvocationIdentity:
+    extras_dict: dict[str, object] = {}
+    if tool_contract_identity is not None:
+        extras_dict["tool_contract_identity"] = tool_contract_identity
+    if reference_bindings is not None:
+        extras_dict["reference_bindings"] = reference_bindings
+    if source_ref_aliases is not None:
+        extras_dict["source_ref_aliases"] = source_ref_aliases
     request_hash = provider_invocation_request_hash(
         messages=messages,
         temperature=temperature,
         tools=tools,
         tool_choice=tool_choice,
-        identity_extras=(
-            {**({"tool_contract_identity": tool_contract_identity} if tool_contract_identity is not None else {}),
-             **({"reference_bindings": reference_bindings} if reference_bindings is not None else {})}
-            if tool_contract_identity is not None or reference_bindings is not None else None
-        ),
+        identity_extras=(extras_dict or None),
     )
     return _ProviderInvocationIdentity(
         model_call_id=(

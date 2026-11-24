@@ -493,6 +493,9 @@ _WIRE_SCAFFOLDING_DROP_KEYS: frozenset[str] = frozenset(
         "subject_refs",
         "recall_count",
         "freshness",
+        "confidence_bp",
+        "context_source_refs",
+        "predecessor_refs",
     }
 )
 
@@ -647,6 +650,8 @@ def _extract_experience_prose(item: Mapping[str, object]) -> str:
 def _compact_expression_capabilities_for_slim4(caps: Mapping[str, object]) -> dict[str, object]:
     out: dict[str, object] = {}
     for k, v in caps.items():
+        if k in {"profile_id", "private_turn_state_mode"}:
+            continue
         if k in {"reaction_options", "sticker_options"} and isinstance(v, list):
             compact_map: dict[str, str] = {}
             for opt in v:
@@ -657,11 +662,27 @@ def _compact_expression_capabilities_for_slim4(caps: Mapping[str, object]) -> di
                     continue
                 label = str(opt.get("label") or "").strip()
                 extra = str(opt.get("meaning") or opt.get("description") or opt.get("cue") or "").strip()
-                if extra and label and extra != label:
+                # Strip multi-sentence visual-scene essays ("[画面:...]") to keep sticker menus light
+                if "[画面:" in label:
+                    label = label.split("[画面:", 1)[0].strip()
+                if "[画面:" in extra:
+                    extra = extra.split("[画面:", 1)[0].strip()
+                if extra and label and extra != label and len(extra) <= 14:
                     compact_map[oid] = f"{label}·{extra}"
                 else:
-                    compact_map[oid] = extra or label or oid
+                    compact_map[oid] = label or extra or oid
             out[k] = compact_map if compact_map else v
+        elif k in {"reaction_options", "sticker_options"} and isinstance(v, Mapping):
+            compact_dict: dict[str, str] = {}
+            for oid, desc in v.items():
+                oid_s = str(oid or "").strip()
+                if not oid_s:
+                    continue
+                d_s = str(desc or "").strip()
+                if "[画面:" in d_s:
+                    d_s = d_s.split("[画面:", 1)[0].strip()
+                compact_dict[oid_s] = d_s or oid_s
+            out[k] = compact_dict if compact_dict else v
         else:
             out[k] = v
     return out
@@ -1137,17 +1158,86 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
     result.pop("lived_evidence_scope", None)
     result.pop("context_reading", None)
     pae = result.get("personal_action_evidence")
-    if isinstance(pae, Mapping) and not pae.get("results") and not pae.get("plans"):
-        result.pop("personal_action_evidence", None)
+    if isinstance(pae, Mapping):
+        raw_results = pae.get("results")
+        compact_results: list[dict[str, object]] = []
+        if isinstance(raw_results, list):
+            for entry in raw_results:
+                if not isinstance(entry, Mapping):
+                    continue
+                rtxt = str(entry.get("result_text") or "").strip()
+                if not rtxt:
+                    continue
+                sref = entry.get("source_ref")
+                item: dict[str, object] = {"result_text": rtxt}
+                if isinstance(sref, str) and sref:
+                    item["source_ref"] = ref_to_alias.get(sref, sref)
+                compact_results.append(item)
+        if compact_results:
+            result["personal_action_evidence"] = {"results": compact_results}
+        else:
+            result.pop("personal_action_evidence", None)
 
     pm = result.get("plan_management")
     has_active_plans = isinstance(pm, Mapping) and bool(pm.get("plans"))
     if not has_active_plans:
+        result.pop("plan_management", None)
         result.pop("plan_response_usage", None)
-    elif isinstance(result.get("plan_response_usage"), str):
-        result["plan_response_usage"] = (
-            "plan_response 可选：{operation:continue|revise|end, plan_id:<已有ID>, replacement:<revise时填>}，不与 life_intent 同轮混用。"
-        )
+    else:
+        compact_plans: list[dict[str, object]] = []
+        for p in pm.get("plans") or ():
+            if not isinstance(p, Mapping):
+                continue
+            compact_p: dict[str, object] = {}
+            for pk in ("plan_id", "status", "intention"):
+                if p.get(pk) is not None:
+                    compact_p[pk] = p[pk]
+            win = p.get("scheduled_window")
+            if isinstance(win, Mapping):
+                oa = str(win.get("opens_at") or "")
+                ca = str(win.get("closes_at") or "")
+                if len(oa) >= 16 and len(ca) >= 16:
+                    compact_p["window"] = f"{oa[11:16]}-{ca[11:16]}"
+            if compact_p:
+                compact_plans.append(compact_p)
+        if compact_plans:
+            result["plan_management"] = {"plans": compact_plans}
+        else:
+            result.pop("plan_management", None)
+        if isinstance(result.get("plan_response_usage"), str):
+            result["plan_response_usage"] = (
+                "plan_response 可选：{operation:continue|revise|end, plan_id:<已有ID>, replacement:<revise时填>}，不与 life_intent 同轮混用。"
+            )
+
+    aahb = result.get("appraisal_affect_hard_boundaries")
+    if isinstance(aahb, Mapping):
+        raw_heads = aahb.get("active_affect_heads")
+        compact_heads: list[dict[str, object]] = []
+        if isinstance(raw_heads, list):
+            for head in raw_heads:
+                if not isinstance(head, Mapping):
+                    continue
+                comps_out: list[dict[str, object]] = []
+                for comp in head.get("components") or ():
+                    if not isinstance(comp, Mapping):
+                        continue
+                    c_item: dict[str, object] = {}
+                    for ck in ("component_id", "dimension", "current_intensity_bp", "minimum_target_intensity_bp"):
+                        if comp.get(ck) is not None:
+                            c_item[ck] = comp[ck]
+                    if c_item:
+                        comps_out.append(c_item)
+                h_item: dict[str, object] = {}
+                if head.get("episode_id") is not None:
+                    h_item["episode_id"] = head["episode_id"]
+                if comps_out:
+                    h_item["components"] = comps_out
+                if h_item:
+                    compact_heads.append(h_item)
+        if compact_heads:
+            result["appraisal_affect_hard_boundaries"] = {"active_affect_heads": compact_heads}
+        else:
+            result.pop("appraisal_affect_hard_boundaries", None)
 
     req = result.get("request")
     if isinstance(req, dict):
@@ -1204,6 +1294,12 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
         shortcuts = cw_copy.get("citable_memory_shortcuts")
         shortcut_previews: list[str] = []
         if isinstance(shortcuts, list) and shortcuts and all(isinstance(s, Mapping) for s in shortcuts):
+            import re as _re_filler
+
+            _filler_shortcut_re = _re_filler.compile(
+                r"^【对方说过】(?:嗯+|(?:嗯哼)+|知道啦?|好[吧的呀]?|哈+|哦+|行|ok|你在干啥呢|在干嘛)[？?！!。~～]*$",
+                _re_filler.IGNORECASE,
+            )
             compact_shortcuts: list[str] = []
             for s in shortcuts:
                 alias = str(s.get("alias") or "").strip()
@@ -1215,6 +1311,8 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
                 unshared = "·未提过" if s.get("shared_in_chat") is False else ""
                 prev = str(s.get("preview") or "").strip().replace("\n", " ")
                 prev = _strip_memory_boilerplate_prefix(prev, first_person_prehistory=False)
+                if _filler_shortcut_re.match(prev):
+                    continue
                 if len(prev) > 48:
                     prev = prev[:48].rstrip("，、 ") + "…"
                 if alias:
@@ -1223,6 +1321,8 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
                         shortcut_previews.append(prev[:16])
             if compact_shortcuts:
                 cw_copy["citable_memory_shortcuts"] = compact_shortcuts
+            else:
+                cw_copy.pop("citable_memory_shortcuts", None)
         # Deduplicate memory_tree entries whose text is already verbatim-present in citable_memory_shortcuts
         mtree = cw_copy.get("memory_tree")
         if isinstance(mtree, Mapping) and shortcut_previews:
@@ -1243,49 +1343,25 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
                 cw_copy.pop("memory_tree", None)
         result["context_window"] = cw_copy
 
-    # Compact expression_hard_boundaries while strictly preserving source_ref_aliases & world_claim_source_refs
+    # Strip host-internal / redundant expression_hard_boundaries plumbing from slim4 LLM wire
+    # (host keeps source_ref_aliases in memory & audit identity_extras; scopes live on [Sxx] shortcuts)
     if isinstance(ehb_raw, Mapping):
         ehb_copy: dict[str, object] = {}
         for k, v in ehb_raw.items():
-            if k in {"contract", "authority", "companion_life_authority_availability"}:
+            if k in {
+                "contract",
+                "authority",
+                "companion_life_authority_availability",
+                "source_ref_aliases",
+                "world_claim_source_refs",
+                "biographical_coordinate_authority",
+            }:
                 continue
-            if k == "world_claim_source_refs" and isinstance(v, Mapping):
-                # Losslessly collapse identical large scope ref lists (e.g., 80 refs repeated 3x)
-                dedup_wcsr: dict[str, object] = {}
-                seen_lists: dict[tuple[str, ...], str] = {}
-                for sk, sv in v.items():
-                    if isinstance(sv, list) and len(sv) >= 8 and all(isinstance(x, str) for x in sv):
-                        sig = tuple(sv)
-                        if sig in seen_lists:
-                            dedup_wcsr[sk] = f"same_as:{seen_lists[sig]}"
-                        else:
-                            seen_lists[sig] = str(sk)
-                            dedup_wcsr[sk] = sv
-                    else:
-                        dedup_wcsr[sk] = sv
-                ehb_copy[k] = dedup_wcsr
-            elif k == "biographical_coordinate_authority" and isinstance(v, list):
-                bca_map: dict[str, str] = {}
-                logical_at_val = ""
-                for entry in v:
-                    if not isinstance(entry, Mapping):
-                        continue
-                    sref = str(entry.get("source_ref") or "").strip()
-                    fpath = str(entry.get("field_path") or "").strip()
-                    val = entry.get("value")
-                    if not logical_at_val and isinstance(entry.get("logical_at"), str):
-                        logical_at_val = entry["logical_at"]
-                    if sref and fpath:
-                        bca_map[sref] = f"{fpath}={val}"
-                if bca_map:
-                    if logical_at_val:
-                        bca_map["_logical_at"] = logical_at_val
-                    ehb_copy[k] = bca_map
-                else:
-                    ehb_copy[k] = v
-            else:
-                ehb_copy[k] = v
-        result["expression_hard_boundaries"] = ehb_copy
+            ehb_copy[k] = v
+        if ehb_copy:
+            result["expression_hard_boundaries"] = ehb_copy
+        else:
+            result.pop("expression_hard_boundaries", None)
 
     snapshot = result.get("inner_life_snapshot")
     if isinstance(snapshot, dict):

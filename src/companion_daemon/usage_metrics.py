@@ -220,6 +220,20 @@ MINIMAX_M3_OPENROUTER_PRICE = ModelPrice(
     cache_miss_usd_per_million=0.30,
     output_usd_per_million=1.20,
 )
+GEMINI_3_8_FLASH_PRICE = ModelPrice(
+    model="gemini-3.8-flash",
+    version="gemini-3.8-flash-startoken-2026-11-24",
+    cache_hit_usd_per_million=0.01245,
+    cache_miss_usd_per_million=0.1245,
+    output_usd_per_million=0.6225,
+)
+GEMINI_3_8_FLASH_OPENROUTER_PRICE = ModelPrice(
+    model="google/gemini-3.8-flash",
+    version="openrouter-gemini-3.8-flash-2026-11-24",
+    cache_hit_usd_per_million=0.083,
+    cache_miss_usd_per_million=0.83,
+    output_usd_per_million=4.12,
+)
 QWEN_PLUS_PRICE = ModelPrice(
     model="qwen/qwen-plus",
     version="qwen-2026-07-15",
@@ -366,6 +380,9 @@ MODEL_PRICES: Mapping[str, ModelPrice] = {
     "MiniMax/MiniMax-M3": MINIMAX_M3_DIRECT_PRICE,
     MINIMAX_M31_FLASH_OPENROUTER_PRICE.model: MINIMAX_M31_FLASH_OPENROUTER_PRICE,
     MINIMAX_M3_OPENROUTER_PRICE.model: MINIMAX_M3_OPENROUTER_PRICE,
+    GEMINI_3_8_FLASH_PRICE.model: GEMINI_3_8_FLASH_PRICE,
+    "models/gemini-3.8-flash": GEMINI_3_8_FLASH_PRICE,
+    GEMINI_3_8_FLASH_OPENROUTER_PRICE.model: GEMINI_3_8_FLASH_OPENROUTER_PRICE,
     QWEN_PLUS_PRICE.model: QWEN_PLUS_PRICE,
     "qwen-plus": QWEN_PLUS_PRICE,
     QWEN_3_5_PLUS_PRICE.model: QWEN_3_5_PLUS_PRICE,
@@ -606,8 +623,9 @@ def estimate_provider_request_reserve_cny(
     *,
     request_payload: Mapping[str, object],
     cny_per_usd: float = CNY_PER_USD,
+    fallback_model: str = "",
 ) -> float:
-    model = str(request_payload.get("model") or "")
+    model = str(request_payload.get("model") or fallback_model or "")
     price = resolve_model_price(model, conservative_peak=True)
     if price is UNPRICED_MODEL_CONSERVATIVE_PRICE:
         raise ProviderRequestPricingUnavailable("provider request model has no installed price")
@@ -619,7 +637,14 @@ def estimate_provider_request_reserve_cny(
         "deepseek-v4-pro",
     }:
         raise ProviderRequestPricingUnavailable("provider request model has no installed price")
-    output_limit = request_payload.get("max_completion_tokens", request_payload.get("max_tokens"))
+    gen_cfg = request_payload.get("generationConfig")
+    output_limit = request_payload.get(
+        "max_completion_tokens",
+        request_payload.get(
+            "max_tokens",
+            gen_cfg.get("maxOutputTokens") if isinstance(gen_cfg, Mapping) else None,
+        ),
+    )
     if type(output_limit) is not int or output_limit <= 0:
         raise ProviderRequestPricingUnavailable("provider request requires a positive output ceiling")
     count = request_payload.get("n", 1)
