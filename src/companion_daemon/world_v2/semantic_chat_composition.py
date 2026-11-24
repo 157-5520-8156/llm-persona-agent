@@ -907,6 +907,7 @@ def build_semantic_chat_composition(
                 tool_result_carrier=resolved_carrier,
                 reasoning_effort=settings.world_v2_character_reasoning_effort,
                 max_completion_tokens=4_096,
+                proxy_url=settings.openai_proxy_url,
                 usage_observer=usage_observer,
             )
             flash_model = provider_flash
@@ -953,6 +954,7 @@ def build_semantic_chat_composition(
                 tool_result_carrier=resolved_carrier,
                 reasoning_effort=settings.world_v2_character_reasoning_effort,
                 max_completion_tokens=4_096,
+                proxy_url=settings.openai_proxy_url,
                 usage_observer=usage_observer,
             )
             flash_model = provider_flash

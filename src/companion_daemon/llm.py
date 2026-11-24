@@ -2406,6 +2406,7 @@ class OpenRouterCharacterChatModel(QwenChatModel):
         tool_result_carrier: str = "native",
         reasoning_effort: str = "none",
         max_completion_tokens: int = 4_096,
+        proxy_url: str | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
         usage_observer: Callable[[ModelCallUsage], None] | None = None,
         circuit_breaker: ProviderCircuitBreaker | None = None,
@@ -2425,6 +2426,23 @@ class OpenRouterCharacterChatModel(QwenChatModel):
         self._openrouter_reasoning_effort = normalized_effort
         if circuit_breaker is None and usage_observer is not None:
             circuit_breaker = shared_openrouter_circuit_breaker()
+        resolved_client = client
+        clean_proxy = str(proxy_url or "").strip() or None
+        host = (urlsplit(base_url).hostname or "").strip().lower()
+        if (
+            resolved_client is None
+            and transport is None
+            and clean_proxy
+            and host not in {"", "127.0.0.1", "localhost", "::1"}
+        ):
+            resolved_client = httpx.AsyncClient(
+                timeout=45,
+                trust_env=False,
+                proxy=clean_proxy,
+            )
+            self._effective_proxy_url: str | None = clean_proxy
+        else:
+            self._effective_proxy_url = None
         super().__init__(
             api_key,
             base_url,
@@ -2436,7 +2454,7 @@ class OpenRouterCharacterChatModel(QwenChatModel):
             usage_observer=usage_observer,
             circuit_breaker=circuit_breaker,
             capacity_gate=capacity_gate,
-            client=client,
+            client=resolved_client,
         )
         if self._openrouter_reasoning_effort:
             self.thinking_enabled = True
@@ -3115,6 +3133,7 @@ class GeminiNativeCharacterChatModel(QwenChatModel):
         explicit_cache_enabled: bool = True,
         cache_ttl_seconds: int = 900,
         max_completion_tokens: int = 4_096,
+        proxy_url: str | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
         usage_observer: Callable[[ModelCallUsage], None] | None = None,
         circuit_breaker: ProviderCircuitBreaker | None = None,
@@ -3136,6 +3155,23 @@ class GeminiNativeCharacterChatModel(QwenChatModel):
         self._cache_lock = asyncio.Lock()
         if circuit_breaker is None and usage_observer is not None:
             circuit_breaker = shared_gemini_circuit_breaker()
+        resolved_client = client
+        clean_proxy = str(proxy_url or "").strip() or None
+        host = (urlsplit(self._gemini_origin).hostname or "").strip().lower()
+        if (
+            resolved_client is None
+            and transport is None
+            and clean_proxy
+            and host not in {"", "127.0.0.1", "localhost", "::1"}
+        ):
+            resolved_client = httpx.AsyncClient(
+                timeout=45,
+                trust_env=False,
+                proxy=clean_proxy,
+            )
+            self._effective_proxy_url: str | None = clean_proxy
+        else:
+            self._effective_proxy_url = None
         super().__init__(
             api_key,
             self._gemini_origin,
@@ -3147,7 +3183,7 @@ class GeminiNativeCharacterChatModel(QwenChatModel):
             usage_observer=usage_observer,
             circuit_breaker=circuit_breaker,
             capacity_gate=capacity_gate,
-            client=client,
+            client=resolved_client,
         )
         if self._gemini_reasoning_effort:
             self.thinking_enabled = True

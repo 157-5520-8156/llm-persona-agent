@@ -441,6 +441,7 @@ def dialogue_tail_inbound_material(material: dict[str, object]) -> dict[str, obj
         result,
         (
             "inner_life_snapshot",
+            "activity_source_rule",
             "context_reading",
             "context_window",
             "appraisal_affect_hard_boundaries",

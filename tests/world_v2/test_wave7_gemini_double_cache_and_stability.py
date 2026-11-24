@@ -10,12 +10,15 @@ import pytest
 
 from companion_daemon.llm import (
     GeminiNativeCharacterChatModel,
+    OpenRouterCharacterChatModel,
     _compact_gemini_structured_user_text,
     _estimate_gemini_tokens,
     _split_gemini_user_cache_prefix,
 )
 from companion_daemon.world_v2.character_interior.inbound_context_presentation import (
+    cache_ordered_inbound_material,
     compact_slim4_inbound_wire,
+    dialogue_tail_inbound_material,
 )
 from companion_daemon.world_v2.external_world_perception.attention import (
     _cross_source_identity_match_sql,
@@ -404,3 +407,76 @@ def test_wave7_external_perception_headline_dedup_sql():
     sql = _cross_source_identity_match_sql("exposed_revision")
     assert "$.headline" in sql
     assert "LENGTH(TRIM(" in sql
+
+
+def test_wave7_activity_source_rule_stays_in_volatile_tail_no_cache_drift():
+    stable_body = "沈知栀长期稳定背景与过往记忆摘要。" * 240
+
+    def _render_user(rule_text: str) -> str:
+        pkt = {
+            "lived_evidence_scope": "stable-scope",
+            "expression_capabilities": {"modalities": ["text", "sticker"]},
+            "activity_source_rule": rule_text,
+            "inner_life_snapshot": {
+                "materials": {
+                    "stable_self": stable_body,
+                    "automatic_prefetch": {"items": [{"text": "turn prefetch"}]},
+                    "recent_dialogue": [{"speaker": "counterpart", "text": "hello"}],
+                }
+            },
+            "current_trigger_message": {"text": "hello"},
+        }
+        ordered = cache_ordered_inbound_material(pkt)
+        tailed = dialogue_tail_inbound_material(ordered)
+        keys = list(tailed.keys())
+        assert keys.index("activity_source_rule") > keys.index("inner_life_snapshot")
+        return json.dumps(tailed, ensure_ascii=False, separators=(",", ":"))
+
+    u_without_ended = _render_user("No exact current-activity source is listed here.")
+    u_with_ended = _render_user(
+        "Recently ended activities prove only that the lifecycle ended; "
+        "No exact current-activity source is listed here."
+    )
+    prefix_a, _tail_a = _split_gemini_user_cache_prefix(u_without_ended)
+    prefix_b, _tail_b = _split_gemini_user_cache_prefix(u_with_ended)
+    assert prefix_a and prefix_a == prefix_b
+    assert "activity_source_rule" not in prefix_a
+
+
+@pytest.mark.asyncio
+async def test_wave7_gemini_and_openrouter_proxy_wiring_skips_localhost_and_mock():
+    gem_remote = GeminiNativeCharacterChatModel(
+        api_key="k",
+        base_url="https://star-token.ljj233.top",
+        model="gemini-3.8-flash",
+        proxy_url="http://127.0.0.1:7897",
+    )
+    gem_local = GeminiNativeCharacterChatModel(
+        api_key="k",
+        base_url="http://127.0.0.1:9999",
+        model="gemini-3.8-flash",
+        proxy_url="http://127.0.0.1:7897",
+    )
+    gem_mock = GeminiNativeCharacterChatModel(
+        api_key="k",
+        base_url="https://star-token.ljj233.top",
+        model="gemini-3.8-flash",
+        proxy_url="http://127.0.0.1:7897",
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json={})),
+    )
+    or_remote = OpenRouterCharacterChatModel(
+        api_key="k",
+        base_url="https://openrouter.ai/api/v1",
+        model="google/gemini-3.5-flash-lite",
+        proxy_url="http://127.0.0.1:7897",
+    )
+    try:
+        assert gem_remote._effective_proxy_url == "http://127.0.0.1:7897"
+        assert gem_local._effective_proxy_url is None
+        assert gem_mock._effective_proxy_url is None
+        assert or_remote._effective_proxy_url == "http://127.0.0.1:7897"
+    finally:
+        await gem_remote.aclose()
+        await gem_local.aclose()
+        await gem_mock.aclose()
+        await or_remote.aclose()
