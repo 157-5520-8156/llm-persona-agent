@@ -1567,23 +1567,135 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
         result["inner_life_snapshot"] = snap_copy
     from .fuzzy_trace_hygiene import enforce_single_place_slim4_hygiene
 
-    # Wave 7: break 3+ consecutive companion sticker snowballs without mutating stable prefix
+    # Wave 7/8: break consecutive sticker / goodbye-sleep loops & note delayed retries strictly in volatile tail
     cur_msg_tail = result.get("current_trigger_message")
     if isinstance(cur_msg_tail, dict):
         snap_tail = result.get("inner_life_snapshot")
         mats_tail = snap_tail.get("materials") if isinstance(snap_tail, Mapping) else None
+        tail_updates: dict[str, object] = {}
         consec_stickers = _count_consecutive_companion_sticker_turns(
             cur_msg_tail, mats_tail if isinstance(mats_tail, Mapping) else None
         )
         if consec_stickers >= 2 and not _counterpart_turn_has_sticker_or_image(cur_msg_tail):
+            tail_updates["sticker_rhythm_note"] = (
+                "你刚才已经连续两轮发了表情包，这轮正常聊不用再带表情包，直接纯文字回更像真人（除非正在斗图）。"
+            )
+        consec_sleep_goodbyes = _count_consecutive_companion_sleep_goodbye_turns(
+            cur_msg_tail, mats_tail if isinstance(mats_tail, Mapping) else None
+        )
+        if consec_sleep_goodbyes >= 2:
+            tail_updates["sleep_loop_rhythm_note"] = (
+                "你刚才已经连续两轮说过要睡或催睡了；真打算睡就干脆简短收尾或直接保持沉默（messages=[]），"
+                "如果被他聊岔开了就自然顺着新话头接，别每轮反复念叨“真睡了/快去睡”。"
+            )
+        delayed_min = _delayed_trigger_elapsed_minutes(
+            cur_msg_tail,
+            snap_tail if isinstance(snap_tail, Mapping) else None,
+            mats_tail if isinstance(mats_tail, Mapping) else None,
+        )
+        if delayed_min is not None and delayed_min >= 5:
+            tail_updates["delayed_reply_note"] = (
+                f"注意：对方这条消息是约 {delayed_min} 分钟前发的，并非刚收到；"
+                "请按真实时间差自然承接（如刚看到/刚忙完/刚醒），不要假装秒回。"
+            )
+        if tail_updates:
             result["current_trigger_message"] = {
                 **cur_msg_tail,
-                "sticker_rhythm_note": (
-                    "你刚才已经连续两轮发了表情包，这轮正常聊不用再带表情包，直接纯文字回更像真人（除非正在斗图）。"
-                ),
+                **tail_updates,
             }
 
     return enforce_single_place_slim4_hygiene(result)
+
+
+_SLEEP_GOODBYE_TURN_RE = re.compile(
+    r"(真睡了|先睡了|睡了睡了|赶紧睡|快睡吧|快去睡|晚安|去睡了|睡觉去|老实睡觉|闭眼睡|睡吧你|我去睡了)"
+)
+
+
+def _collapse_speaker_turns(
+    cur_msg: Mapping[str, object],
+    mats: Mapping[str, object] | None,
+) -> list[tuple[str, str]]:
+    bubbles: list[tuple[str, str]] = []
+    lw = cur_msg.get("live_chat_window")
+    if isinstance(lw, list) and lw:
+        from .fuzzy_trace_hygiene import _COMPANION_PREFIX_RE, _strip_speaker_prefix
+
+        for line in lw:
+            if not isinstance(line, str) or not line.strip():
+                continue
+            if _COMPANION_PREFIX_RE.match(line):
+                bubbles.append(("companion", _strip_speaker_prefix(line)))
+            else:
+                bubbles.append(("counterpart", line))
+    elif isinstance(mats, Mapping):
+        rd = mats.get("recent_dialogue")
+        rd_entries: list[object] = []
+        if isinstance(rd, list):
+            rd_entries = rd
+        elif isinstance(rd, Mapping):
+            rd_entries = list(rd.get("stable_turns") or [])
+            if isinstance(rd.get("volatile_last_turn"), Mapping):
+                rd_entries.append(rd["volatile_last_turn"])
+        for entry in rd_entries:
+            if not isinstance(entry, Mapping):
+                continue
+            spk = str(entry.get("speaker") or "").strip().lower()
+            txt = str(entry.get("text") or "").strip()
+            if spk in {"companion", "assistant", "self", "agent"}:
+                bubbles.append(("companion", txt))
+            elif spk:
+                bubbles.append(("counterpart", txt))
+    if not bubbles:
+        return []
+    turns: list[tuple[str, str]] = []
+    for spk, txt in bubbles:
+        if turns and turns[-1][0] == spk:
+            turns[-1] = (spk, turns[-1][1] + "\n" + txt)
+        else:
+            turns.append((spk, txt))
+    return turns
+
+
+def _count_consecutive_companion_sleep_goodbye_turns(
+    cur_msg: Mapping[str, object],
+    mats: Mapping[str, object] | None,
+) -> int:
+    turns = _collapse_speaker_turns(cur_msg, mats)
+    consecutive = 0
+    for spk, combined in reversed(turns):
+        if spk != "companion":
+            continue
+        if _SLEEP_GOODBYE_TURN_RE.search(combined):
+            consecutive += 1
+        else:
+            break
+    return consecutive
+
+
+def _delayed_trigger_elapsed_minutes(
+    cur_msg: Mapping[str, object],
+    snap: Mapping[str, object] | None,
+    mats: Mapping[str, object] | None,
+) -> int | None:
+    obs_raw = cur_msg.get("observed_at")
+    lt_raw = (
+        (mats.get("logical_time") if isinstance(mats, Mapping) else None)
+        or (snap.get("logical_time") if isinstance(snap, Mapping) else None)
+    )
+    if not isinstance(obs_raw, str) or not isinstance(lt_raw, str):
+        return None
+    try:
+        obs_dt = datetime.fromisoformat(obs_raw.replace("Z", "+00:00"))
+        lt_dt = datetime.fromisoformat(lt_raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if obs_dt.tzinfo is None or lt_dt.tzinfo is None:
+        return None
+    delta_s = (lt_dt - obs_dt).total_seconds()
+    if delta_s < 300:
+        return None
+    return int(round(delta_s / 60.0))
 
 
 def _line_has_sticker_marker(text: str) -> bool:

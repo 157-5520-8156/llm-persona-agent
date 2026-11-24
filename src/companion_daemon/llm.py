@@ -2881,11 +2881,12 @@ def _compact_gemini_structured_user_text(raw_text: str) -> str:
     if (
         not raw_text.startswith("{")
         or '"inner_life_snapshot"' not in raw_text
-        or '"expression_capabilities"' in raw_text
+        or '"current_trigger_message"' in raw_text
         or not (
             '"inner_turn"' in raw_text
             or '"wire_contract"' in raw_text
             or '"purpose_contract"' in raw_text
+            or '"capability_manifest"' in raw_text
         )
     ):
         return raw_text
@@ -2958,7 +2959,11 @@ def _compact_gemini_structured_user_text(raw_text: str) -> str:
                         if not isinstance(ep, dict):
                             cleaned_aff.append(ep)
                             continue
-                        ep_copy = dict(ep)
+                        ep_copy = {
+                            ek: ev
+                            for ek, ev in ep.items()
+                            if ek not in {"expression_history_refs", "resolution_refs"}
+                        }
                         comps = ep_copy.get("components")
                         if isinstance(comps, list):
                             new_comps = []
@@ -2972,13 +2977,89 @@ def _compact_gemini_structured_user_text(raw_text: str) -> str:
                                     if ck != "decay_profile"
                                 }
                                 arefs = c_copy.get("appraisal_refs")
-                                if isinstance(arefs, list) and all(a is None for a in arefs):
-                                    c_copy.pop("appraisal_refs", None)
+                                if isinstance(arefs, list):
+                                    non_null = [a for a in arefs if a is not None]
+                                    if not non_null:
+                                        c_copy.pop("appraisal_refs", None)
+                                    else:
+                                        compact_refs: list[object] = []
+                                        for ref_item in non_null[-2:]:
+                                            if isinstance(ref_item, dict):
+                                                aid = ref_item.get("appraisal_id")
+                                                if isinstance(aid, str) and aid:
+                                                    compact_refs.append(aid)
+                                                else:
+                                                    compact_refs.append(
+                                                        _strip_gemini_proof_hashes(ref_item)
+                                                    )
+                                            else:
+                                                compact_refs.append(ref_item)
+                                        c_copy["appraisal_refs"] = compact_refs
                                 new_comps.append(c_copy)
                             ep_copy["components"] = new_comps
                         cleaned_aff.append(ep_copy)
                     mats_copy["affect"] = cleaned_aff
-                snap_out["materials"] = mats_copy
+                if "appraisals" in mats_copy:
+                    raw_apps = mats_copy["appraisals"]
+                    if isinstance(raw_apps, list):
+                        slim_apps = []
+                        for ap_item in raw_apps[-6:]:
+                            if not isinstance(ap_item, dict):
+                                slim_apps.append(ap_item)
+                                continue
+                            ap_copy = {
+                                ak: av
+                                for ak, av in ap_item.items()
+                                if ak not in {"evidence_refs", "accepted_at", "expires_at"}
+                            }
+                            if isinstance(ap_copy.get("hypotheses"), list):
+                                ap_copy["hypotheses"] = [
+                                    {
+                                        hk: hv
+                                        for hk, hv in h.items()
+                                        if hk not in {"hypothesis_id", "evidence_refs"}
+                                    }
+                                    if isinstance(h, dict)
+                                    else h
+                                    for h in ap_copy["hypotheses"][:3]
+                                ]
+                            slim_apps.append(_strip_gemini_proof_hashes(ap_copy))
+                        mats_copy["appraisals"] = slim_apps
+                    else:
+                        mats_copy["appraisals"] = _strip_gemini_proof_hashes(raw_apps)
+                # Keep stable structured materials ahead of volatile tail keys for Gemini cache splitting
+                _volatile_mat_keys = (
+                    "world_planning",
+                    "recent_self_experiences",
+                    "week_diary",
+                    "pending_world_occurrences",
+                    "remembered_material",
+                    "automatic_prefetch",
+                    "perception",
+                    "situation",
+                    "affect",
+                    "appraisals",
+                    "since_he_last_spoke",
+                    "advisories",
+                    "recent_dialogue",
+                    "logical_time",
+                )
+                ordered_mats: dict[str, object] = {}
+                for mk, mv in mats_copy.items():
+                    if mk not in _volatile_mat_keys:
+                        ordered_mats[mk] = mv
+                for mk in _volatile_mat_keys:
+                    if mk in mats_copy:
+                        ordered_mats[mk] = mats_copy[mk]
+                snap_out["materials"] = ordered_mats
+            # Ensure stable materials precede volatile snapshot coordinates on the wire
+            # so _split_gemini_user_cache_prefix captures stable materials into cachedContents.
+            if "materials" in snap_out:
+                reordered_snap: dict[str, object] = {"materials": snap_out["materials"]}
+                for sk, sv in snap_out.items():
+                    if sk != "materials":
+                        reordered_snap[sk] = sv
+                snap_out = reordered_snap
             compacted[k] = snap_out
             continue
         if k == "capability_manifest" and isinstance(v, dict):

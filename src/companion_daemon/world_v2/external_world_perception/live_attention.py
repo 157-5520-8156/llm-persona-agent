@@ -570,6 +570,14 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
                 completed_at=self._wall_clock(),
                 observed_at=observed_at,
             )
+        from .attention import _character_is_actively_sleeping
+
+        if _character_is_actively_sleeping(context):
+            return self._supersede_claimed_attempt(
+                window=window,
+                completed_at=self._wall_clock(),
+                observed_at=observed_at,
+            )
         retry_ordinal = int(attempt_row["retry_ordinal"])
         failure_codes: tuple[str, ...] = ()
         rejected_json: str | None = None

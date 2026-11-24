@@ -3,6 +3,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
+import re
 import sqlite3
 from threading import RLock
 from typing import Any, Literal
@@ -72,6 +73,51 @@ def _cross_source_identity_match_sql(other_alias: str) -> str:
                 = LOWER(TRIM(COALESCE(json_extract(revision.normalized_json, '$.headline'), '')))
         )
     """
+_SLEEP_ACTIVITY_KIND_TOKENS = ("sleep", "nap", "slumber", "bedtime")
+_ACTIVE_SLEEP_INTENTION_RE = re.compile(
+    r"(睡觉|睡一觉|入睡|睡着|午睡|小睡|补觉|上床睡|躺下睡|准备睡|先睡|闭上眼.*睡|闭眼.*睡|钻被窝.*睡|熄灯.*睡|关灯.*睡)"
+)
+_ALREADY_AWAKE_INTENTION_RE = re.compile(r"(刚睡醒|刚醒|已经醒了|起床洗漱|爬起床|醒来后)")
+_SLEEP_ATTENTION_DEFER_SECONDS = 1200
+
+
+def _character_is_actively_sleeping(context: object) -> bool:
+    """Return True when the character's pinned active activity is sleeping/napping.
+
+    Prevents background external perception (e.g. Bilibili browsing) from running
+    and generating sleepwalking `outreach_urge` prompts while she is asleep.
+    """
+    situation = getattr(context, "situation", None)
+    if not situation:
+        return False
+    for item in situation:
+        if getattr(item, "context_kind", None) != "world_life":
+            continue
+        raw_text = getattr(item, "text", None)
+        if not isinstance(raw_text, str) or not raw_text.startswith("{"):
+            continue
+        try:
+            payload = json.loads(raw_text)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        if payload.get("context_kind") != "active_activity" or payload.get("status") != "active":
+            continue
+        kind = str(payload.get("activity_kind") or "").strip().lower()
+        if any(tok in kind for tok in _SLEEP_ACTIVITY_KIND_TOKENS):
+            return True
+        acc = payload.get("accepted_intention")
+        intention_text = str(acc.get("text") or "") if isinstance(acc, dict) else ""
+        if (
+            intention_text
+            and _ACTIVE_SLEEP_INTENTION_RE.search(intention_text)
+            and not _ALREADY_AWAKE_INTENTION_RE.search(intention_text)
+        ):
+            return True
+    return False
+
+
 class SQLiteShadowAttentionCoordinator:
     _requires_durable_snapshot: bool = False
     def __init__(
@@ -242,6 +288,24 @@ class SQLiteShadowAttentionCoordinator:
                 observed_at=observed_at,
             )
             self._validate_context(context=context, observed_at=observed_at)
+            if _character_is_actively_sleeping(context):
+                defer_until = observed_at + timedelta(seconds=_SLEEP_ATTENTION_DEFER_SECONDS)
+                with self._database_write_lock, self._lock:
+                    self._connection.execute(
+                        """
+                        UPDATE external_perception_attention_opportunities
+                        SET next_attempt_at = ?
+                        WHERE opportunity_id = ? AND status = 'waiting'
+                        """,
+                        (_iso_utc(defer_until), str(opportunity["opportunity_id"])),
+                    )
+                    self._connection.commit()
+                return PerceptionAdvanceResult(
+                    status="window_wait",
+                    progressed_units=0,
+                    next_wake_at=defer_until,
+                    more_due=False,
+                )
             frozen = self._freeze_window(
                 opportunity_id=str(opportunity["opportunity_id"]),
                 context=context,

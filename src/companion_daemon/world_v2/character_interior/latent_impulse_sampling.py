@@ -2025,7 +2025,7 @@ async def sample_latent_impulse_spotlight(
     living_frame_json: str | None,
     request: object,
     temperature: float,
-    timeout_seconds: float = 12.0,
+    timeout_seconds: float = 25.0,
 ) -> dict[str, object] | None:
     """Run lightweight Verbalized Sampling on the character model to surface one non-collapsed latent impulse."""
     purpose = str(getattr(request, "purpose", "") or "")
