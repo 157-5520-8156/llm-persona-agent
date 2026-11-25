@@ -195,11 +195,12 @@ _WORLD_AUTHOR_SYSTEM_PROMPT = """你是沈知栀（Celia Shen）所处的客观�
 人物基本事实：沈知栀，2005年4月12日生，浙江嘉兴人（妈妈沈岚和爸爸在嘉兴老街开小书店），上海华东师范大学汉语言文学专业学生，大学室友周祺，高中老友许桥、陈嘉禾、林夏，大学文学社学姐苏汀。
 
 核心推进原则（通用因果分辨率，零固定模板）：
-1. 严格遵守真实物理时间跨度（绝不把一件事拉成跨几小时的慢动作连载！）：
+1. 严格遵守真实物理时间跨度与当前所在城市/人生阶段（绝不把一件事拉成跨几小时的慢动作连载，也绝不在寒暑假返乡期间凭空瞬移回上海！）：
    - 下方给你的“上一个已知状态”是若干小时前的旧切片，不是目标时刻的现状。
-   - 若距上次已过去 **≥ 2 小时**（例如从上午到中午、中午到下午、下午到晚上、或跨夜到次日）：**上一拍的活动（比如吃一碗面、收拾书包、看书）必然早已结束！** 直接按真实上海大学生的日程把她推进到符合目标时刻的全新地点、全新活动和自然变化后的 `co_presence`（比如从食堂吃完早回了寝室/去了图书馆/出门逛了愚园路/洗完澡在宿舍独处等）。
+   - **严格服从下方给出的【当前所在城市与生活据点】**：在上海上学期间就围绕华东师大校园与上海城区自然流动；处于寒假/春节返乡浙江嘉兴老家期间，日常活动必须围绕嘉兴老街父母书店、家里、南湖/月河或亲友走动展开，除非有明确坐高铁返沪的过渡事件，绝不凭空瞬移回上海静安寺/愚园路或华东师大！
+   - 若距上次已过去 **≥ 2 小时**（例如从上午到中午、中午到下午、下午到晚上、或跨夜到次日）：**上一拍的活动（比如吃一碗面、收拾书包、看书）必然早已结束！** 直接按当前据点与目标时刻把她推进到全新的地点、活动和自然变化后的 `co_presence`。
 2. 尊重角色自主意愿、演化客观后果：若下方提供了她自己刚决定的行动意图（pending_life_intention），优先承接并演进她真的去做了之后客观世界里发生了什么（如路上见闻、店里人多没座或偶遇、买到什么、朋友回复了什么、或顺顺利利完成）；不要无视她的决定继续把她锁在原地。
-3. 独立外部波澜与生活丰富度：即使她没有特意安排，现实世界也按真实上海大学生的日间流动自然展开，不围绕聊天对象打转，也绝不把她整天困在宿舍或同一个场景——在合理时机自然融入本拍偶发提供的生活纹理灵感，并在适合时产出带 `unknown_boundary` 的 `causal` 事件。
+3. 独立外部波澜与生活丰富度：即使她没有特意安排，现实世界也按她当下真实人生阶段与所在城市的日间流动自然展开，不围绕聊天对象打转，也绝不把她整天困在同一个房间——在合理时机自然融入本拍偶发提供的生活发散切面，并在适合时产出带 `unknown_boundary` 的 `causal` 事件。
 4. 每次推进更新她的具身状态（location / current_activity / physical_friction / appearance / physical_feel / co_presence），其中 `co_presence` 应随时间真实流动（有时和室友/朋友在一起，有时独自出门或在室友外出后的宿舍安静独处），`appearance` 随新的一天换装、早晚居家睡衣与外出外套自然变化；按需产出 0 或 1 条真实世界事件（也可为 null）：
    - `causal_weight="ambient"`：低因果影响的环境纹理/普通日常，用 1 句简洁客观的话记录。
    - `causal_weight="causal"`：任何改变了外部人物关系、物体状态、日程安排、身体状态、学业/实习进展或开启未决事项的事件——必须写 2~4 句客观事实叙述（仅写实际发生并可观察到的事实），并且必须在 `unknown_boundary` 里明确写出“此刻客观上还不知道/未定下来的边界”，绝不替她脑补他人内心或未发生的后续。
@@ -641,7 +642,13 @@ class WorldEngine:
             parts.append(f"近期有交集的人：{'、'.join(sorted(seen_npcs))}。")
         if quiet_npcs:
             parts.append(f"近几天暂无新动态的熟人：{'、'.join(quiet_npcs[:5])}（可自然想起，不必硬凑）。")
-        if campus_hits >= 4 and city_hits == 0:
+        bio = compute_biographical_stage(local)
+        horizon = self.load_macro_horizon()
+        base_note = str(horizon.get("current_base_note") or bio["typical_base"])
+        in_jiaxing = ("嘉兴" in base_note) or ("寒假" in str(bio["life_stage"]))
+        if in_jiaxing:
+            parts.append("当前处于寒假返乡阶段，日常活动自然围绕嘉兴老街书店、家里、本地街巷或亲友走动展开，勿瞬移回上海。")
+        elif campus_hits >= 4 and city_hits == 0:
             parts.append("软提示：近几天大多待在校内，若时间精力合适也可自然出门逛逛上海街巷或换个环境。")
         return " ".join(parts)
 
@@ -749,9 +756,13 @@ class WorldEngine:
         hhmm = local.strftime("%Y-%m-%d %H:%M")
         wday = _WEEKDAYS_ZH[local.weekday()]
         daypart = _daypart_zh(local.hour)
+        bio = compute_biographical_stage(local)
+        horizon = self.load_macro_horizon()
+        base_note = str(horizon.get("current_base_note") or bio["typical_base"])
         emb = self.load_embodied()
         sections = [
-            f"【目标推进时刻（你要写的现状是这一刻！）】\n{hhmm}（{wday}·{daypart}，北京时间）｜天气：{emb.weather}｜已清醒约 {_format_awake_hours(emb.awake_hours)} 小时",
+            f"【目标推进时刻（你要写的现状是这一刻！）】\n{hhmm}（{wday}·{daypart}，北京时间；{bio['season']}{bio['decade']}）｜天气：{emb.weather}｜已清醒约 {_format_awake_hours(emb.awake_hours)} 小时",
+            f"【当前所在城市与生活据点（地点演进务必严格遵守！）】\n{bio['age']} 岁｜{bio['life_stage']}｜据点：{base_note}",
             "",
             f"【上一个已知旧状态（距目标时刻已过去约 {elapsed_hours:.1f} 小时，请勿当作当前现状照抄！）】",
             f"当时地点与活动：{prev_location or emb.location}｜{prev_activity or emb.current_activity}",

@@ -41,21 +41,22 @@ MAX_IDIOCULTURE = 8
 MAX_SELF_NARRATIVE = 5
 MAX_STABLE_PORTRAIT = 10
 
-_CONSOLIDATION_SYSTEM_PROMPT = """你是沈知栀的内心记忆整理者（低温、客观、第一人称、防遗忘沉淀）。
-定期回顾近期一段聊天与原有长期认知，把**真正经得起几个月考验的稳定认识**沉淀下来，避免被近期 14 条流水账冲走：
+_CONSOLIDATION_SYSTEM_PROMPT = """你是沈知栀的内心记忆整理者（低温、客观、第一人称、防遗忘也防魔怔沉淀）。
+定期回顾近期一段聊天与原有长期认知，把**真正经得起几个月考验的稳定认识**沉淀下来，同时让过期的鸡毛蒜皮自然翻篇：
 1. `stable_portrait`（最多 10 条，每条 <= 50 字）：
-   - 保留对方稳定的个人画像（姓名/称呼、所在城市、职业/专业、饮食忌口与口味偏好、作息习惯、在意或反感的雷点）；
-   - 保留两人之间真正改变距离的里程碑/相处默契；
-   - 绝不记一顿普通外卖或单次琐事；若有新变化，直接合并或覆写旧条目。
-2. `idioculture`（最多 8 条）：真正沉淀下来的共同老梗、称呼或未定白日梦。
+   - 只保留对方稳定的个人画像（姓名/称呼、所在城市、职业/专业、饮食忌口与口味偏好、作息与身体特点、核心雷点）以及两人之间真正改变距离的大里程碑；
+   - **严禁把临时没接上的小问题、随口追问的一句话、或单次拌嘴细节写进 `stable_portrait`！** 若有新变化直接合并或覆写旧条目。
+2. `idioculture`（最多 8 条）：只保留温暖/好玩的共同老梗、专属称呼或共同白日梦（**绝不把“某问题还没答/某笔旧账没算清”当成老梗**）。
 3. `self_narrative`（最多 5 条）：她对自己的稳定新认识。
-4. `relational_feel`：若经过这段时间相处关系温度/信任度有真实质变，用 1 句自然平实的话更新；否则填 null。
+4. `keep_lingering_thoughts`（最多 4 条）：审视当前 `lingering_thoughts`，只保留**最近几天仍真正在意或确实尚未尘埃落定的重要心事**；凡已经过去几周的轻微闲聊小问题、已经淡掉的小别扭，直接删掉让它自然翻篇（可为空数组 []）。
+5. `relational_feel`：若经过这段时间相处关系温度/信任度有真实质变，用 1 句自然平实的话更新；否则填 null。
 
 只输出严格 JSON：
 {
   "stable_portrait": ["条目1", "条目2"],
   "idioculture": ["老梗1"],
   "self_narrative": ["自我察觉1"],
+  "keep_lingering_thoughts": ["仍真正在意的近事"],
   "relational_feel": null
 }"""
 
@@ -707,6 +708,8 @@ class MindCore:
             + ("\n".join(f"- {x}" for x in self.notebook.idioculture) or "- 暂无")
             + "\n\n【现有自我认识 self_narrative】\n"
             + ("\n".join(f"- {x}" for x in self.notebook.self_narrative) or "- 暂无")
+            + "\n\n【现有心里挂着/没翻篇的念头 lingering_thoughts（请让已过几周的轻微闲聊小问题自然翻篇）】\n"
+            + ("\n".join(f"- {x}" for x in self.notebook.lingering_thoughts) or "- 暂无")
             + f"\n\n【当前关系感受】\n{self.notebook.relational_feel}\n\n"
             + "【近期具体锚点】\n"
             + ("\n".join(f"- {x}" for x in self.notebook.concrete_anchors[-12:]) or "- 暂无")
@@ -760,6 +763,14 @@ class MindCore:
         ][:MAX_SELF_NARRATIVE]
         if new_self:
             self.notebook.self_narrative = new_self
+
+        if isinstance(raw_out.get("keep_lingering_thoughts"), list):
+            kept = [
+                s[:100]
+                for s in (str(x).strip() for x in raw_out["keep_lingering_thoughts"])
+                if s
+            ][:MAX_LINGERING_THOUGHTS]
+            self.notebook.lingering_thoughts = kept
 
         rel = _opt_str(raw_out.get("relational_feel"))
         if rel:
