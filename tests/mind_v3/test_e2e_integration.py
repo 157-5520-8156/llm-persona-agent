@@ -511,3 +511,50 @@ async def test_open_causal_fate_arc_survives_ambient_eviction_and_resolves(tmp_p
     assert "轻微骨裂" in ev.summary
     assert store.open_causal_events() == []
     store.close()
+
+
+@pytest.mark.asyncio
+async def test_photo_generator_rotates_selfie_angles_and_skips_refs_for_rear_pov(
+    tmp_path: Path,
+) -> None:
+    from companion_daemon.image_generation import GeneratedImage
+    from companion_daemon.mind_v3.media_plugin import MediaPlugin
+
+    calls: list[dict[str, Any]] = []
+
+    class _RecordingGen:
+        async def generate(
+            self,
+            prompt: str,
+            *,
+            output_path: Path,
+            size: str = "1024x1536",
+            quality: str = "medium",
+            reference_images: Any = (),
+        ) -> GeneratedImage:
+            refs = tuple(reference_images)
+            calls.append({"prompt": prompt, "size": size, "ref_count": len(refs)})
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+            return GeneratedImage(path=output_path, prompt=prompt, content_type="image/png")
+
+    cfg = _make_config(tmp_path)
+    store = MindV3Store(tmp_path / "photos.sqlite")
+    mp = MediaPlugin(cfg, store, image_generator=_RecordingGen(), photo_dir=tmp_path / "out")  # type: ignore[arg-type]
+    try:
+        # 1. Rear-camera POV scene (coffee & desk) -> MUST pass 0 portrait references!
+        await mp.render_living_photo("随手拍眼前桌上的热美式和摊开的笔记本", appearance="灰卫衣", weather="阴天")
+        assert calls[-1]["ref_count"] == 0
+        assert "NO face or portrait" in calls[-1]["prompt"]
+
+        # 2. Three consecutive generic selfies -> MUST pick 3 DIFFERENT framings (never repeating last 2!)
+        for idx in range(3):
+            await mp.render_living_photo(f"在宿舍书桌前随手自拍一张 #{idx}", appearance="米色开衫", weather="上海阴，8°C")
+        recent_framings = store.load_kv("recent_photo_framings", [])
+        assert len(recent_framings) == 3
+        assert len(set(recent_framings)) == 3, f"expected 3 distinct angles, got {recent_framings}"
+        for call in calls[1:]:
+            assert call["ref_count"] >= 1
+            assert "COMPLETELY DISCARD and DO NOT copy the reference photos' camera angle" in call["prompt"]
+    finally:
+        store.close()
