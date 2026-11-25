@@ -485,6 +485,21 @@ class MindV3Runtime:
             if len(spoken_bi & m_bi) >= 4:
                 self.store.mark_memory_known_by_user(mem.mem_id)
 
+        # Also clear `·私下未提` tag on LivingNotebook anchors once actually shared on QQ
+        nb = getattr(self.mind, "notebook", None)
+        if nb is not None and nb.concrete_anchors:
+            changed = False
+            updated_anchors: list[str] = []
+            for entry in nb.concrete_anchors:
+                if "·私下未提]" in entry and len(spoken_bi & _cjk_bigrams(entry)) >= 4:
+                    updated_anchors.append(entry.replace("·私下未提]", "]"))
+                    changed = True
+                else:
+                    updated_anchors.append(entry)
+            if changed:
+                nb.concrete_anchors = updated_anchors
+                self.store.save_notebook(nb, at=now_shanghai())
+
     async def _reconcile_world_from_action(self, action: MindAction, *, now: datetime) -> None:
         # Wire #1: Character's own chosen life action flows directly back to her body & world
         if action.life_intention and action.life_intention.strip() and hasattr(self.world, "apply_self_intention"):

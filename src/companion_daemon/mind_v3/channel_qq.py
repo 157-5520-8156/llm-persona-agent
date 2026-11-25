@@ -474,10 +474,11 @@ class QQChannelPlugin:
         """Render exact CST chat timeline with natural gap markers, Fuzzy-Trace folding & honest recall."""
         recent = self.store.recent_messages(24)
         now_local = now.astimezone(SHANGHAI_TZ)
+        cp = self.config.counterpart_name
         if not recent:
-            base = "QQ 私聊窗口：暂无历史记录。"
+            base = f"与{cp}的 QQ 私聊窗口：暂无历史记录（此处发出的 messages 仅发送给远在成都的{cp}）。"
         else:
-            lines: list[str] = ["QQ 私聊近期真实记录（北京时间）："]
+            lines: list[str] = [f"与{cp}的 QQ 私聊近期真实记录（北京时间，此处发出的 messages 仅发送给{cp}）："]
             prev_dt: datetime | None = None
             total = len(recent)
             msg_by_pid = {m.platform_msg_id: m for m in recent if m.platform_msg_id}

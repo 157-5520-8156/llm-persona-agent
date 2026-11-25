@@ -134,31 +134,39 @@ _LUNAR_HOLIDAYS: dict[int, tuple[tuple[date, str], ...]] = {
     ),
 }
 
-# Ephemeral multi-facet life-texture seeds sampled sparsely (<=1 per tick, NEVER in static prompt)
-# so her life naturally breathes across ALL real-world facets without pink-elephant mode collapse.
+# Ephemeral abstract life-dimension angles (ZERO concrete micro-example checklists, NEVER in static prompt).
+# Combined with ~50% blank-canvas open ticks so the world never collapses into a fixed menu of tropes.
 _LIFE_TEXTURE_SEEDS: tuple[tuple[str, tuple[int, int], str], ...] = (
-    ("city_wandering", (9, 21), "上海城市漫游切面：老街咖啡馆、独立书店、美术馆小展、苏州河或梧桐街巷散步时的真实见闻与偶遇"),
-    ("food_craving", (7, 23), "衣食烟火切面：突然馋某碗热面/甜品/便利店季节限定、外卖小惊喜或踩雷、自己泡茶冲挂耳咖啡"),
-    ("parcel_shopping", (10, 22), "日常消费与拆快递切面：网购的书、文具、胶卷、小杯子或换季新衣服/围巾/护肤品到了驿站，拆开试看合不合心意"),
-    ("solitude_selfcare", (19, 24), "晚间居家松弛切面：洗完澡吹头发护肤、换上柔软居家服/睡衣、整理书桌断舍离、拉窗帘听歌发呆或敷面膜"),
-    ("study_reading", (8, 22), "学业与文字波动切面：读到一句戳心的书摘、写论文/社团稿卡壳烦躁、图书馆抢到窗边好位子或选修课趣事"),
-    ("family_friends", (9, 22), "亲友远近连结切面：妈妈沈岚发来嘉兴小书店近况或寄家乡吃的、爸爸的简短叮嘱、陈嘉禾/许桥/林夏/苏汀突然冒泡吐槽或约饭"),
-    ("aesthetic_moment", (8, 22), "微小审美与生活情趣切面：路遇不怕人的流浪猫、光线斜照老洋房/梧桐叶、换了新耳饰/发夹/香薰或在镜前随手整理仪容觉得今天状态不错"),
-    ("everyday_friction", (8, 22), "真实生活小摩擦切面：耳机快没电、刚错过一班公交、突降小雨没带伞、店里排长队临时改主意、咖啡差点洒袖口"),
-    ("culture_media", (11, 24), "书影音与精神漫游切面：刷到一部想看的老片/冷门播客、单曲循环一首老歌、在二手书页里翻到前人留下的铅笔痕迹"),
-    ("private_aesthetic", (18, 24), "私密独处与爱美小心思切面：室友不在的安静时段，试穿刚到的喜欢衣物/贴身居家穿搭、洗漱后微潮发梢在暖灯下照镜子自赏片刻"),
-    ("body_season", (7, 23), "季节与体感节律切面：降温手脚偏凉想抱热饮/暖水袋、久坐肩颈发僵想去操场慢走两圈、或换季皮肤偏干嘴馋甜食"),
-    ("campus_atmosphere", (8, 21), "校园烟火气切面：食堂窗口换了新菜、操场傍晚看人打球、走廊偶遇同学寒暄、社团活动小插曲或宿管阿姨日常"),
+    ("city_space", (9, 21), "空间与城市流动：走出惯常角落去接触外部真实空间，结合当下天气与时段自由生发全新见闻"),
+    ("food_taste", (7, 23), "味觉与饮食烟火：围绕吃喝、嘴馋或随手解决一餐的真实生活切片，自由发挥不套旧桥段"),
+    ("objects_daily", (10, 22), "物件与日常消费：关于入手、收到、整理、修补或使用某件生活物件的真实小事"),
+    ("night_unwind", (19, 24), "夜间独处与松弛：夜晚卸下紧绷后的居家节律、洗漱整理或安静放空状态"),
+    ("study_craft", (8, 22), "学业与文字心流：围绕阅读、写作、课程或思路卡壳/灵光一闪的真实波动"),
+    ("social_ties", (9, 22), "亲友与人际涟漪：来自家人、老友、同学或萍水相逢之人的真实远近交集"),
+    ("sensory_beauty", (8, 22), "微小感官与审美：光线、气味、声音、穿戴或某个瞬间触动审美的细节"),
+    ("real_friction", (8, 22), "现实小意外与摩擦：不受控的小状况、计划微调或生活里真实的小麻烦"),
+    ("culture_media", (11, 24), "书影音与精神偶遇：偶然刷到、听到或翻到的文艺/观点/冷门兴趣切片"),
+    ("private_self", (18, 24), "独处爱美与私密心境：无人打扰时对自己外形、穿搭、镜前状态或私心的小留意"),
+    ("body_rhythm", (7, 23), "身体节律与季节体感：冷暖、疲惫、舒展、作息或情绪落在身体上的真实感受"),
+    ("campus_pulse", (8, 21), "校园与同龄氛围：学校公共空间的气息、偶遇或同龄人之间的鲜活片段"),
+    ("plans_choices", (9, 22), "生活盘算与小取舍：零花预算、近期小计划、时间安排或临时起意的小决定"),
+    ("memory_echo", (10, 23), "触景生情与微感怀：眼下某个普通瞬间意外勾起的一丝往事余韵或对近期的遐想"),
 )
 
 
 def _pick_ephemeral_texture_seed(
     local: datetime,
     recent_domains: list[str],
+    *,
+    probability: float = 1.0,
 ) -> tuple[str, str] | None:
-    """Pick at most 1 time-appropriate, non-repeating life-texture domain (never in static prompt)."""
+    """Sparsely pick an abstract life-dimension angle, leaving blank-canvas ticks open to pure invention."""
+    if probability <= 0.0:
+        return None
+    if probability < 1.0 and (secrets.randbelow(1000) / 1000.0) >= probability:
+        return None
     hour = local.hour
-    recent_set = set(recent_domains[-6:])
+    recent_set = set(recent_domains[-7:])
     eligible = [
         (domain, desc)
         for domain, (h_start, h_end), desc in _LIFE_TEXTURE_SEEDS
@@ -275,12 +283,14 @@ class WorldEngine:
         feeds: ExternalFeedsClient | None = None,
         *,
         world_step_interval_minutes: float = 45.0,
+        texture_seed_probability: float = 0.5,
     ) -> None:
         self.config = config
         self.store = store
         self.llm = llm
         self.feeds = feeds
         self._world_step_interval_minutes = max(1.0, float(world_step_interval_minutes))
+        self._texture_seed_probability = max(0.0, min(1.0, float(texture_seed_probability)))
         self._seed_core_npcs_if_empty()
 
     def _seed_core_npcs_if_empty(self) -> None:
@@ -694,7 +704,7 @@ class WorldEngine:
             )
         elif texture_seed is not None:
             sections.append(
-                "\n【本拍偶发生活纹理灵感（仅作一次性的低频切面参考，契合此刻时间/天气/状态时自然融入，不合适直接忽略）】\n"
+                "\n【本拍偶发生活发散切面（仅作一次性打破惯性的发散方向，鼓励结合当下时间天气自由生发从未写过的全新具体日常，不合节奏可直接忽略）】\n"
                 f"- {texture_seed[1]}"
             )
         nb = self.store.load_notebook()
@@ -894,10 +904,14 @@ class WorldEngine:
             if isinstance(recent_textures, list)
             else []
         )
-        # Only sample a fresh sparse texture seed when she isn't executing an explicit self-intention
+        # Only sample a sparse abstract angle on ~50% of open ticks (other ~50% stay pure blank canvas!)
         texture_seed: tuple[str, str] | None = None
         if not self.get_pending_intention() and not just_woke_up:
-            texture_seed = _pick_ephemeral_texture_seed(local, recent_texture_list)
+            texture_seed = _pick_ephemeral_texture_seed(
+                local,
+                recent_texture_list,
+                probability=self._texture_seed_probability,
+            )
 
         user_prompt = self._build_world_step_user_prompt(
             local,
@@ -1046,6 +1060,7 @@ class WorldEngine:
             for cue in cues:
                 lines.append(f"- {cue}")
 
+        cp = self.config.counterpart_name
         events = self.store.recent_world_events(limit=8)
         recent_ids = {ev.event_id for ev in events}
         older_open_arcs = [
@@ -1055,20 +1070,23 @@ class WorldEngine:
             lines.append("\n前几天尚未尘埃落定的事（仍在心上）：")
             for arc in older_open_arcs:
                 st = arc.occurred_at.astimezone(SHANGHAI_TZ).strftime("%m-%d %H:%M")
-                lines.append(f"- [{st}] {arc.summary}")
+                arc_tag = "【已聊过】" if arc.shared_with_user else f"【私下发生·尚未向{cp}提过】"
+                lines.append(f"- [{st}]{arc_tag} {arc.summary}")
                 lines.append(f"  （客观未知边界：{arc.unknown_boundary}）")
         if events:
             lines.append("\n今天与近期真实发生的事：")
             for ev in events:
                 st = ev.occurred_at.astimezone(SHANGHAI_TZ).strftime("%m-%d %H:%M")
-                tag = "【已聊过】" if ev.shared_with_user else ""
+                tag = "【已聊过】" if ev.shared_with_user else f"【私下发生·尚未向{cp}提过】"
                 lines.append(f"- [{st}]{tag} {ev.summary}")
                 if ev.unknown_boundary:
                     lines.append(f"  （客观未知边界：{ev.unknown_boundary}）")
 
         npcs = self.store.all_npcs()
         if npcs:
-            lines.append("\n身边熟悉的人（真实关系，非陌生人）：")
+            lines.append(
+                f"\n身边熟悉的人（你的现实熟人，非陌生人；除非你曾在 QQ 上介绍过，否则{cp}并不认识他们也不了解其近况）："
+            )
             for npc in npcs:
                 extra = (
                     f"；近期挂念：{' / '.join(npc.open_notes[-3:])}"

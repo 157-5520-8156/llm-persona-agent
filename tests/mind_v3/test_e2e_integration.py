@@ -569,3 +569,81 @@ async def test_photo_generator_enforces_handheld_physics_alternates_refs_and_ski
         assert calls[1]["ref_names"][0] != calls[2]["ref_names"][0]
     finally:
         store.close()
+
+
+@pytest.mark.asyncio
+async def test_addressee_isolation_and_outbound_unshared_tom_tagging(tmp_path: Path) -> None:
+    """Prevent P0 addressee hijack (answering roommate Zhou Qi in QQ messages) and tag all unshared life events."""
+    cfg = _make_config(tmp_path)
+    fake_llm = _FakeLLM(
+        [
+            # Call 1: living_checkin while roommate Zhou Qi asks about Friday noodles -> stays silent on QQ!
+            {
+                "inner_thought": "周祺周五下午没课正好一起去，当面答应她就行，没必要给丁奥轩发消息",
+                "messages": [],
+                "life_intention": "当面答应周祺周五一起去陈嘉禾那家黄鱼面馆",
+                "notebook_update": {
+                    "current_mood": "吃饱暖乎乎的",
+                    "relational_feel": None,
+                    "new_concrete_anchor": "跟周祺说好了周五一起去陈嘉禾那家黄鱼面馆",
+                },
+            },
+            # Call 2: later inbound chat where she actually shares the Friday noodle plan -> clears `·私下未提`!
+            {
+                "inner_thought": "刚好聊起周末安排，把高中损友陈嘉禾约吃黄鱼面的事自然带一句",
+                "messages": ["我高中一个损友陈嘉禾约周五去吃黄鱼面，室友周祺也要一起"],
+                "notebook_update": {},
+            },
+        ]
+    )
+    reply_target = _FakeReplyTarget()
+    rt = MindV3Runtime(
+        config=cfg,
+        llm=fake_llm,
+        reply_target_factory=lambda: reply_target,
+        pacing_enabled=False,
+    )
+    try:
+        t0 = datetime(2026, 11, 25, 21, 17, tzinfo=SHANGHAI_TZ)
+        rt.world.add_event(
+            WorldEvent(
+                event_id="ev-zhouqi-canteen",
+                occurred_at=t0,
+                causal_weight="ambient",
+                summary="在食堂二楼吃砂锅，周祺问起周五那顿面，说她周五下午没课，可以一起去。",
+                involved_npcs=("周祺",),
+                shared_with_user=False,
+            )
+        )
+        t1 = datetime(2026, 11, 25, 21, 47, tzinfo=SHANGHAI_TZ)
+        a1 = await rt.run_living_checkin(now=t1, wakeup_kind="living_checkin")
+        assert a1 is not None and a1.messages == []
+        # Verify system & user prompts carry strict addressee isolation + explicit unshared ToM tag!
+        sys_p = rt.mind.static_prefix
+        usr_p = fake_llm.calls[0]["user_prompt"]
+        assert "只能发给远在成都的【丁奥轩】的 QQ 私聊窗口" in sys_p
+        assert "绝不填对室友/朋友的感受" in sys_p
+        assert "【私下发生·尚未向丁奥轩提过】" in usr_p
+        assert "与丁奥轩的 QQ 私聊窗口：暂无历史记录" in usr_p
+        assert "绝不要错把对身边人说的话发进 QQ" in usr_p
+        # Unshared notebook anchor is tagged `·私下未提`
+        assert any("·私下未提] 跟周祺说好了周五一起去陈嘉禾那家黄鱼面馆" in x for x in rt.mind.notebook.concrete_anchors)
+
+        # Once she actually tells Geoff on QQ, BOTH WorldEvent and notebook anchor clear the private tag!
+        t2 = datetime(2026, 11, 25, 22, 10, tzinfo=SHANGHAI_TZ)
+        await rt.handle_inbound_burst(
+            [
+                ChatMessage(
+                    id=None,
+                    speaker="user",
+                    text="你这周五晚上有什么安排呀",
+                    at=t2,
+                    platform_msg_id="u-fri-1",
+                )
+            ],
+            now=t2,
+        )
+        assert rt.store.recent_world_events(limit=5)[-1].shared_with_user is True
+        assert all("·私下未提]" not in x for x in rt.mind.notebook.concrete_anchors)
+    finally:
+        await rt.aclose()
