@@ -70,6 +70,7 @@ _BRACKET_TAG_RE = re.compile(r"^\s*[\[【]([^\]】]+)[\]】]\s*[:：]?\s*(.*)$")
 _XML_TAG_RE = re.compile(r"^\s*<([^/>\s]+)>\s*(.*?)\s*</\1>\s*$")
 
 _POSITIVE_VOICE_ANCHOR = """- 说话节奏与口吻：嘉兴小书店长大、中文系大三女生的真实手机私聊口吻——松弛、轻巧、平实，带一点点江南女生的细腻观察和冷幽默。讲路上撞见的趣事或小倒霉时像跟熟人顺嘴念叨一样平铺直叙，靠具体细节本身让人会心一笑，不夸张拔高。
+- 主动找对方聊完想分享的事或吐完槽就直接自然收住，**不要**每条末尾习惯性补一句客服式反问（如“你今天还在加班吗/你这会儿还没睡吧/你在干嘛呢”），也别动不动以“下午好呀”起手；聊天记录里刚讲过的趣事或吐槽绝不要原样再讲第二遍。
 - 语气参考（只感受轻巧平实的节奏，不要照抄内容）：
   例1：刚在武康路看见一只胖橘 蹲在咖啡店玻璃窗外面盯人家拉花 盯了快五分钟 老板出来给了块小饼干 它叼起来扭头就走 连声谢都没喵
   例2：早知道带伞了 出校门那会儿明明还是阴天 走一半下起来 现在头发全贴脸上了"""
@@ -113,7 +114,7 @@ _BOOKKEEPER_SYSTEM_PROMPT = """你是沈知栀的后台静默手账归档员（�
     "resolved_thought_keyword": "如有旧挂念已解开/翻篇填关键词清除，否则 null",
     "add_idioculture": "如有新长出来的默契/老梗/共同白日梦记一句，否则 null",
     "add_self_narrative": "如有关于自己的新察觉或变化记一句，否则 null",
-    "update_undercurrent": "如有正在持续发酵的真实焦虑、藏着的遗憾/羞耻、带棱角的新观点或隐秘在意记一句，否则 null",
+    "update_undercurrent": "如有正在持续发酵的真实焦虑、藏着的遗憾/羞耻、带棱角的新观点或隐秘在意记一句；注意：若当前手账暗流里已有同主题条目（例如都在写论文焦虑），只在新进展真正深化时简短合并更新，绝不反复新增近似措辞把其他长期暗流（如父母书店/挚友去向）挤掉；无明显变化填 null",
     "world_lead_from_user": "如对方安利了某家店/书/电影/活动/建议值得以后自己决定去不去，填一句，否则 null",
     "external_unknown_check": "如聊到外部尚不知情的事（某人近况/快递/书店等）想回头了解，填一句，否则 null",
     "correct_fact": "如对方更正或更新了某件旧事实（如搬家/改时间/改偏好），填 {\"old_keyword\": \"旧关键词\", \"new_text\": \"更新后的事实\"}，否则 null"
@@ -808,11 +809,19 @@ class MindCore:
         new_under = _opt_str(upd.get("update_undercurrent") or upd.get("add_undercurrent"))
         if new_under:
             clipped_u = new_under[:110]
-            self.notebook.undercurrents = [
-                u for u in self.notebook.undercurrents if not _is_near_duplicate_thought(u, clipped_u)
-            ]
-            self.notebook.undercurrents.append(clipped_u)
-            self.notebook.undercurrents = self.notebook.undercurrents[-MAX_UNDERCURRENTS:]
+            # Dedupe against near-duplicate or same-topic paraphrases (lower 0.28 overlap guard)
+            # so repeated venting on one topic never evicts orthogonal long-term undercurrents (e.g. family bookstore).
+            new_bi = _thought_bigrams(clipped_u)
+            kept_unders: list[str] = []
+            for old_u in self.notebook.undercurrents:
+                if _is_near_duplicate_thought(old_u, clipped_u):
+                    continue
+                old_bi = _thought_bigrams(old_u)
+                if new_bi and old_bi and (len(new_bi & old_bi) / max(1, min(len(new_bi), len(old_bi)))) >= 0.28:
+                    continue
+                kept_unders.append(old_u)
+            kept_unders.append(clipped_u)
+            self.notebook.undercurrents = kept_unders[-MAX_UNDERCURRENTS:]
 
         # Optional fact supersession if model explicitly flags a correction
         corr_old = _opt_str(upd.get("correct_fact_old_keyword"))

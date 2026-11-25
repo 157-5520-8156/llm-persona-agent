@@ -1011,3 +1011,178 @@ def test_deepseek_lowthink_douban_draftjs_excerpt_and_undercurrents(tmp_path: Pa
     assert "长期心事第5条" in rendered
     assert "长期心事第0条" not in rendered  # capped at MAX_UNDERCURRENTS=4 on render
     assert MAX_UNDERCURRENTS == 4
+
+
+@pytest.mark.asyncio
+async def test_nine_layer_soil_bge_resonance_macro_undercurrents_and_anti_spam(tmp_path: Path) -> None:
+    """Verify the 3 minimal 9-layer soil levers + 4 hygiene guards:
+    1. High-nutrition cultural feeds (Douban/Zhihu) sort ahead of Bilibili & AI-slop titles are filtered out.
+    2. Macro horizon seeds `undercurrents` into LivingNotebook and topic-overlap dedupe keeps orthogonal threads alive.
+    3. Local BGE 20y resonance triggers at cos >= 0.65 (rejects <0.65) with 48h dedupe.
+    4. Unanswered 2-message self streak suppresses ambient resonance spam.
+    """
+    import httpx
+    from companion_daemon.mind_v3.external_feeds import ExternalFeedsClient
+    from companion_daemon.mind_v3.models import EpisodicMemory
+
+    now = datetime(2026, 11, 28, 15, 0, tzinfo=SHANGHAI_TZ)
+
+    # 1. Feed priority & AI-slop filtering
+    def feed_handler(req: httpx.Request) -> httpx.Response:
+        u = str(req.url)
+        if "api.bilibili.com" in u:
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "list": [
+                            {"bvid": "BV1", "title": "153分钟超长大合集！【末日来临，我从吃丧尸开始成神！】【AI全民制作人】", "pubdate": int(now.timestamp()), "owner": {"name": "a"}},
+                            {"bvid": "BV2", "title": "上海老洋房里的独立书店漫游", "pubdate": int(now.timestamp()), "owner": {"name": "b"}},
+                        ]
+                    },
+                },
+            )
+        if "douban.com/feed/review/book" in u:
+            xml = """<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><item>
+              <title>评《中国菜市场》</title><pubDate>Sat, 28 Nov 2026 10:00:00 +0800</pubDate>
+              <guid>d1</guid><description>一篇很有锋芒的书评正文</description></item></channel></rss>"""
+            return httpx.Response(200, content=xml.encode("utf-8"))
+        if "zhihu.com/api/4/news/latest" in u:
+            return httpx.Response(200, json={"stories": [{"id": 999, "title": "洋葱头圆顶为什么流行"}]})
+        if "zhihu.com/api/4/news/999" in u:
+            return httpx.Response(200, json={"body": "<p>洋葱头圆顶其实是伊朗建筑文化影响的产物。</p>"})
+        return httpx.Response(503, text="skip")
+
+    cfg = _make_config(tmp_path)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(feed_handler)) as hc:
+        fc = ExternalFeedsClient(cfg, http_client=hc)
+        items = await fc.poll_fresh_feeds(now=now, asleep=False)
+    assert any("豆瓣书评" in x for x in items)
+    assert any("知乎日报" in x for x in items)
+    assert not any("吃丧尸" in x for x in items)
+    # High-nutrition prose feeds come strictly BEFORE Bilibili
+    bili_idx = next(i for i, x in enumerate(items) if "B站热门" in x)
+    douban_idx = next(i for i, x in enumerate(items) if "豆瓣书评" in x)
+    zhihu_idx = next(i for i, x in enumerate(items) if "知乎日报" in x)
+    assert douban_idx < bili_idx and zhihu_idx < bili_idx
+
+    # 2. Macro horizon undercurrents + undercurrent topic dedupe + BGE 20y resonance + anti-spam
+    fake_llm = _FakeLLM(
+        [
+            # Call 1: advance_macro_horizon -> seeds 2 orthogonal undercurrents
+            {
+                "current_base_note": "华东师大宿舍（上海）",
+                "life_arcs": [{"arc": "大三学业", "stage": "赶论文与看实习", "next_inflection": "交稿"}],
+                "settled_milestones": [],
+                "undercurrents": [
+                    "怕自己读中文系只有文艺感悟拿不出硬本事",
+                    "挂念嘉兴老街父母书店秋冬淡季生意不好",
+                ],
+            },
+            # Call 2: WorldEngine tick -> ambient cafeteria scene that hits BGE 20y memory (cos=1.0)
+            {
+                "embodied_update": {
+                    "location": "华东师大河西食堂",
+                    "current_activity": "端盘子找座位",
+                    "physical_friction": "",
+                    "appearance": "针织开衫",
+                    "physical_feel": "清醒",
+                    "co_presence": "食堂人挺多",
+                    "asleep": False,
+                },
+                "event": {
+                    "causal_weight": "ambient",
+                    "summary": "食堂隔壁桌男生站椅子上模仿老师被阿姨当场制止，全场笑翻",
+                    "unknown_boundary": "",
+                    "involved_npcs": [],
+                    "irreversible": False,
+                },
+                "npc_updates": [],
+            },
+            # Call 3: MindCore spontaneous_resonance wakeup triggered by BGE 20y echo!
+            {
+                "inner_thought": "一下想起高中校庆那个无线麦事故",
+                "messages": ["刚在食堂看个男生模仿老师被阿姨秒杀", "突然想起我高中校庆无线麦忘关静音"],
+                "notebook_update": {
+                    # Similar thesis undercurrent should replace the old thesis one, NOT evict the bookstore one!
+                    "update_undercurrent": "怕自己读中文系写论文只有文艺感悟、拿不出硬本事",
+                },
+            },
+            # Call 4: Second ambient WorldEngine tick (with >=2 unanswered self messages -> should suppress!)
+            {
+                "embodied_update": {
+                    "location": "华东师大图书馆",
+                    "current_activity": "翻书",
+                    "physical_friction": "",
+                    "appearance": "针织开衫",
+                    "physical_feel": "清醒",
+                    "co_presence": "独处",
+                    "asleep": False,
+                },
+                "event": {
+                    "causal_weight": "ambient",
+                    "summary": "图书馆里翻到一本旧书夹着褪色书签",
+                    "unknown_boundary": "",
+                    "involved_npcs": [],
+                    "irreversible": False,
+                },
+                "npc_updates": [],
+            },
+        ]
+    )
+    rt = MindV3Runtime(config=cfg, llm=fake_llm, reply_target_factory=lambda: _FakeReplyTarget(), pacing_enabled=False)
+    try:
+        # Inject 2 synthetic prehistory vectors + deterministic embedder
+        rt.memory.prehistory = [
+            EpisodicMemory(
+                mem_id="pre:mic-blunder",
+                kind="prehistory",
+                text="高中校庆有男生忘关无线麦，全场大音箱公放吐槽主任像膨胀河豚",
+                occurred_at=datetime(2022, 10, 1, 10, 0, tzinfo=SHANGHAI_TZ),
+                known_by={"self"},
+                embedding=[1.0, 0.0, 0.0],
+            ),
+            EpisodicMemory(
+                mem_id="pre:old-bookmark",
+                kind="prehistory",
+                text="在嘉兴老街父母书店翻到一本泛黄旧书签",
+                occurred_at=datetime(2019, 5, 1, 10, 0, tzinfo=SHANGHAI_TZ),
+                known_by={"self"},
+                embedding=[0.0, 1.0, 0.0],
+            ),
+        ]
+
+        async def _fake_embed(text: str) -> list[float] | None:
+            if "模仿老师" in text:
+                return [1.0, 0.0, 0.0]  # cos=1.0 -> hits pre:mic-blunder!
+            if "旧书" in text:
+                return [0.0, 1.0, 0.0]  # cos=1.0 -> hits pre:old-bookmark!
+            return [0.0, 0.0, 1.0]  # cos=0.0 -> no hit!
+
+        rt.memory.embed_text = _fake_embed  # type: ignore[method-assign]
+
+        # Seed macro horizon -> undercurrents populated in LivingNotebook
+        await rt.world.advance_macro_horizon(now=now, force=True)
+        rt._sync_macro_undercurrents_to_mind()
+        assert any("父母书店" in u for u in rt.mind.notebook.undercurrents)
+
+        # Threshold check: unrelated text returns None
+        assert await rt.memory.match_bge_prehistory_resonance("今天天气不错去食堂吃了个饭", threshold=0.65) is None
+
+        # Tick 1: ambient event triggers BGE 20y resonance -> MindCore wakes & sends 2 bubbles
+        ev1 = await rt.run_world_tick(now=now)
+        assert ev1 is not None
+        assert any("无线麦" in m.text for m in rt.store.recent_messages(5))
+        # Dedupe kept the orthogonal family bookstore undercurrent alive!
+        nb_after = rt.store.load_notebook()
+        assert any("父母书店" in u for u in nb_after.undercurrents)
+        assert sum(1 for u in nb_after.undercurrents if "文艺感悟" in u) == 1
+
+        # Tick 2 (2 hours later): she now has 2 unanswered self messages -> ambient BGE wakeup is suppressed!
+        calls_before = len(fake_llm.calls)
+        ev2 = await rt.run_world_tick(now=now + timedelta(hours=2))
+        assert ev2 is not None
+        assert len(fake_llm.calls) == calls_before + 1  # ONLY WorldEngine ran; MindCore did NOT spam!
+    finally:
+        await rt.aclose()

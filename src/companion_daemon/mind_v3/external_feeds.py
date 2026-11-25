@@ -59,6 +59,11 @@ _WEB_UA = (
 )
 _UNSAFE_XML_MARKERS = (b"<!doctype", b"<!entity")
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
+_BILI_SLOP_RE = re.compile(
+    r"(?:AI全民制作人|超长大合集|全集完整版|一口气看完|从.{1,10}开始成神|第\d+季\+第\d+季)",
+    re.IGNORECASE,
+)
+_HIGH_NUTRITION_SOURCES = frozenset({"豆瓣书评", "知乎日报", "豆瓣热映电影"})
 
 _WMO_WEATHER_LABELS: dict[int, str] = {
     0: "晴",
@@ -710,13 +715,24 @@ class ExternalFeedsClient:
             ) as client:
                 batches = await _run_with(client)
 
-        # Balanced 12-slot cultural mix: top 2 Bilibili + Douban book reviews + Douban movies + Zhihu Daily essays + Culture
-        bili_items = batches[0][:2] if batches else []
+        # Prioritize high-nutrition cultural prose (Douban book reviews, Zhihu Daily excerpts, Douban movies)
+        # ahead of Bilibili so WorldEngine's visible feed window always sees real books/films/essays first.
+        raw_bili = [it for it in (batches[0] if batches else []) if not _BILI_SLOP_RE.search(it.title)]
         extra_batches = [batch[:2] for batch in batches[1:]]
 
-        combined: list[FeedItem] = list(bili_items)
+        high_nutrition: list[FeedItem] = []
+        other_rss: list[FeedItem] = []
         for batch in extra_batches:
-            combined.extend(batch)
+            for item in batch:
+                if item.source in _HIGH_NUTRITION_SOURCES:
+                    high_nutrition.append(item)
+                else:
+                    other_rss.append(item)
+
+        bili_cap = 1 if high_nutrition else 2
+        bili_items = raw_bili[:bili_cap]
+
+        combined: list[FeedItem] = list(high_nutrition) + list(bili_items) + list(other_rss)
 
         seen_ids: set[str] = set()
         seen_titles: set[str] = set()

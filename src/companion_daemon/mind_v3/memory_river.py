@@ -825,6 +825,44 @@ class MemoryRiver:
 
         return best
 
+    async def match_bge_prehistory_resonance(
+        self,
+        stimulus: str,
+        *,
+        threshold: float = 0.65,
+        exclude_ids: set[str] | tuple[str, ...] = (),
+    ) -> dict[str, Any] | None:
+        """Zero-LLM local BGE-M3 semantic echo between a live daily event and her 246 20-year memories."""
+        raw = (stimulus or "").strip()
+        if len(raw) < 8 or not self.prehistory:
+            return None
+        q_emb = await self.embed_text(raw)
+        if not q_emb:
+            return None
+        excluded = set(exclude_ids)
+        best_sim = 0.0
+        best_doc: EpisodicMemory | None = None
+        for doc in self.prehistory:
+            if not doc.embedding or doc.mem_id in excluded:
+                continue
+            sim = _cosine(q_emb, doc.embedding)
+            if sim > best_sim:
+                best_sim = sim
+                best_doc = doc
+        if best_doc is None or best_sim < threshold:
+            return None
+        return {
+            "source": "bge_prehistory",
+            "mem_id": best_doc.mem_id,
+            "score": round(best_sim, 4),
+            "memory_text": best_doc.text,
+            "dedupe_key": f"res:bge20y:{best_doc.mem_id}",
+            "spark": (
+                f"刚刚经历：{raw[:140]}\n"
+                f"这个具体瞬间突然勾起你过往真实的一段记忆（可自然联想讲起，也可自己消化）：{best_doc.text[:220]}"
+            ),
+        }
+
     def correct_fact(
         self,
         old_keyword: str,

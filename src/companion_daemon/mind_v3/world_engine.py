@@ -134,23 +134,44 @@ _LUNAR_HOLIDAYS: dict[int, tuple[tuple[date, str], ...]] = {
     ),
 }
 
-# Ephemeral abstract life-dimension angles (ZERO concrete micro-example checklists, NEVER in static prompt).
-# Combined with ~50% blank-canvas open ticks so the world never collapses into a fixed menu of tropes.
+# Ephemeral abstract reality-tension angles (ZERO concrete plot scripts, NEVER in static prompt).
+# Covers all 9 human conversational soil dimensions while leaving ~35% ticks as blank-canvas peaceful daily life.
 _LIFE_TEXTURE_SEEDS: tuple[tuple[str, tuple[int, int], str], ...] = (
-    ("city_space", (9, 21), "空间与城市流动：走出惯常角落去接触外部真实空间，结合当下天气与时段自由生发全新见闻"),
-    ("food_taste", (7, 23), "味觉与饮食烟火：围绕吃喝、嘴馋或随手解决一餐的真实生活切片，自由发挥不套旧桥段"),
-    ("objects_daily", (10, 22), "物件与日常消费：关于入手、收到、整理、修补或使用某件生活物件的真实小事"),
-    ("night_unwind", (19, 24), "夜间独处与松弛：夜晚卸下紧绷后的居家节律、洗漱整理或安静放空状态"),
-    ("study_craft", (8, 22), "学业与文字心流：围绕阅读、写作、课程或思路卡壳/灵光一闪的真实波动"),
-    ("social_ties", (9, 22), "亲友与人际涟漪：来自家人、老友、同学或萍水相逢之人的真实远近交集"),
-    ("sensory_beauty", (8, 22), "微小感官与审美：光线、气味、声音、穿戴或某个瞬间触动审美的细节"),
-    ("real_friction", (8, 22), "现实受挫与小出糗：外部世界不受控的碰壁、拒绝、当众小社死或计划被打乱的真实落差"),
-    ("culture_media", (11, 24), "真读进去的精神食粮：从手机刷到的真实豆瓣书评/电影/知乎长文里挑一条真正读完，写出具体哪句话让她不服气、发笑或心头一震"),
-    ("private_self", (18, 24), "独处爱美与私密心境：无人打扰时对自己外形、穿搭、镜前状态或说不出口的小私心的留意"),
-    ("body_rhythm", (7, 23), "身体节律与季节体感：冷暖、疲惫、舒展、作息或情绪落在身体上的真实感受"),
-    ("campus_pulse", (8, 21), "荒诞人间观察与校园抓马：在地铁、咖啡馆或校园里撞见一幕具体、好笑或耐人寻味的人际场面"),
-    ("plans_choices", (9, 22), "生活盘算与现实压力：实习投稿回音、零花预算、未来去向权衡或对比同龄人时的微妙心虚"),
-    ("memory_echo", (10, 23), "感官细节勾起真实旧事：摸到/看到/听到某个具体物理细节，与她过往真实经历产生清晰对应的瞬间"),
+    (
+        "real_friction",
+        (8, 24),
+        "不可控现实小受挫/翻车：在她推进学业、实习投递、社团或日常出门中遇到具体阻力、模板拒信、小出糗或计划被打乱的真实落差（只写客观事实不美化，有情绪或因果落差标 causal）",
+    ),
+    (
+        "culture_digest",
+        (10, 24),
+        "真读进去一条活水精神食粮：从下方真实豆瓣书评、热映电影或知乎日报正文里挑一条她花时间读完或看完的，写出具体哪句话/哪段让她不服气、发笑、审美触动或照见自己（标 causal）",
+    ),
+    (
+        "absurd_human",
+        (8, 22),
+        "荒诞人间观察与鲜活场面：在地铁、食堂、咖啡馆或上海街头撞见一幕具体、好笑或耐人寻味的路人/校园小场面（只记录鲜活客观细节，标 causal）",
+    ),
+    (
+        "tedious_boredom",
+        (10, 23),
+        "枯燥发蔫/摸鱼走神：长时间写论文、上课或阴雨天窝着时精力发直、百无聊赖想摸鱼扯脑洞的真实状态（可顺手刷到冷知识或犯傻发呆）",
+    ),
+    (
+        "sensory_echo",
+        (8, 23),
+        "具体物件与微小感官审美：光线、气味、老店旧纸、穿戴小物或某个具体物理细节触动她的瞬间（只记客观当下，绝不硬编旧事）",
+    ),
+    (
+        "social_ripple",
+        (9, 23),
+        "亲友与同龄人涟漪：来自嘉兴老街父母书店、室友周祺、学姐苏汀或高中老友群的一条具体近况、同龄人对比、吐槽或邀约（标 causal）",
+    ),
+    (
+        "city_food_wander",
+        (9, 22),
+        "走出寝室与城市烟火：换个环境去上海街巷、书店、电影院、咖啡馆或食堂吃喝走动，结合当下天气自由生发全新见闻",
+    ),
 )
 
 
@@ -330,6 +351,7 @@ _MACRO_HORIZON_SYSTEM_PROMPT = """你是沈知栀（Celia Shen）的宏观人生
 1. 结合当前客观传记阶段（年龄、季节、学期/寒暑假）、近期真实世界事件和旧的宏观主线，自然推进 2~3 条跨周/跨月人生主线（`life_arcs`，例如学业/期末/实习、嘉兴老街父母书店与返乡、挚友周祺/许桥/陈嘉禾/苏汀的阶段变化）。
 2. 如果旧主线里有已经尘埃落定的重要阶段节点（例如考完期末、放寒假坐高铁回嘉兴、拿到或拒掉某个实习、过完春节返沪），写入 `settled_milestones`（不可逆传记坐标，只保留最具里程碑意义的简短句，最多 8 条）。
 3. 给出 `current_base_note`（当前生活重心所在城市与日常据点，例如“华东师大宿舍（上海）”或“嘉兴老街家里与父母小书店（寒假返乡）”）。
+4. 结合当下人生阶段的真实压力与底色，提炼 2~3 条沉在水下的长期心事暗流 `undercurrents`（如对实习去向或自身本事的隐隐发虚、对嘉兴父母书店生意的暗自挂念、或某个带棱角的长期看法/未竟遗憾；平实克制不鸡汤，每条 <= 48 字）。
 
 只输出严格 JSON：
 {
@@ -337,7 +359,8 @@ _MACRO_HORIZON_SYSTEM_PROMPT = """你是沈知栀（Celia Shen）的宏观人生
   "life_arcs": [
     {"arc": "主线名称", "stage": "当前真实进展（1-2句）", "next_inflection": "接下来1-3周可能的自然转折"}
   ],
-  "settled_milestones": ["YYYY-MM 简短里程碑事实"]
+  "settled_milestones": ["YYYY-MM 简短里程碑事实"],
+  "undercurrents": ["长期水下暗流1", "长期水下暗流2"]
 }
 """
 
@@ -364,7 +387,7 @@ class WorldEngine:
         feeds: ExternalFeedsClient | None = None,
         *,
         world_step_interval_minutes: float = 45.0,
-        texture_seed_probability: float = 0.5,
+        texture_seed_probability: float = 0.65,
     ) -> None:
         self.config = config
         self.store = store
@@ -799,8 +822,20 @@ class WorldEngine:
             )
         elif texture_seed is not None:
             sections.append(
-                "\n【本拍偶发生活发散切面（仅作一次性打破惯性的发散方向，鼓励结合当下时间天气自由生发从未写过的全新具体日常，不合节奏可直接忽略）】\n"
+                "\n【本拍偶发生活发散切面（外部现实张力，打破温吞流水账，结合当下时间天气自然演进出客观具体的新事件，切忌连着几拍困在同一张书桌前）】\n"
                 f"- {texture_seed[1]}"
+            )
+        # Anti-dorm-lockin nudge when recent awake ticks all stayed inside the dorm room
+        recent_evs_for_loc = self.store.recent_world_events(limit=3)
+        if (
+            9 <= local.hour <= 21
+            and len(recent_evs_for_loc) >= 3
+            and "宿舍" in (prev_location or emb.location)
+            and "寝室" in (prev_location or emb.location or "")
+            and not pending_intent
+        ):
+            sections.append(
+                "\n【空间呼吸提示】近几拍一直待在寝室，此刻是白天/傍晚，请自然安排她走出寝室（食堂、校园、上海街巷、书店、咖啡馆或影院），别一直锁在书桌前。"
             )
         nb = self.store.load_notebook()
         mood_bits = [f"当前心境：{nb.current_mood}"]
@@ -919,15 +954,15 @@ class WorldEngine:
     def _should_advance_macro_horizon(self, local: datetime, bio: dict[str, Any]) -> bool:
         horizon = self.load_macro_horizon()
         if not horizon:
-            # Fire initial macro horizon once >=7 real days of world history have elapsed OR
-            # her objective biographical stage changed since her earliest recorded world event.
+            # Fire initial macro horizon + undercurrents once >=2 world events span >=48h (2 days)
+            # (keeps short offline tests deterministic while bootstrapping real life within 48h!).
             recent = self.store.recent_world_events(limit=20)
-            if not recent:
+            if len(recent) < 2:
                 return False
             earliest = recent[0].occurred_at.astimezone(SHANGHAI_TZ)
-            span_days = (local - earliest).total_seconds() / 86400.0
+            span_hours = (local - earliest).total_seconds() / 3600.0
             earliest_stage = str(compute_biographical_stage(earliest)["life_stage"])
-            return span_days >= 7.0 or earliest_stage != str(bio["life_stage"])
+            return span_hours >= 48.0 or earliest_stage != str(bio["life_stage"])
         if str(horizon.get("last_stage") or "") != str(bio["life_stage"]):
             return True
         last_at = to_shanghai(horizon.get("last_updated_at"))
@@ -1007,14 +1042,33 @@ class WorldEngine:
                 if s and s not in milestones:
                     milestones.append(s)
 
+        raw_unders = payload.get("undercurrents")
+        clean_unders: list[str] = []
+        if isinstance(raw_unders, list):
+            for u in raw_unders[:3]:
+                s = str(u or "").strip()[:80]
+                if s and s not in clean_unders:
+                    clean_unders.append(s)
+
         updated = {
             "last_updated_at": local.isoformat(),
             "last_stage": str(bio["life_stage"]),
             "current_base_note": str(payload.get("current_base_note") or bio["typical_base"]).strip()[:100],
             "life_arcs": clean_arcs or list(existing.get("life_arcs") or []),
             "settled_milestones": milestones[-8:],
+            "undercurrents": clean_unders,
         }
         self.store.save_kv("macro_life_horizon", updated, at=local)
+
+        # Piggyback macro undercurrents into LivingNotebook (preserving distinct active threads, max 4)
+        if clean_unders:
+            nb = self.store.load_notebook()
+            merged = list(nb.undercurrents)
+            for u in clean_unders:
+                if not any(u == old or u[:10] in old or old[:10] in u for old in merged):
+                    merged.append(u)
+            nb.undercurrents = merged[-4:]
+            self.store.save_notebook(nb, at=local)
         return updated
 
     async def tick(self, *, now: datetime) -> WorldEvent | None:
@@ -1323,9 +1377,9 @@ class WorldEngine:
 
         passive_feed = self.get_passive_feed()
         if passive_feed:
-            shown = passive_feed[:6]
+            shown = passive_feed[:8]
             lines.append(
-                f"\n手机后台随手滑到过的内容（共 {len(passive_feed)} 条，仅作非强制背景见闻，完全不必提）："
+                f"\n手机后台随手滑到过的内容（共 {len(passive_feed)} 条，优先呈现真实豆瓣书评/知乎长文/热映电影，仅作非强制背景见闻，合兴致时可真读进去，完全不必硬提）："
             )
             for item in shown:
                 lines.append(f"- {item}")

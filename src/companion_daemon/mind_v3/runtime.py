@@ -518,11 +518,32 @@ class MindV3Runtime:
             return 0.0
         return max(0.0, (now - prior[-1].at).total_seconds() / 3600.0)
 
+    def _has_unanswered_self_streak(self, *, count: int = 2) -> bool:
+        """Human common-sense guard: avoid piling 3+ consecutive unprompted messages onto silence."""
+        recent = self.store.recent_messages(limit=max(1, count))
+        if len(recent) < count:
+            return False
+        return all(m.speaker == "self" for m in recent[-count:])
+
+    def _sync_macro_undercurrents_to_mind(self) -> None:
+        """Keep in-memory MindCore.notebook.undercurrents synced after WorldEngine macro horizon seeds them."""
+        nb_obj = getattr(self.mind, "notebook", None)
+        if nb_obj is None:
+            return
+        stored_nb = self.store.load_notebook()
+        if stored_nb.undercurrents and stored_nb.undercurrents != nb_obj.undercurrents:
+            merged = list(nb_obj.undercurrents)
+            for u in stored_nb.undercurrents:
+                if u not in merged:
+                    merged.append(u)
+            nb_obj.undercurrents = merged[-4:]
+
     async def run_world_tick(self, *, now: datetime | None = None) -> WorldEvent | None:
         """Run one independent WorldEngine tick and close the World -> MemoryRiver -> Mind loop."""
         turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
         ev = await self.world.tick(now=turn_now)
         self._last_world_tick_at = turn_now
+        self._sync_macro_undercurrents_to_mind()
         if ev is None:
             return None
 
@@ -543,19 +564,52 @@ class MindV3Runtime:
         if self.world.load_embodied().asleep:
             return ev
 
+        # Lever 1: Zero-LLM local BGE-M3 high-precision 20-year memory echo (cos >= 0.65, 48h dedupe)
+        bge_spark: dict[str, Any] | None = None
+        if hasattr(self.memory, "match_bge_prehistory_resonance"):
+            try:
+                cand = await self.memory.match_bge_prehistory_resonance(ev.summary, threshold=0.65)
+                if cand and self._claim_organic_dedupe(str(cand["dedupe_key"]), now=turn_now, ttl_hours=48.0):
+                    bge_spark = cand
+            except Exception as exc:
+                logger.warning("BGE prehistory resonance check failed (non-blocking): %s", exc)
+
         # Wire #4a: Immediately wake MindCore to digest causal external events while awake
         if ev.causal_weight == "causal":
             try:
-                await self.run_living_checkin(
-                    now=turn_now,
-                    hint=ev.summary,
-                    wakeup_kind="world_event",
-                )
+                if bge_spark:
+                    await self.run_living_checkin(
+                        now=turn_now,
+                        hint=str(bge_spark["spark"]),
+                        wakeup_kind="spontaneous_resonance",
+                    )
+                else:
+                    await self.run_living_checkin(
+                        now=turn_now,
+                        hint=ev.summary,
+                        wakeup_kind="world_event",
+                    )
             except Exception as exc:
                 logger.warning("Immediate world_event digest failed: %s", exc)
             return ev
 
-        # Wire #4b: 0ms 6D CCRT / idioculture / lingering-thought resonance check on ambient events!
+        # Skip low-priority ambient resonance spam if she already sent >=2 unanswered messages in a row
+        if self._has_unanswered_self_streak(count=2):
+            return ev
+
+        # Wire #4b: High-precision BGE 20y echo on ambient sensory events
+        if bge_spark:
+            try:
+                await self.run_living_checkin(
+                    now=turn_now,
+                    hint=str(bge_spark["spark"]),
+                    wakeup_kind="spontaneous_resonance",
+                )
+            except Exception as exc:
+                logger.warning("Ambient BGE 20y resonance wakeup failed: %s", exc)
+            return ev
+
+        # Wire #4c: 0ms 6D CCRT / idioculture / lingering-thought resonance check on ambient events!
         if hasattr(self.memory, "detect_organic_resonance"):
             nb = self.store.load_notebook()
             spark = self.memory.detect_organic_resonance(
@@ -629,7 +683,11 @@ class MindV3Runtime:
         silence_h = self._silence_gap_hours(turn_now)
 
         # 3. Fresh unseen passive feed items -> 0ms 6D CCRT & shared-memory 触景生情 scan
-        if hasattr(self.memory, "detect_organic_resonance") and hasattr(self.world, "get_passive_feed"):
+        if (
+            not self._has_unanswered_self_streak(count=2)
+            and hasattr(self.memory, "detect_organic_resonance")
+            and hasattr(self.world, "get_passive_feed")
+        ):
             feed_items = self.world.get_passive_feed()
             if feed_items:
                 scanned_raw = self.store.load_kv("scanned_passive_feed")
