@@ -40,8 +40,8 @@ class MindV3Config:
     counterpart_name: str
 
     # Mechanical loop intervals (pure transport/polling cadence — ZERO behavioral lockouts!)
-    world_tick_interval_seconds: float = 600.0
-    living_checkin_interval_seconds: float = 1800.0
+    world_tick_interval_seconds: float = 900.0
+    living_checkin_interval_seconds: float = 3600.0
     feed_poll_interval_seconds: float = 1800.0
     ingress_coalesce_seconds: float = 1.4
     enable_pre_conscious_flash: bool = False  # Optional Pass 1; single-pass default hits ~2.5s & ¥26/mo

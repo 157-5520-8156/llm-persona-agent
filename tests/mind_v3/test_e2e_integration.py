@@ -252,3 +252,50 @@ def test_store_update_message_text(tmp_path: Path) -> None:
         assert msgs[-1].text == "我刚下晚自习"
     finally:
         store.close()
+
+
+def test_playtest_regressions_json_sticker_thought_dedupe_and_world_progression(
+    tmp_path: Path,
+) -> None:
+    from companion_daemon.mind_v3.llm_client import UnifiedLLMClient
+    from companion_daemon.mind_v3.media_plugin import MediaPlugin
+    from companion_daemon.mind_v3.mind_core import _is_near_duplicate_thought, _LEADING_STAMP_RE
+    from companion_daemon.mind_v3.world_engine import WorldEngine
+
+    # 1. Trailing-comma + newline JSON parsing resilience
+    parsed = UnifiedLLMClient._parse_json('{"messages": ["没事\n早点睡",], "inner_thought": "ok",}')
+    assert "parse_error" not in parsed
+    assert len(parsed["messages"]) == 1
+
+    # 2. Fuzzy Chinese sticker resolution ("瘫会儿" / "摊会儿猫" / "委屈猫")
+    from dataclasses import replace
+
+    cfg = _make_config(tmp_path)
+    cfg_real_vault = replace(cfg, sticker_vault_dir=REPO_ROOT / "data" / "sticker_vault")
+    store = MindV3Store(tmp_path / "reg.sqlite")
+    try:
+        mp = MediaPlugin(cfg_real_vault, store)
+        for q in ("瘫会儿", "摊会儿猫", "委屈猫"):
+            assert mp.resolve_sticker_entry(q) is not None, f"failed resolving {q}"
+
+        # 3. Near-duplicate lingering thought detection & double-stamp stripping
+        assert _is_near_duplicate_thought(
+            "绝版旧书到底哪本我自己还没想清 得翻翻笔记",
+            "绝版旧书到底是哪本 得翻翻自己笔记想起来才能告诉他",
+        )
+        assert _LEADING_STAMP_RE.sub("", "[11-26 19:35] 周日下午去太古里") == "周日下午去太古里"
+
+        # 4. WorldEngine elapsed-time progression prompt cue
+        we = WorldEngine(cfg, store)
+        prompt = we._build_world_step_user_prompt(
+            datetime(2026, 11, 26, 14, 30, tzinfo=SHANGHAI_TZ),
+            just_woke_up=False,
+            slept_hours=None,
+            elapsed_hours=5.8,
+            prev_location="华东师大宿舍",
+            prev_activity="把课本往包里塞",
+        )
+        assert "距离上次世界步进已过去约 5.8 小时" in prompt
+        assert "切忌" in prompt or "切勿" in prompt
+    finally:
+        store.close()

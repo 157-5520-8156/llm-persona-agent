@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+import re
 from typing import Any
 
 import yaml
@@ -39,10 +40,31 @@ MAX_LINGERING_THOUGHTS = 6
 MAX_IDIOCULTURE = 8
 MAX_SELF_NARRATIVE = 5
 
+_LEADING_STAMP_RE = re.compile(r"^(?:\[\d{2}-\d{2}\s+\d{2}:\d{2}\]\s*)+")
+_CJK_NOISE_RE = re.compile(r"[的了着过吧呢嘛呀啊哦嗯哈就都也还又在把被让给和与跟\s，。！？?!；;、]")
+
+
+def _thought_bigrams(text: str) -> set[str]:
+    clean = _CJK_NOISE_RE.sub("", text or "")
+    if len(clean) < 2:
+        return {clean} if clean else set()
+    return {clean[i : i + 2] for i in range(len(clean) - 1)}
+
+
+def _is_near_duplicate_thought(a: str, b: str) -> bool:
+    if a == b or a in b or b in a:
+        return True
+    ba, bb = _thought_bigrams(a), _thought_bigrams(b)
+    if not ba or not bb:
+        return False
+    overlap = len(ba & bb) / max(1, min(len(ba), len(bb)))
+    return overlap >= 0.42
+
+
 _QQ_AFFORDANCES_BLOCK = """可用手机 QQ 动作（按你此刻真实心意任选组合，想沉默就保持沉默）：
 - messages: 发出的自然短气泡数组（0~6 条，按真人回车拆泡、常省句末标点；沉默则填 []）
-- sticker: 可选表情包意象/名称（如 无语猫/翻白眼/抱抱，不用填 null）
-- voice_text: 可选语音口语内容（懒得打字或语气更适合发语音时填，否则 null）
+- sticker: 可选表情包名称（可从常用库挑如 无语沉默/摊会儿/猫猫探头/忍住不哭/猫猫问号/得意偷笑/举锤敲打/墙角沮丧/行叭/哼/送你花花，不用填 null）
+- voice_text: 可选语音口语内容（懒得打字或语气更适合发语音时填，否则 null；若用 voice_text 说过的内容，不要在 messages 里再打字重复一遍，可令 messages 为 [] 或仅补 1 句简短文字）
 - react_emoji: 可选给对方最新消息贴个表情回应（如 赞/笑哭/爱心，否则 null）
 - photo_scene: 可选此刻顺手拍一张真实生活照的场景描述（只在你真想随手拍眼前景象发过去时填，否则 null）
 - web_search_query: 可选想临时查一下现实公开信息的关键词（如影讯/天气/书名/冷知识，查完会立刻把结果递回给你再决定怎么说；否则 null）
@@ -405,7 +427,10 @@ class MindCore:
             sections.append(f"【我近期发过的内容回顾】\n{recent_own_block.strip()}")
 
         if (web_search_result or "").strip():
-            sections.append(f"【刚查到的网页搜索结果】\n{web_search_result.strip()}")
+            sections.append(
+                "【刚查到的网页搜索结果（随手瞄一眼挑一两句最自然的聊，别像导视客服逐条报菜名）】\n"
+                f"{web_search_result.strip()}"
+            )
 
         if (flash_impulse or "").strip():
             sections.append(f"【刚闪过脑海的第一直觉】\n{flash_impulse.strip()}")
@@ -470,8 +495,11 @@ class MindCore:
         new_thought = _opt_str(upd.get("add_lingering_thought"))
         if new_thought:
             clipped = new_thought[:100]
-            if clipped not in self.notebook.lingering_thoughts:
-                self.notebook.lingering_thoughts.append(clipped)
+            # Replace near-duplicate paraphrases in-place instead of snowballing 4 copies of one thought
+            self.notebook.lingering_thoughts = [
+                t for t in self.notebook.lingering_thoughts if not _is_near_duplicate_thought(t, clipped)
+            ]
+            self.notebook.lingering_thoughts.append(clipped)
             self.notebook.lingering_thoughts = self.notebook.lingering_thoughts[
                 -MAX_LINGERING_THOUGHTS:
             ]
@@ -510,13 +538,16 @@ class MindCore:
         known_by = {"self", "user"} if is_shared else {"self"}
 
         for anchor in anchor_texts:
-            dated_entry = f"[{stamp}] {anchor[:110]}"
+            clean_anchor = _LEADING_STAMP_RE.sub("", anchor).strip()
+            if not clean_anchor:
+                continue
+            dated_entry = f"[{stamp}] {clean_anchor[:110]}"
             if dated_entry not in self.notebook.concrete_anchors:
                 self.notebook.concrete_anchors.append(dated_entry)
-            prospective_dt = extract_prospective_datetime(anchor, now_cst)
+            prospective_dt = extract_prospective_datetime(clean_anchor, now_cst)
             await self.memory.add_episodic(
                 kind="episodic_chat" if is_shared else "episodic_world",
-                text=anchor,
+                text=clean_anchor,
                 occurred_at=now_cst,
                 known_by=known_by,
                 prospective_at=prospective_dt,
@@ -584,7 +615,9 @@ class MindCore:
             max_tokens=1500,
         )
         action = parse_mind_action(raw_out)
-        await self._apply_notebook_update(action, now_cst=now_cst, wakeup_kind=wakeup_kind)
+        # Skip Pass 1 notebook mutation when a 2-step web search is about to re-run this exact turn.
+        if not (action.web_search_query and not (web_search_result or "").strip()):
+            await self._apply_notebook_update(action, now_cst=now_cst, wakeup_kind=wakeup_kind)
         return action, tel
 
 

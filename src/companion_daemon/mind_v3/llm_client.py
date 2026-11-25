@@ -324,6 +324,58 @@ class UnifiedLLMClient:
             self._record_telemetry(tel)
             raise
 
+        parsed = self._parse_json(raw)
+        if "parse_error" in parsed:
+            # Single lightweight recovery retry at lower temperature so a stray unescaped quote
+            # never silently ghosts an inbound user turn.
+            retry_prompt = (
+                f"{user_prompt}\n\n"
+                "（格式校正：只输出一个严格合法的 JSON 对象，所有字符串内不要使用未转义的英文双引号 \" ，"
+                "中文对话引用请用「」或“”。）"
+            )
+            retry_temp = min(float(temperature), 0.5)
+            try:
+                if self.provider == "deepseek":
+                    assert self._http is not None
+                    retry_payload = build_deepseek_payload(
+                        model=self.model,
+                        system_prompt=system_prompt,
+                        user_prompt=retry_prompt,
+                        temperature=retry_temp,
+                        image_data_urls=cleaned_images or None,
+                        max_tokens=max_tokens,
+                    )
+                    r2 = await self._http.post(self._deepseek_endpoint, json=retry_payload)
+                    r2.raise_for_status()
+                    d2 = r2.json()
+                    raw2 = str(d2["choices"][0]["message"]["content"] or "")
+                    u2 = d2.get("usage") or {}
+                    pt += int(u2.get("prompt_tokens") or 0)
+                    hit += int(
+                        u2.get("prompt_cache_hit_tokens")
+                        or (u2.get("prompt_tokens_details") or {}).get("cached_tokens")
+                        or 0
+                    )
+                    ct += int(u2.get("completion_tokens") or 0)
+                    cand2 = self._parse_json(raw2)
+                    if "parse_error" not in cand2:
+                        parsed = cand2
+                elif self._gemini is not None and not cleaned_images:
+                    raw2, _ = await self._gemini.complete_json_with_usage(
+                        [
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": retry_prompt},
+                        ],
+                        temperature=retry_temp,
+                    )
+                    cand2 = self._parse_json(raw2)
+                    if "parse_error" not in cand2:
+                        parsed = cand2
+            except Exception as retry_exc:
+                err = self._sanitize_error(retry_exc)
+            if "parse_error" in parsed and not err:
+                err = "json_parse_error"
+
         ms = int((time.perf_counter() - t0) * 1000)
         tel = CallTelemetry(
             recorded_at=now_shanghai(),
@@ -343,7 +395,6 @@ class UnifiedLLMClient:
             error=err,
         )
         self._record_telemetry(tel)
-        parsed = self._parse_json(raw)
         return parsed, tel
 
     @staticmethod
@@ -352,20 +403,18 @@ class UnifiedLLMClient:
         if txt.startswith("```"):
             txt = re.sub(r"^```(?:json)?\s*", "", txt, flags=re.IGNORECASE)
             txt = re.sub(r"\s*```$", "", txt).strip()
-        try:
-            obj = json.loads(txt)
-            if isinstance(obj, dict):
-                return obj
-        except json.JSONDecodeError:
-            pass
+        candidates = [txt]
         m = _JSON_OBJ_RE.search(txt)
-        if m:
-            try:
-                obj = json.loads(m.group(0))
-                if isinstance(obj, dict):
-                    return obj
-            except json.JSONDecodeError:
-                pass
+        if m and m.group(0) != txt:
+            candidates.append(m.group(0))
+        for cand in candidates:
+            for cleaned in (cand, re.sub(r",\s*([}\]])", r"\1", cand)):
+                try:
+                    obj = json.loads(cleaned, strict=False)
+                    if isinstance(obj, dict):
+                        return obj
+                except json.JSONDecodeError:
+                    continue
         return {"parse_error": txt[:200], "messages": []}
 
     async def aclose(self) -> None:

@@ -563,6 +563,9 @@ class WorldEngine:
         *,
         just_woke_up: bool,
         slept_hours: float | None,
+        elapsed_hours: float = 0.0,
+        prev_location: str = "",
+        prev_activity: str = "",
     ) -> str:
         sections = [
             "【当前世界快照】",
@@ -575,6 +578,14 @@ class WorldEngine:
             h_txt = f"约 {slept_hours:.1f} 小时" if slept_hours is not None else "一夜"
             sections.append(
                 f"\n【睡眠结算提示】她刚刚从睡眠中醒来（睡了{h_txt}），现在可以自然结算早晨醒来后的状态。"
+            )
+        elif elapsed_hours >= 1.5 and prev_activity:
+            sections.append(
+                f"\n【时间流逝提示】距离上次世界步进已过去约 {elapsed_hours:.1f} 小时"
+                f"（当时在「{prev_location}」，活动是「{prev_activity}」）。"
+                "请按真实上海大学生的日间作息自然推进地点与活动"
+                "（如去教学楼上课、图书馆自习、食堂或校外吃饭、上海街巷/咖啡馆/书店漫步、社团或见熟人、傍晚回寝等），"
+                "切勿跨越数小时仍停留在同一个微动作上。"
             )
         pending = self.get_pending_world_checks()
         if pending:
@@ -672,6 +683,14 @@ class WorldEngine:
         local = to_shanghai(now) or now_shanghai()
         embodied = self.load_embodied()
         meta = self._load_meta()
+        prev_step_at = to_shanghai(meta.get("last_world_step_at")) or embodied.updated_at
+        prev_location = embodied.location
+        prev_activity = embodied.current_activity
+        elapsed_hours = (
+            max(0.0, (local - prev_step_at).total_seconds() / 3600.0)
+            if prev_step_at is not None
+            else 0.0
+        )
 
         # 1. Update live Shanghai weather (external physical reality)
         if self.feeds is not None:
@@ -733,6 +752,9 @@ class WorldEngine:
             local,
             just_woke_up=just_woke_up,
             slept_hours=slept_hours,
+            elapsed_hours=elapsed_hours,
+            prev_location=prev_location,
+            prev_activity=prev_activity,
         )
         try:
             payload, _telemetry = await self.llm.complete_json(

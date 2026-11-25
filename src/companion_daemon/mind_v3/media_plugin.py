@@ -89,6 +89,14 @@ _STICKER_ALIASES: dict[str, str] = {
     "送花": "meme:flower_heart",
     "送你花花": "meme:flower_heart",
     "花花": "meme:flower_heart",
+    "瘫会儿": "meme:cat_slump",
+    "摊会儿猫": "meme:cat_slump",
+    "瘫会儿猫": "meme:cat_slump",
+    "摸鱼": "meme:cat_slump",
+    "委屈猫": "meme:cat_wronged",
+    "无语沉默": "meme:cat_eyeroll",
+    "得意偷笑": "meme:cat_smug",
+    "举锤敲打": "meme:cat_bonk",
 }
 
 # Platform API compliance guard ONLY for image generation render calls
@@ -206,13 +214,32 @@ class MediaPlugin:
 
         # 3. Substring match against vault entries (label, note, mood_tag, option_id)
         entries = ensure_sticker_vault_ready(vault_dir)
-        lowered = raw.lower()
+        lowered = raw.lower().replace("瘫", "摊")
         for item in entries:
             haystack = f"{item.option_id} {item.label} {item.sticker_note} {item.mood_tag}".lower()
             if lowered in haystack:
                 path = resolve_sticker_vault_image_path(item.option_id, vault_dir=vault_dir)
                 if path is not None:
                     return item.option_id, path
+
+        # 4. Lightweight CJK character/bigram overlap fallback for natural phrasing (e.g. "摊会儿猫")
+        q_chars = set(re.findall(r"[\u4e00-\u9fff]", lowered))
+        if len(q_chars) >= 2:
+            best_score = 0.0
+            best_id = ""
+            for item in entries:
+                head = (item.label.split("[", 1)[0] + " " + item.mood_tag + " " + item.sticker_note).lower()
+                h_chars = set(re.findall(r"[\u4e00-\u9fff]", head))
+                if not h_chars:
+                    continue
+                overlap = len(q_chars & h_chars) / len(q_chars)
+                if overlap > best_score:
+                    best_score = overlap
+                    best_id = item.option_id
+            if best_score >= 0.5 and best_id:
+                path = resolve_sticker_vault_image_path(best_id, vault_dir=vault_dir)
+                if path is not None:
+                    return best_id, path
         return None
 
     def resolve_sticker_path(self, sticker: str) -> Path | None:
