@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 import html
+import json
 import logging
 import re
 import time
@@ -34,11 +35,15 @@ SHANGHAI_LATITUDE = 31.2304
 SHANGHAI_LONGITUDE = 121.4737
 OPEN_METEO_FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 
-# Strictly active public endpoints only (never legacy dead ranking/v2 feeds).
+# Strictly active public cultural/book/film/life endpoints (replacing mismatched game/browser tech feeds).
 BILIBILI_POPULAR_URL = "https://api.bilibili.com/x/web-interface/popular?ps=12&pn=1"
+DOUBAN_HOT_MOVIES_URL = (
+    "https://m.douban.com/rexxar/api/v2/subject_collection/movie_real_time_hotest/items?count=4"
+)
+ZHIHU_DAILY_LATEST_URL = "https://news-at.zhihu.com/api/4/news/latest"
+ZHIHU_DAILY_STORY_URL = "https://news-at.zhihu.com/api/4/news/{story_id}"
 DEFAULT_RSS_SOURCES: tuple[tuple[str, str], ...] = (
-    ("少数派", "https://sspai.com/feed"),
-    ("机核", "https://www.gcores.com/rss"),
+    ("豆瓣书评", "https://www.douban.com/feed/review/book"),
     ("中新文化", "https://www.chinanews.com.cn/rss/culture.xml"),
 )
 
@@ -91,13 +96,14 @@ T = TypeVar("T")
 
 @dataclass(frozen=True, slots=True)
 class FeedItem:
-    """Normalized external feed item before 1-line formatting."""
+    """Normalized external feed item with optional clean prose excerpt."""
 
     source: str
     title: str
     published_at: datetime
     item_id: str = ""
     author: str = ""
+    excerpt: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -285,6 +291,48 @@ def _child_text(element: ET.Element, *names: str) -> str:
     return ""
 
 
+def _extract_clean_excerpt(raw_desc: str, *, limit: int = 200) -> str:
+    """Extract clean human prose from RSS/HTML descriptions, unwrapping (even truncated) Douban Draft.js JSON."""
+    text = html.unescape(raw_desc or "").strip()
+    if not text:
+        return ""
+    json_idx = -1
+    for marker in ('{"entityMap"', '{"blocks"'):
+        idx = text.find(marker)
+        if idx >= 0 and (json_idx < 0 or idx < json_idx):
+            json_idx = idx
+    if json_idx >= 0:
+        prefix = _clean_text(text[:json_idx], limit=90)
+        json_tail = text[json_idx:]
+        try:
+            draft = json.loads(json_tail)
+            blocks = draft.get("blocks") if isinstance(draft, dict) else None
+            if isinstance(blocks, list):
+                prose = " ".join(
+                    str(b.get("text") or "").strip()
+                    for b in blocks
+                    if isinstance(b, dict) and str(b.get("text") or "").strip()
+                )
+                if prose:
+                    return _clean_text(prose, limit=limit)
+        except Exception:
+            # Douban RSS often truncates Draft.js JSON mid-payload with "..."; extract any readable block texts safely!
+            chunks = [
+                m.strip()
+                for m in re.findall(r'"text"\s*:\s*"((?:[^"\\]|\\.)+)"', json_tail)
+                if m.strip()
+            ]
+            if chunks:
+                decoded = " ".join(
+                    bytes(c, "utf-8").decode("unicode_escape", errors="ignore") for c in chunks
+                )
+                clean_dec = _clean_text(decoded, limit=limit)
+                if clean_dec:
+                    return clean_dec
+        return prefix
+    return _clean_text(text, limit=limit)
+
+
 def parse_rss_or_atom(payload: bytes, *, source_label: str) -> list[FeedItem]:
     """Parse an RSS 2.0 / Atom XML payload into normalized FeedItem instances."""
     if not payload:
@@ -332,12 +380,15 @@ def parse_rss_or_atom(payload: bytes, *, source_label: str) -> list[FeedItem]:
             if pub_dt is None:
                 continue
             item_id = _child_text(elem, "guid", "link")
+            raw_desc = _child_text(elem, "description", "summary", "encoded")
+            excerpt = _extract_clean_excerpt(raw_desc, limit=200) if source_label == "豆瓣书评" else ""
             items.append(
                 FeedItem(
                     source=source_label,
                     title=title,
                     published_at=pub_dt,
                     item_id=item_id,
+                    excerpt=excerpt,
                 )
             )
     return items
@@ -382,6 +433,8 @@ def _format_feed_line(item: FeedItem) -> str:
         if item.author:
             return f"[B站热门] {item.title}（{item.author}）"
         return f"[B站热门] {item.title}"
+    if item.excerpt:
+        return f"[{item.source}] {item.title}｜{item.excerpt}"
     return f"[{item.source}] {item.title}"
 
 
@@ -510,6 +563,8 @@ class ExternalFeedsClient:
             "User-Agent": _WEB_UA,
             "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
         }
+        if "douban.com" in url:
+            headers["Referer"] = "https://m.douban.com/"
         try:
             resp = await client.get(url, headers=headers, timeout=self._feed_timeout)
             resp.raise_for_status()
@@ -523,18 +578,98 @@ class ExternalFeedsClient:
             _LOG.debug("RSS poll skipped (%s): %s", label, exc)
             return []
 
+    async def _fetch_douban_hot_movies(
+        self,
+        *,
+        client: httpx.AsyncClient,
+        now_cst: datetime,
+    ) -> list[FeedItem]:
+        headers = {
+            "User-Agent": _WEB_UA,
+            "Referer": "https://m.douban.com/",
+            "Accept": "application/json",
+        }
+        try:
+            resp = await client.get(DOUBAN_HOT_MOVIES_URL, headers=headers, timeout=self._feed_timeout)
+            resp.raise_for_status()
+            raw_list = resp.json().get("subject_collection_items") or []
+            out: list[FeedItem] = []
+            for it in raw_list[:3]:
+                if not isinstance(it, dict):
+                    continue
+                title = _clean_text(it.get("title"), limit=60)
+                if not title:
+                    continue
+                rating_obj = it.get("rating") if isinstance(it.get("rating"), dict) else {}
+                val = rating_obj.get("value")
+                sub = _clean_text(it.get("card_subtitle") or it.get("info") or "", limit=120)
+                rating_txt = f"（豆瓣{val}分）" if val else ""
+                out.append(
+                    FeedItem(
+                        source="豆瓣热映电影",
+                        title=f"《{title}》{rating_txt}",
+                        published_at=now_cst,
+                        item_id=f"dbm:{it.get('id') or title}",
+                        excerpt=sub,
+                    )
+                )
+            return out
+        except Exception as exc:
+            _LOG.debug("Douban hot movies poll skipped: %s", exc)
+            return []
+
+    async def _fetch_zhihu_daily(
+        self,
+        *,
+        client: httpx.AsyncClient,
+        now_cst: datetime,
+    ) -> list[FeedItem]:
+        headers = {"User-Agent": _WEB_UA, "Accept": "application/json"}
+        try:
+            resp = await client.get(ZHIHU_DAILY_LATEST_URL, headers=headers, timeout=self._feed_timeout)
+            resp.raise_for_status()
+            stories = resp.json().get("stories") or []
+            out: list[FeedItem] = []
+            for st in stories[:2]:
+                if not isinstance(st, dict):
+                    continue
+                sid = str(st.get("id") or "").strip()
+                title = _clean_text(st.get("title"), limit=80)
+                if not title:
+                    continue
+                excerpt = ""
+                if sid:
+                    try:
+                        r2 = await client.get(
+                            ZHIHU_DAILY_STORY_URL.format(story_id=sid),
+                            headers=headers,
+                            timeout=self._feed_timeout,
+                        )
+                        if r2.status_code == 200:
+                            excerpt = _extract_clean_excerpt(str(r2.json().get("body") or ""), limit=220)
+                    except Exception:
+                        excerpt = ""
+                out.append(
+                    FeedItem(
+                        source="知乎日报",
+                        title=title,
+                        published_at=now_cst,
+                        item_id=f"zhihu:{sid or title}",
+                        excerpt=excerpt,
+                    )
+                )
+            return out
+        except Exception as exc:
+            _LOG.debug("Zhihu Daily poll skipped: %s", exc)
+            return []
+
     async def poll_fresh_feeds(
         self,
         *,
         now: datetime,
         asleep: bool = False,
     ) -> list[str]:
-        """Poll active public feeds and return deduplicated fresh 1-line strings.
-
-        - Immediately returns [] when `asleep=True` (zero network calls).
-        - Strictly drops all items older than `max_feed_age_days` (default 7 days).
-        - Graceful per-feed timeout (6s) and fail-open error handling.
-        """
+        """Poll active public feeds and return deduplicated fresh strings with cultural prose excerpts."""
         if asleep:
             return []
 
@@ -553,6 +688,10 @@ class ExternalFeedsClient:
                     for label, url in self._rss_sources
                 ),
             ]
+            # Only fetch rich Douban/Zhihu JSON feeds when RSS sources are enabled (keeps offline unit tests clean)
+            if self._rss_sources:
+                tasks.append(self._fetch_douban_hot_movies(client=client, now_cst=now_cst))
+                tasks.append(self._fetch_zhihu_daily(client=client, now_cst=now_cst))
             results = await asyncio.gather(*tasks, return_exceptions=True)
             batches: list[list[FeedItem]] = []
             for res in results:
@@ -571,12 +710,12 @@ class ExternalFeedsClient:
             ) as client:
                 batches = await _run_with(client)
 
-        bili_items = batches[0][:6] if batches else []
-        rss_batches = [batch[:3] for batch in batches[1:]]
+        # Balanced 12-slot cultural mix: top 2 Bilibili + Douban book reviews + Douban movies + Zhihu Daily essays + Culture
+        bili_items = batches[0][:2] if batches else []
+        extra_batches = [batch[:2] for batch in batches[1:]]
 
-        # Combine with balanced diversity and strict deduplication by id/bvid + title.
         combined: list[FeedItem] = list(bili_items)
-        for batch in rss_batches:
+        for batch in extra_batches:
             combined.extend(batch)
 
         seen_ids: set[str] = set()

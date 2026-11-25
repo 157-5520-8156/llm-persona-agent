@@ -133,6 +133,7 @@ class LivingNotebook:
     idioculture: list[str] = field(default_factory=list)
     self_narrative: list[str] = field(default_factory=list)
     stable_portrait: list[str] = field(default_factory=list)
+    undercurrents: list[str] = field(default_factory=list)
     updated_at: datetime | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -144,6 +145,7 @@ class LivingNotebook:
             "idioculture": list(self.idioculture),
             "self_narrative": list(self.self_narrative),
             "stable_portrait": list(self.stable_portrait),
+            "undercurrents": list(self.undercurrents),
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
         }
 
@@ -160,6 +162,7 @@ class LivingNotebook:
             idioculture=[str(x) for x in (data.get("idioculture") or [])],
             self_narrative=[str(x) for x in (data.get("self_narrative") or [])],
             stable_portrait=[str(x) for x in (data.get("stable_portrait") or [])],
+            undercurrents=[str(x) for x in (data.get("undercurrents") or [])],
             updated_at=to_shanghai(data.get("updated_at")),
         )
 

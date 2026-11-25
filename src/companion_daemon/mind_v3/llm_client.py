@@ -80,10 +80,14 @@ def build_deepseek_payload(
     temperature: float,
     image_data_urls: list[str] | None = None,
     max_tokens: int = 1500,
+    reasoning_effort: str = "",
 ) -> dict[str, Any]:
-    """Build DeepSeek OpenAI-compatible JSON-object request payload with D11 top_p guard."""
+    """Build DeepSeek OpenAI-compatible JSON-object request payload with D11 top_p guard & optional lowthink."""
     eff_temp = max(0.0, float(temperature))
-    return {
+    effort = (reasoning_effort or "").strip().lower()
+    use_think = effort in {"low", "medium", "high"}
+    eff_max_tokens = max(64, int(max_tokens)) + (700 if use_think else 0)
+    payload: dict[str, Any] = {
         "model": model,
         "messages": [
             {"role": "system", "content": system_prompt},
@@ -94,9 +98,13 @@ def build_deepseek_payload(
         ],
         "temperature": eff_temp,
         "top_p": _resolve_top_p(eff_temp),
-        "max_tokens": max(64, int(max_tokens)),
+        "max_tokens": eff_max_tokens,
         "response_format": {"type": "json_object"},
     }
+    if use_think:
+        payload["thinking"] = {"type": "enabled"}
+        payload["reasoning_effort"] = effort
+    return payload
 
 
 def build_gemini_multimodal_payload(
@@ -233,6 +241,15 @@ class UnifiedLLMClient:
         err = ""
         raw = ""
 
+        # Enable DeepSeek lowthink for MindCore dialogue/reflection turns (reduces AI-ism at +~120 reasoning tokens),
+        # while keeping Cold-Writer background JSON jobs fast with thinking disabled.
+        ds_effort = ""
+        if self.provider == "deepseek":
+            raw_eff = str(getattr(self.config, "deepseek_reasoning_effort", "low") or "").strip().lower()
+            is_mind_turn = purpose.startswith("mind_v3_") and "consolidation" not in purpose
+            if is_mind_turn and raw_eff in {"low", "medium", "high"}:
+                ds_effort = raw_eff
+
         try:
             if self.provider == "deepseek":
                 assert self._http is not None
@@ -243,6 +260,7 @@ class UnifiedLLMClient:
                     temperature=temperature,
                     image_data_urls=cleaned_images or None,
                     max_tokens=max_tokens,
+                    reasoning_effort=ds_effort,
                 )
                 resp = await self._http.post(self._deepseek_endpoint, json=payload)
                 resp.raise_for_status()

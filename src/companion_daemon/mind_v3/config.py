@@ -46,6 +46,7 @@ class MindV3Config:
     feed_poll_interval_seconds: float = 1800.0
     ingress_coalesce_seconds: float = 1.4
     ingress_wait_more_seconds: float = 4.5
+    deepseek_reasoning_effort: str = "low"
 
 
 def _resolve_primary_provider() -> str:
@@ -106,4 +107,7 @@ def load_mind_v3_config(
         onebot_event_token=getattr(s, "napcat_event_token", None) or getattr(s, "onebot_event_token", None) or None,
         target_user_id=target_uid,
         counterpart_name=(os.getenv("MIND_V3_COUNTERPART_NAME") or "").strip() or "对方",
+        deepseek_reasoning_effort=(
+            os.getenv("MIND_V3_DEEPSEEK_REASONING_EFFORT") or "low"
+        ).strip().lower(),
     )

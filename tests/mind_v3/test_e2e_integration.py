@@ -952,3 +952,62 @@ async def test_wave2_biographical_clock_macro_horizon_consolidation_and_bedtime_
         )
     finally:
         await rt.aclose()
+
+
+def test_deepseek_lowthink_douban_draftjs_excerpt_and_undercurrents(tmp_path: Path) -> None:
+    """Verify Brain-in-a-Vat minimal upgrades:
+    1. DeepSeek `lowthink` attaches thinking/reasoning_effort + 700 token headroom; disabled keeps payload lean.
+    2. Douban book review RSS cleanly unwraps Draft.js `blocks[].text` into pure Chinese prose.
+    3. `LivingNotebook.undercurrents` persists, caps at 4, and renders cleanly.
+    """
+    from companion_daemon.mind_v3.external_feeds import _extract_clean_excerpt, parse_rss_or_atom
+    from companion_daemon.mind_v3.llm_client import build_deepseek_payload
+    from companion_daemon.mind_v3.mind_core import MAX_UNDERCURRENTS, render_notebook
+    from companion_daemon.mind_v3.models import LivingNotebook
+
+    # 1. DeepSeek lowthink payload
+    p_off = build_deepseek_payload(
+        model="deepseek-chat", system_prompt="sys", user_prompt="hi", temperature=0.7, max_tokens=900
+    )
+    assert "thinking" not in p_off and p_off["max_tokens"] == 900
+    p_low = build_deepseek_payload(
+        model="deepseek-chat",
+        system_prompt="sys",
+        user_prompt="hi",
+        temperature=0.95,
+        max_tokens=1500,
+        reasoning_effort="low",
+    )
+    assert p_low["thinking"] == {"type": "enabled"}
+    assert p_low["reasoning_effort"] == "low"
+    assert p_low["max_tokens"] == 2200
+
+    # 2. Douban Draft.js book review prose extraction (zero raw JSON leak!)
+    draft_raw = (
+        '评论: 中国菜市场 {"entityMap": {"0": {"type": "IMAGE"}}, '
+        '"blocks": [{"text": "这本书把菜市场写成田野标本，却少了真正买菜人的烟火气。"}]}'
+    )
+    clean_ex = _extract_clean_excerpt(draft_raw, limit=180)
+    assert "entityMap" not in clean_ex
+    assert "烟火气" in clean_ex
+    rss_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel><item>
+      <title>评《中国菜市场》</title>
+      <pubDate>Wed, 25 Nov 2026 10:00:00 +0800</pubDate>
+      <guid>db-rev-1</guid>
+      <description><![CDATA[{draft_raw}]]></description>
+    </item></channel></rss>"""
+    items = parse_rss_or_atom(rss_xml.encode("utf-8"), source_label="豆瓣书评")
+    assert len(items) == 1 and "烟火气" in items[0].excerpt and "entityMap" not in items[0].excerpt
+
+    # 3. LivingNotebook.undercurrents serialization + rendering + cap
+    nb = LivingNotebook(
+        undercurrents=[f"长期心事第{i}条" for i in range(6)],
+    )
+    rt_nb = LivingNotebook.from_dict(nb.to_dict())
+    assert len(rt_nb.undercurrents) == 6
+    rendered = render_notebook(rt_nb)
+    assert "沉在水下的长期心事与观点暗流" in rendered
+    assert "长期心事第5条" in rendered
+    assert "长期心事第0条" not in rendered  # capped at MAX_UNDERCURRENTS=4 on render
+    assert MAX_UNDERCURRENTS == 4

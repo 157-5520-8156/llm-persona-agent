@@ -40,6 +40,7 @@ MAX_LINGERING_THOUGHTS = 6
 MAX_IDIOCULTURE = 8
 MAX_SELF_NARRATIVE = 5
 MAX_STABLE_PORTRAIT = 10
+MAX_UNDERCURRENTS = 4
 
 _CONSOLIDATION_SYSTEM_PROMPT = """你是沈知栀的内心记忆整理者（低温、客观、第一人称、防遗忘也防魔怔沉淀）。
 定期回顾近期一段聊天与原有长期认知，把**真正经得起几个月考验的稳定认识**沉淀下来，同时让过期的鸡毛蒜皮自然翻篇：
@@ -82,7 +83,7 @@ def _is_near_duplicate_thought(a: str, b: str) -> bool:
 
 
 _QQ_AFFORDANCES_TEMPLATE = """可用手机 QQ 动作（⚠️以下动作全部仅发送给手机另一头的 QQ 聊天对象【{counterpart_name}】，绝不是跟身边面对面的室友/朋友说话，也不是发微信群；不想给{counterpart_name}发 QQ 就保持沉默）：
-- messages: 发给【{counterpart_name}】的 QQ 私聊短气泡数组（0~6 条，按真人回车拆泡、常省句末标点；如果你此刻其实是在回应身边的人、在微信群里说话，或者暂时不想找{counterpart_name}聊天，务必填 []，把现实中的互动写进 life_intention 或 inner_thought）
+- messages: 发给【{counterpart_name}】的 QQ 私聊气泡数组（不设死板条数和字数框框：随口应一声可以就一两个字，真聊兴起了、吐槽、讲一段完整往事或认真掰扯想法时按真人习惯自然展开；聊刚经历的事时用活人口语讲自己的反应和最抓人的半截，绝不把世界事件原文像新闻播报一样逐句照抄拆泡；如果你此刻其实是在回应身边的人、在微信群里说话，或者暂时不想找{counterpart_name}聊天，务必填 []，把现实中的互动写进 life_intention 或 inner_thought）
 - sticker: 可选表情包名称（可从常用库挑如 无语沉默/摊会儿/猫猫探头/忍住不哭/猫猫问号/得意偷笑/举锤敲打/墙角沮丧/行叭/哼/送你花花，不用填 null）
 - voice_text: 可选发给{counterpart_name}的语音口语内容（懒得打字或语气更适合发语音时填，否则 null；若用 voice_text 说过的内容，不要在 messages 里再打字重复一遍，可令 messages 为 [] 或仅补 1 句简短文字）
 - react_emoji: 可选给{counterpart_name}最新消息贴个表情回应（如 赞/笑哭/爱心，否则 null）
@@ -107,6 +108,10 @@ def render_notebook(nb: LivingNotebook, *, counterpart_name: str = "对方") -> 
         f"此刻心境：{nb.current_mood}",
         f"对{rel_label}的真实感觉：{nb.relational_feel}",
     ]
+    if nb.undercurrents:
+        lines.append("沉在水下的长期心事与观点暗流（平时藏在心里，不必每轮硬提；被现实刺到、夜深松动或聊到相关处自然渗出）：")
+        for u in nb.undercurrents[-MAX_UNDERCURRENTS:]:
+            lines.append(f"- {u}")
     if nb.stable_portrait:
         lines.append("长期沉淀下来的稳定了解与相处底色（跨越几周以上，可随新经历修正）：")
         for p in nb.stable_portrait[-MAX_STABLE_PORTRAIT:]:
@@ -221,6 +226,7 @@ def build_static_character_prefix(
     "resolved_thought_keyword": "如有旧挂念已解开/翻篇填关键词清除，否则 null",
     "add_idioculture": "如有新长出来的默契/老梗/共同白日梦则记一句，否则 null",
     "add_self_narrative": "如有关于自己的新察觉或变化则记一句，否则 null",
+    "update_undercurrent": "如有正在持续发酵的真实焦虑、藏着的遗憾/羞耻、带棱角的新观点或隐秘在意则记一句（最多保留4条），否则 null",
     "world_lead_from_user": "如对方安利了某家店/电影/书/建议值得留着以后自己决定去不去，填一句，否则 null",
     "external_unknown_check": "如聊到外部尚未得知的事（如某人近况/快递/书店进货）想回头了解，填一句，否则 null",
     "correct_fact": "如发现之前记错或对方更正了某件旧事实，填 {{\"old_keyword\": \"旧关键词\", \"new_text\": \"更新后的事实\"}}，否则 null"
@@ -583,6 +589,15 @@ class MindCore:
             if clipped not in self.notebook.self_narrative:
                 self.notebook.self_narrative.append(clipped)
             self.notebook.self_narrative = self.notebook.self_narrative[-MAX_SELF_NARRATIVE:]
+
+        new_under = _opt_str(upd.get("update_undercurrent") or upd.get("add_undercurrent"))
+        if new_under:
+            clipped_u = new_under[:110]
+            self.notebook.undercurrents = [
+                u for u in self.notebook.undercurrents if not _is_near_duplicate_thought(u, clipped_u)
+            ]
+            self.notebook.undercurrents.append(clipped_u)
+            self.notebook.undercurrents = self.notebook.undercurrents[-MAX_UNDERCURRENTS:]
 
         # Optional fact supersession if model explicitly flags a correction
         corr_old = _opt_str(upd.get("correct_fact_old_keyword"))
