@@ -564,7 +564,7 @@ async def test_photo_generator_enforces_handheld_physics_alternates_refs_and_ski
             appearance="米色开衫",
             weather="上海阴，8°C",
         )
-        assert "NEVER a floating third-person camera" in calls[1]["prompt"]
+        assert "floating third-person camera" in calls[1]["prompt"]
         assert "COMPLETELY IGNORE and DO NOT copy" in calls[1]["prompt"]
         assert calls[1]["ref_names"][0] != calls[2]["ref_names"][0]
     finally:

@@ -183,13 +183,12 @@ def _build_m6_mobile_photo_prompt(
             )
         else:
             parts.append(
-                "Camera physics (STRICT handheld front-camera selfie): she is taking this photo HERSELF with her "
-                "own smartphone held in ONLY ONE hand at believable arm's reach or closer — ONLY ONE arm reaches "
-                "toward the lens while the other arm stays naturally relaxed, resting on the desk/lap, or out of "
-                "frame (NEVER a floating third-person camera with both hands empty, and NEVER extend BOTH arms "
-                "simultaneously toward the lens!). Follow the exact distance, face-to-frame scale, crop, angle, "
-                "and expression described in the scene (whether extreme close-up/goofy face filling most of the "
-                "screen, half-face crop, off-center close shot, or extended-arm wide selfie)."
+                "Camera physics (handheld front-camera selfie): she is taking this photo HERSELF holding her "
+                "smartphone in one or both hands at believable arm's reach or closer (NEVER a distant floating "
+                "third-person camera with both hands resting empty in frame!). Follow the exact distance, "
+                "face-to-frame scale, crop, angle, and expression described in the scene (whether extreme "
+                "close-up/goofy face filling most of the screen, half-face crop, off-center close shot, or "
+                "extended-arm wide selfie)."
             )
         parts.append(
             "IDENTITY-ONLY REFERENCE RULE: Use the reference images strictly for the young Chinese woman's "
