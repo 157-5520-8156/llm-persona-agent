@@ -691,8 +691,20 @@ async def test_wave1_organic_triggers_replace_hourly_polling_with_zero_noise_and
     try:
         assert rt.health_snapshot()["scheduler"]["hourly_polling_disabled"] is True
         t0 = datetime(2026, 11, 26, 14, 0, tzinfo=SHANGHAI_TZ)
-        # 1. Mundane unrelated passive feed -> 0 LLM calls!
-        rt.world.set_passive_feed(["[新闻] 某地高速公路例行养护公告"])
+        # 1. Mundane unrelated passive feed (including generic "活动" RSS headline with lingering周祺 thought!) -> 0 LLM calls!
+        rt.mind.notebook.lingering_thoughts.append("等群里把吃面的日子定下来，顺便想想要不要问问周祺去不去")
+        rt.store.save_notebook(rt.mind.notebook, at=t0)
+        game_rss = "[机核] 「游戏制作人大师课」线下活动开启，《博德之门1&2》《这是我的战争》《守望先锋》主创齐聚！"
+        assert (
+            rt.memory.detect_organic_resonance(
+                game_rss,
+                now=t0,
+                lingering_thoughts=rt.mind.notebook.lingering_thoughts,
+                allow_6d_ccrt=True,
+            )
+            is None
+        )
+        rt.world.set_passive_feed(["[新闻] 某地高速公路例行养护公告", game_rss])
         assert await rt.run_organic_triggers(now=t0) is None
         assert len(fake_llm.calls) == 0
 

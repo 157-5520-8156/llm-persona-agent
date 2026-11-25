@@ -664,6 +664,7 @@ class MemoryRiver:
         silence_gap_hours: float = 0.0,
         lingering_thoughts: list[str] | tuple[str, ...] = (),
         idioculture: list[str] | tuple[str, ...] = (),
+        allow_6d_ccrt: bool = True,
     ) -> dict[str, Any] | None:
         """0ms zero-LLM-cost '触景生情' detector using 6D CCRT resonance + idioculture/thought/chat echo.
 
@@ -733,11 +734,16 @@ class MemoryRiver:
                             }
 
         # 2. 6-Dimensional CCRT & autobiographical resonance (pure CPU, 0ms!)
+        # For non-empty stimulus, score the stimulus strictly on its OWN multi-dimensional text hits
+        # (never let unrelated lingering_thoughts inflate a single generic word like "活动"!).
+        if not allow_6d_ccrt:
+            return best
+
         try:
             arcs = at.match_causal_arc_resonance(
                 query_text=raw,
-                silence_gap_hours=silence_gap_hours,
-                unresolved_texts=tuple(lingering_thoughts),
+                silence_gap_hours=silence_gap_hours if is_silence_only else 0.0,
+                unresolved_texts=tuple(lingering_thoughts) if is_silence_only else (),
             )
         except Exception:
             arcs = []
@@ -769,8 +775,15 @@ class MemoryRiver:
                     if best is None or cand["score"] > best["score"]:
                         best = cand
             else:
-                # Require genuine multi-dimensional or high-score 6D resonance so mundane noise never spams
-                if arc_score >= 1600 and (len(dim_hits) >= 2 or arc_score >= 2100):
+                # Require >=2 genuine text-matched psychological dimensions on the stimulus itself
+                # so a single generic noun ("活动"/"室友") can NEVER hijack an unrelated event!
+                text_dim_count = sum(
+                    1
+                    for vals in dim_hits.values()
+                    if isinstance(vals, list)
+                    and any(not str(v).startswith(("state:", "unr:")) for v in vals)
+                )
+                if text_dim_count >= 2 and arc_score >= 2000:
                     cand = {
                         "source": "6d_ccrt",
                         "dedupe_key": f"res:6d:{arc_id}:{hashlib.sha1(raw[:40].encode('utf-8')).hexdigest()[:8]}",

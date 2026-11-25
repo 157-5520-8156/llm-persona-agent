@@ -586,6 +586,7 @@ class MindV3Runtime:
                         silence_gap_hours=silence_h,
                         lingering_thoughts=nb.lingering_thoughts,
                         idioculture=nb.idioculture,
+                        allow_6d_ccrt=False,
                     )
                     if spark and (best_spark is None or int(spark["score"]) > int(best_spark["score"])):
                         best_spark = spark
@@ -847,9 +848,10 @@ class MindV3Runtime:
             self.store.close()
 
     async def _scheduler_loop(self) -> None:
-        # Warm up initial weather & embodied world state on the first 5s beat instead of waiting 15m.
+        # Warm up initial weather & embodied world state on the first 5s beat, but do NOT burst-scan stale
+        # passive feeds immediately on daemon restart.
         last_world_tick = 0.0
-        last_organic_scan = 0.0
+        last_organic_scan = time.monotonic()
         while not self._stop_event.is_set():
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=5.0)
