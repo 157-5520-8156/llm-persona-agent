@@ -18,12 +18,21 @@ import logging
 import re
 import time
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from .channel_qq import _BILIBILI_BV_RE, QQChannelPlugin
 from .config import MindV3Config, load_mind_v3_config
 from .media_plugin import MediaPlugin
 from .memory_river import _cjk_bigrams
-from .models import SHANGHAI_TZ, ChatMessage, MindAction, WorldEvent, now_shanghai, to_shanghai
+from .models import (
+    SHANGHAI_TZ,
+    ChatMessage,
+    MindAction,
+    ScheduledWake,
+    WorldEvent,
+    now_shanghai,
+    to_shanghai,
+)
 from .store import MindV3Store
 
 if TYPE_CHECKING:
@@ -54,6 +63,7 @@ class MindV3Runtime:
         store: MindV3Store | None = None,
         memory: "MemoryRiver | Any | None" = None,
         llm: "UnifiedLLMClient | Any | None" = None,
+        background_llm: "UnifiedLLMClient | Any | None" = None,
         feeds: "ExternalFeedsClient | Any | None" = None,
         world: "WorldEngine | Any | None" = None,
         media: MediaPlugin | None = None,
@@ -66,11 +76,32 @@ class MindV3Runtime:
         self._owns_store = store is None
         self.store = store if store is not None else MindV3Store(self.config.db_path)
 
+        owns_default_llm = llm is None
         if llm is None:
             from .llm_client import UnifiedLLMClient
 
             llm = UnifiedLLMClient(self.config, store=self.store)
         self.llm = llm
+
+        # Separate DeepSeek JSON Cold-Writer for background bookkeeping / world_engine / consolidation
+        # when primary voice runs on OpenRouter (keeps foreground pure-text and background strict-JSON).
+        if background_llm is not None:
+            self.background_llm = background_llm
+            self._owns_background_llm = False
+        elif (
+            owns_default_llm
+            and self.config.primary_provider == "openrouter"
+            and bool(self.config.deepseek_api_key)
+        ):
+            from .llm_client import UnifiedLLMClient
+
+            self.background_llm = UnifiedLLMClient(
+                self.config, store=self.store, provider_override="deepseek"
+            )
+            self._owns_background_llm = True
+        else:
+            self.background_llm = self.llm
+            self._owns_background_llm = False
 
         if memory is None:
             from .memory_river import MemoryRiver
@@ -87,7 +118,7 @@ class MindV3Runtime:
         if world is None:
             from .world_engine import WorldEngine
 
-            world = WorldEngine(self.config, self.store, llm=self.llm, feeds=self.feeds)
+            world = WorldEngine(self.config, self.store, llm=self.background_llm, feeds=self.feeds)
         self.world = world
 
         self.media = media if media is not None else MediaPlugin(self.config, self.store)
@@ -106,10 +137,19 @@ class MindV3Runtime:
         if mind is None:
             from .mind_core import MindCore
 
-            mind = MindCore(self.config, self.store, self.memory, self.llm)
+            mind = MindCore(
+                self.config,
+                self.store,
+                self.memory,
+                self.llm,
+                bookkeeper_llm=self.background_llm,
+            )
         self.mind = mind
 
         self._turn_lock = asyncio.Lock()
+        self._bookkeep_lock = asyncio.Lock()
+        self._pending_bookkeep_turns: list[dict[str, Any]] = []
+        self._bookkeep_timer_task: asyncio.Task[None] | None = None
         self._ingress_buffer: list[ChatMessage] = []
         self._ingress_epoch: int = 0
         self._coalesce_task: asyncio.Task[None] | None = None
@@ -121,6 +161,7 @@ class MindV3Runtime:
         self._last_world_tick_at: datetime | None = None
         self._last_checkin_at: datetime | None = None
         self._last_organic_trigger_at: datetime | None = None
+        self._last_bookkeep_at: datetime | None = None
 
     # -------------------- OneBot Event Ingress & Coalescing --------------------
     async def ingest_onebot_event(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -369,6 +410,13 @@ class MindV3Runtime:
                 if sent_bubbles:
                     self._sync_shared_events_from_outbound(MindAction(messages=sent_bubbles))
             await self._reconcile_world_from_action(action, now=turn_now)
+            self._enqueue_bookkeep_turn(
+                at=turn_now,
+                wakeup_kind="inbound_qq",
+                user_text=query_hint,
+                action=action,
+                delivered_msg_id=self.store.latest_message_id(),
+            )
             return action
 
     async def run_living_checkin(
@@ -430,6 +478,13 @@ class MindV3Runtime:
                 self._sync_shared_events_from_outbound(action)
 
             await self._reconcile_world_from_action(action, now=turn_now)
+            self._enqueue_bookkeep_turn(
+                at=turn_now,
+                wakeup_kind=wakeup_kind,
+                user_text=hint,
+                action=action,
+                delivered_msg_id=self.store.latest_message_id(),
+            )
             self._last_checkin_at = turn_now
             return action
 
@@ -814,6 +869,127 @@ class MindV3Runtime:
                 except Exception as exc:
                     logger.warning("world.async_reconcile_from_speech failed: %s", exc)
 
+    # -------------------- Debounced Single-Flight Serial Async Bookkeeper --------------------
+    def _sync_pending_thoughts_to_mind(self) -> None:
+        if hasattr(self.mind, "set_pending_inner_thoughts"):
+            thoughts = [
+                str(item.get("inner_thought") or "").strip()
+                for item in self._pending_bookkeep_turns
+                if str(item.get("inner_thought") or "").strip()
+            ]
+            self.mind.set_pending_inner_thoughts(thoughts)
+
+    def _enqueue_bookkeep_turn(
+        self,
+        *,
+        at: datetime,
+        wakeup_kind: str,
+        user_text: str,
+        action: MindAction,
+        delivered_msg_id: int,
+    ) -> None:
+        """Buffer plain-tag turn for debounced single-flight JSON bookkeeping (0ms reply latency)."""
+        if getattr(self.mind, "output_mode", "json") != "plain_tags":
+            return
+        if not hasattr(self.mind, "bookkeep_turns"):
+            return
+        self._pending_bookkeep_turns.append(
+            {
+                "at": at,
+                "wakeup_kind": wakeup_kind,
+                "user_text": user_text,
+                "inner_thought": action.inner_thought,
+                "self_messages": list(action.messages),
+                "voice_text": action.voice_text,
+                "had_life_intention": bool(action.life_intention),
+                "had_aftermath": action.aftermath_seconds is not None,
+                "delivered_msg_id": delivered_msg_id,
+            }
+        )
+        self._sync_pending_thoughts_to_mind()
+
+        if self._bookkeep_timer_task is not None and not self._bookkeep_timer_task.done():
+            self._bookkeep_timer_task.cancel()
+        max_pending = max(1, int(getattr(self.config, "bookkeeper_max_pending_turns", 4)))
+        debounce_s = max(0.0, float(getattr(self.config, "bookkeeper_debounce_seconds", 15.0)))
+        delay = 0.0 if len(self._pending_bookkeep_turns) >= max_pending else debounce_s
+        try:
+            self._bookkeep_timer_task = asyncio.create_task(self._debounced_bookkeep_runner(delay))
+        except RuntimeError:
+            # No running loop (pure sync caller); leave buffered until explicit flush_bookkeeper_now()
+            self._bookkeep_timer_task = None
+
+    async def _debounced_bookkeep_runner(self, delay: float) -> None:
+        try:
+            if delay > 0.0:
+                await asyncio.sleep(delay)
+            await self.flush_bookkeeper_now()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Background async bookkeeper failed")
+
+    async def flush_bookkeeper_now(self) -> bool:
+        """Drain buffered plain-tag turns into strict-JSON LivingNotebook under a single-flight lock."""
+        if not hasattr(self.mind, "bookkeep_turns"):
+            return False
+        async with self._bookkeep_lock:
+            if not self._pending_bookkeep_turns:
+                return False
+            batch = list(self._pending_bookkeep_turns)
+            self._pending_bookkeep_turns.clear()
+            self._sync_pending_thoughts_to_mind()
+            try:
+                res = await self.mind.bookkeep_turns(batch)
+            except Exception:
+                logger.exception("mind.bookkeep_turns failed for %d turn(s)", len(batch))
+                return False
+            if not isinstance(res, dict) or not res:
+                return False
+
+            last_t = batch[-1]
+            now_cst = to_shanghai(res.get("now_cst") or last_t.get("at")) or now_shanghai()
+            synth_action: MindAction | None = res.get("action")
+            if isinstance(synth_action, MindAction):
+                # Avoid duplicating life_intention if foreground already applied one for the latest turn
+                if last_t.get("had_life_intention"):
+                    synth_action = MindAction(
+                        notebook_update=synth_action.notebook_update,
+                        aftermath_seconds=synth_action.aftermath_seconds,
+                    )
+                await self._reconcile_world_from_action(synth_action, now=now_cst)
+
+            # Optional aftermath scheduling strictly inside QQ 120s recall window if counterpart hasn't replied yet
+            aft_s = res.get("aftermath_seconds")
+            last_msgs = last_t.get("self_messages") or []
+            last_voice = last_t.get("voice_text") or ""
+            delivered_id = int(last_t.get("delivered_msg_id") or 0)
+            if (
+                aft_s is not None
+                and not last_t.get("had_aftermath")
+                and (last_msgs or last_voice)
+                and delivered_id > 0
+                and self.store.latest_message_id() == delivered_id
+            ):
+                clamped = max(25, min(110, int(aft_s)))
+                due_at = (to_shanghai(last_t.get("at")) or now_cst) + timedelta(seconds=clamped)
+                now_real = now_shanghai()
+                if due_at > now_real:
+                    last_note = str(last_msgs[-1] if last_msgs else last_voice).strip()[:80]
+                    self.store.schedule_wake(
+                        ScheduledWake(
+                            wake_id=f"aft-{uuid4().hex[:10]}",
+                            kind="aftermath",
+                            due_at=due_at,
+                            note=last_note,
+                            messages=[],
+                            created_after_msg_id=delivered_id,
+                            status="pending",
+                        )
+                    )
+            self._last_bookkeep_at = now_shanghai()
+            return True
+
     # -------------------- Background Scheduler Lifecycle --------------------
     async def start(self) -> None:
         """Start the background asyncio scheduler loop (idempotent)."""
@@ -824,7 +1000,7 @@ class MindV3Runtime:
         self._scheduler_task = asyncio.create_task(self._scheduler_loop())
 
     async def stop(self) -> None:
-        """Stop background scheduler and cancel pending coalesce timers cleanly."""
+        """Stop background scheduler, cancel pending timers, and flush pending bookkeeper turns cleanly."""
         self._stop_event.set()
         if self._coalesce_task is not None and not self._coalesce_task.done():
             self._coalesce_task.cancel()
@@ -833,6 +1009,19 @@ class MindV3Runtime:
             except asyncio.CancelledError:
                 pass
         self._coalesce_task = None
+
+        if self._bookkeep_timer_task is not None and not self._bookkeep_timer_task.done():
+            self._bookkeep_timer_task.cancel()
+            try:
+                await self._bookkeep_timer_task
+            except asyncio.CancelledError:
+                pass
+        self._bookkeep_timer_task = None
+        if self._pending_bookkeep_turns:
+            try:
+                await asyncio.wait_for(self.flush_bookkeeper_now(), timeout=8.0)
+            except Exception as exc:
+                logger.warning("Shutdown bookkeeper flush failed: %s", exc)
 
         if self._scheduler_task is not None and not self._scheduler_task.done():
             self._scheduler_task.cancel()
@@ -851,6 +1040,13 @@ class MindV3Runtime:
                     await res
             except Exception as exc:
                 logger.warning("llm.aclose failed: %s", exc)
+        if self._owns_background_llm and self.background_llm is not self.llm and hasattr(self.background_llm, "aclose"):
+            try:
+                res = self.background_llm.aclose()
+                if inspect.isawaitable(res):
+                    await res
+            except Exception as exc:
+                logger.warning("background_llm.aclose failed: %s", exc)
         if self._owns_store:
             self.store.close()
 
@@ -895,15 +1091,23 @@ class MindV3Runtime:
         embodied = self.world.load_embodied()
         nb = self.store.load_notebook()
         default_model = (
-            self.config.deepseek_model
-            if self.config.primary_provider == "deepseek"
-            else self.config.gemini_model
+            self.config.openrouter_model
+            if self.config.primary_provider == "openrouter"
+            else (
+                self.config.deepseek_model
+                if self.config.primary_provider == "deepseek"
+                else self.config.gemini_model
+            )
         )
         return {
             "status": "ok",
             "engine": "mind_v3",
             "provider": str(getattr(self.llm, "provider", self.config.primary_provider)),
             "model": str(getattr(self.llm, "model", default_model)),
+            "output_mode": str(getattr(self.mind, "output_mode", self.config.mind_output_mode)),
+            "bookkeeper_provider": str(getattr(self.background_llm, "provider", self.config.primary_provider)),
+            "bookkeeper_model": str(getattr(self.background_llm, "model", default_model)),
+            "pending_bookkeep_turns": len(self._pending_bookkeep_turns),
             "bge_prehistory_matched": int(getattr(self.memory, "bge_matched_count", 0) or 0),
             "scheduler": {
                 "running": bool(self._scheduler_task is not None and not self._scheduler_task.done()),

@@ -20,6 +20,7 @@ from companion_daemon.mind_v3.llm_client import (
     build_deepseek_payload,
     build_gemini_multimodal_payload,
     build_openai_user_content,
+    build_openrouter_payload,
     estimate_cost_cny,
 )
 from companion_daemon.mind_v3.memory_river import MemoryRiver, extract_prospective_datetime
@@ -28,6 +29,7 @@ from companion_daemon.mind_v3.mind_core import (
     MAX_LINGERING_THOUGHTS,
     MindCore,
     parse_mind_action,
+    parse_plain_tag_action,
 )
 from companion_daemon.mind_v3.models import SHANGHAI_TZ, CallTelemetry, ChatMessage
 from companion_daemon.mind_v3.store import MindV3Store
@@ -828,3 +830,297 @@ async def test_dense_cosine_recall_and_mind_core_cognitive_signals() -> None:
     assert "[还没开始！距 15:00 还有 50 分钟]" in prompt_sent
     assert "对话节奏落差" in prompt_sent
     store.close()
+
+
+# ==============================================================================
+# 4. OpenRouter Plain-Tag Voice + Debounced Single-Flight Serial Bookkeeper
+# ==============================================================================
+
+
+@pytest.mark.asyncio
+async def test_openrouter_client_cache_control_complete_text_and_redaction() -> None:
+    captured: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={
+                "provider": "Google",
+                "choices": [
+                    {
+                        "message": {
+                            "content": "<想>好巧啊</想>\n<说>\n挺巧的\n</说>\n[表情包] 猫猫探头",
+                        }
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 13000,
+                    "completion_tokens": 48,
+                    "cost": 0.001,
+                    "prompt_tokens_details": {"cached_tokens": 11800},
+                },
+            },
+        )
+
+    store = MindV3Store(":memory:")
+    cfg = MindV3Config(
+        primary_provider="openrouter",
+        deepseek_api_key="sk-ds-secret",
+        deepseek_base_url="https://api.deepseek.com",
+        deepseek_model="deepseek-chat",
+        gemini_api_key="",
+        gemini_base_url="https://generativelanguage.googleapis.com",
+        gemini_model="gemini-3.8-flash",
+        openai_proxy_url=None,
+        db_path=Path(":memory:"),
+        prehistory_db_path=Path("/nonexistent/prehistory.sqlite"),
+        character_yaml_path=REPO_ROOT / "configs" / "character.yaml",
+        sticker_vault_dir=REPO_ROOT / "data" / "sticker_vault",
+        bge_base_url="",
+        bge_model="bge-m3",
+        onebot_api_url="http://127.0.0.1:3000",
+        onebot_access_token=None,
+        onebot_event_token=None,
+        target_user_id="10001",
+        counterpart_name="对方",
+        openrouter_api_key="sk-or-secret-never-leak",
+        openrouter_model="google/gemini-3.5-flash-lite",
+        mind_output_mode="plain_tags",
+    )
+    client = UnifiedLLMClient(cfg, store=store, transport=httpx.MockTransport(handler))
+    try:
+        img = "data:image/jpeg;base64,/9j/4AAQSkZJRg=="
+        text, reasoning, tel = await client.complete_text(
+            system_prompt="你是沈知栀",
+            user_prompt="看图",
+            purpose="mind_v3_inbound_qq",
+            temperature=0.85,
+            image_data_urls=[img],
+        )
+        assert "<说>" in text
+        assert reasoning == ""
+        assert "response_format" not in captured[0]
+        assert captured[0]["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+        assert captured[0]["messages"][1]["content"][1]["image_url"]["url"] == img
+        assert tel.provider == "openrouter"
+        assert tel.cache_hit_tokens == 11800
+        assert abs(tel.cost_cny - 0.00725) < 1e-6
+    finally:
+        await client.aclose()
+
+    def err_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("denied for sk-or-secret-never-leak")
+
+    err_client = UnifiedLLMClient(cfg, store=store, transport=httpx.MockTransport(err_handler))
+    try:
+        with pytest.raises(httpx.ConnectError):
+            await err_client.complete_text(system_prompt="s", user_prompt="u", purpose="err_test")
+        assert "sk-or-secret-never-leak" not in err_client.telemetry[-1].error
+        assert "[REDACTED]" in err_client.telemetry[-1].error
+    finally:
+        await err_client.aclose()
+        store.close()
+
+
+def test_plain_tag_parser_strict_isolation_and_tolerance() -> None:
+    # 1. Normal multi-bubble + actions (bracket & XML tolerance + trailing bracket strip)
+    raw = (
+        "<想>心里有点酸，但表面装作不在意</想>\n"
+        "<说>\n哦，女同学出差啊\n那挺巧的\n</说>\n"
+        "[表情包] 猫猫探头\n"
+        "[联网查] 上海自然博物馆 闭馆时间]\n"
+        "<现实去做>起身倒杯温水</现实去做>\n"
+        "[过会儿回来] 35｜问他展看得咋样\n"
+        "[十几秒补一句] 20｜记得多穿点\n"
+        "[反悔复盘] 50\n"
+    )
+    act, ok = parse_plain_tag_action(raw)
+    assert ok is True
+    assert act.inner_thought == "心里有点酸，但表面装作不在意"
+    assert act.messages == ["哦，女同学出差啊", "那挺巧的"]
+    assert act.sticker == "猫猫探头"
+    assert act.web_search_query == "上海自然博物馆 闭馆时间"
+    assert act.life_intention == "起身倒杯温水"
+    assert act.come_back_minutes == 35
+    assert act.come_back_note == "问他展看得咋样"
+    assert act.micro_followup_seconds == 20
+    assert act.micro_followup == "记得多穿点"
+    assert act.aftermath_seconds == 50
+
+    # 2. Malformed closing tag (`<想>... </说>`) must NEVER leak inner thought into QQ messages!
+    malformed = "<想>\n周祺约吃黄鱼面，先口头答应她，别发QQ。\n</说>\n[现实去做] 答应周祺去吃黄鱼面"
+    act2, ok2 = parse_plain_tag_action(malformed)
+    assert ok2 is True
+    assert act2.messages == []
+    assert "周祺约吃黄鱼面" in act2.inner_thought
+    assert act2.life_intention == "答应周祺去吃黄鱼面"
+
+    # 3. build_openrouter_payload respects json_mode flag
+    p_plain = build_openrouter_payload(model="google/gemini-3.5-flash-lite", system_prompt="s", user_prompt="u", temperature=0.85, json_mode=False)
+    p_json = build_openrouter_payload(model="google/gemini-3.5-flash-lite", system_prompt="s", user_prompt="u", temperature=0.3, json_mode=True)
+    assert "response_format" not in p_plain
+    assert p_json["response_format"] == {"type": "json_object"}
+
+
+@pytest.mark.asyncio
+async def test_plain_tag_rapid_fire_and_debounced_serial_bookkeeper() -> None:
+    """Verify rapid-fire unbooked `<想>` continuity + single-flight coalesced JSON bookkeeping."""
+    from companion_daemon.mind_v3.runtime import MindV3Runtime
+
+    class FakePlainVoiceLLM:
+        provider = "openrouter"
+        model = "google/gemini-3.5-flash-lite"
+
+        def __init__(self, texts: list[str]) -> None:
+            self._texts = list(texts)
+            self.calls: list[dict[str, Any]] = []
+
+        async def complete_text(
+            self,
+            *,
+            system_prompt: str,
+            user_prompt: str,
+            purpose: str,
+            temperature: float = 0.85,
+            image_data_urls: list[str] | None = None,
+            max_tokens: int = 1200,
+        ) -> tuple[str, str, CallTelemetry]:
+            self.calls.append({"system_prompt": system_prompt, "user_prompt": user_prompt, "purpose": purpose})
+            txt = self._texts.pop(0) if self._texts else "<想>ok</想>"
+            return (
+                txt,
+                "",
+                CallTelemetry(
+                    recorded_at=_cst(2026, 11, 30, 20, 30),
+                    provider=self.provider,
+                    model=self.model,
+                    purpose=purpose,
+                    latency_ms=120,
+                    prompt_tokens=1000,
+                    cache_hit_tokens=900,
+                    completion_tokens=40,
+                    cost_cny=0.007,
+                ),
+            )
+
+        async def aclose(self) -> None:
+            return None
+
+    cfg = MindV3Config(
+        primary_provider="openrouter",
+        deepseek_api_key="sk-ds-test",
+        deepseek_base_url="https://api.deepseek.com",
+        deepseek_model="deepseek-chat",
+        gemini_api_key="",
+        gemini_base_url="https://generativelanguage.googleapis.com",
+        gemini_model="gemini-3.8-flash",
+        openai_proxy_url=None,
+        db_path=Path(":memory:"),
+        prehistory_db_path=Path("/nonexistent/prehistory.sqlite"),
+        character_yaml_path=REPO_ROOT / "configs" / "character.yaml",
+        sticker_vault_dir=REPO_ROOT / "data" / "sticker_vault",
+        bge_base_url="",
+        bge_model="bge-m3",
+        onebot_api_url="http://127.0.0.1:3000",
+        onebot_access_token=None,
+        onebot_event_token=None,
+        target_user_id="10001",
+        counterpart_name="对方",
+        openrouter_api_key="sk-or-test",
+        openrouter_model="google/gemini-3.5-flash-lite",
+        mind_output_mode="plain_tags",
+        bookkeeper_debounce_seconds=60.0,  # Long debounce so 2 rapid turns coalesce cleanly before flush!
+        bookkeeper_max_pending_turns=4,
+    )
+    store = MindV3Store(":memory:")
+    voice_llm = FakePlainVoiceLLM(
+        [
+            "<想>合着周六专门陪高中女同学看展喝酒，心里酸死了，但我装作不在意。</想>\n<说>\n哦，女同学出差啊\n祝你们逛得开心\n</说>",
+            "<想>原来刚搬去滨江了，安福路那家留声旧纸周末真可以去晃晃。</想>\n<说>\n搬滨江去了呀，安福路那家店听着不错\n</说>",
+        ]
+    )
+    bookkeeper_llm = FakeLLMClient(
+        [
+            {
+                "notebook_update": {
+                    "current_mood": "表面平静，心里因为女同学有点酸",
+                    "add_lingering_thought": "在意周六他和高中女同学看展喝一杯的事",
+                    "world_lead_from_user": "上海安福路「留声旧纸」旧黑胶与诗集店",
+                    "correct_fact": {
+                        "old_keyword": "西湖区",
+                        "new_text": "对方前天已从西湖区搬到杭州滨江江边",
+                    },
+                    "new_concrete_anchor": "对方搬去滨江江边，并安利了安福路留声旧纸书店",
+                },
+                "life_intention": None,
+                "aftermath_seconds": 55,
+            }
+        ]
+    )
+    sent: list[str] = []
+
+    class _Target:
+        async def reply(self, content: str, **_: Any) -> str:
+            sent.append(content)
+            return f"mid-{len(sent)}"
+
+    rt = MindV3Runtime(
+        cfg,
+        store=store,
+        llm=voice_llm,
+        background_llm=bookkeeper_llm,
+        reply_target_factory=lambda **_: _Target(),
+        pacing_enabled=False,
+    )
+    try:
+        # Pre-seed old fact for correct_fact supersession test
+        await rt.memory.add_episodic(
+            kind="counterpart_fact",
+            text="对方住在杭州西湖区",
+            occurred_at=_cst(2026, 11, 1, 12, 0),
+            known_by={"self", "user"},
+            embed=False,
+        )
+        t1 = _cst(2026, 11, 30, 20, 30)
+        t2 = _cst(2026, 11, 30, 20, 30) + timedelta(seconds=3)
+        await rt.handle_inbound_burst(
+            [ChatMessage(id=None, speaker="user", text="周六和高中女同学去西湖看展喝酒", at=t1)],
+            now=t1,
+        )
+        # Immediately fire Turn 2 (3 seconds later, BEFORE bookkeeper runs!)
+        await rt.handle_inbound_burst(
+            [ChatMessage(id=None, speaker="user", text="对了刚从西湖区搬去滨江了，安福路有家留声旧纸推荐你去", at=t2)],
+            now=t2,
+        )
+
+        # 1. Rapid-fire Turn 2 MUST see Turn 1's unbooked <想> inner thought!
+        assert "心里酸死了" in voice_llm.calls[1]["user_prompt"]
+        # 2. Bookkeeper has NOT fired yet (debounced!)
+        assert len(bookkeeper_llm.calls) == 0
+        assert len(rt._pending_bookkeep_turns) == 2
+
+        # 3. Single flush coalesces BOTH turns into ONE DeepSeek JSON bookkeeper call!
+        flushed = await rt.flush_bookkeeper_now()
+        assert flushed is True
+        assert len(bookkeeper_llm.calls) == 1
+        bk_prompt = bookkeeper_llm.calls[0]["user_prompt"]
+        assert "心里酸死了" in bk_prompt
+        assert "安福路那家留声旧纸" in bk_prompt
+
+        # 4. All notebook updates, fact correction, and world lead landed cleanly!
+        nb = store.load_notebook()
+        assert "有点酸" in nb.current_mood
+        assert any("高中女同学" in t for t in nb.lingering_thoughts)
+        assert any("留声旧纸" in a for a in nb.concrete_anchors)
+        active_texts = [m.text for m in store.all_active_memories()]
+        assert any("滨江" in t for t in active_texts)
+        assert not any("住在杭州西湖区" in t for t in active_texts)
+        leads = rt.world.get_user_leads()
+        assert any("留声旧纸" in str(x) for x in leads)
+        assert len(sent) == 3
+        # Pending thoughts cleared after flush
+        assert rt.mind._pending_inner_thoughts == []
+    finally:
+        await rt.aclose()
+        store.close()

@@ -1,4 +1,4 @@
-"""Mind v3 configuration — defaults to DeepSeek-V4.1-Flash with 1-line switch to Gemini 3.8 Flash."""
+"""Mind v3 configuration — OpenRouter Gemini 3.5 Flash-Lite plain-tag voice + DeepSeek JSON bookkeeper/world, with 1-line rollback."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -12,7 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 
 @dataclass(frozen=True, slots=True)
 class MindV3Config:
-    # Primary LLM route: "deepseek" (default: DeepSeek-V4.1-Flash, ~2.5s latency) or "gemini" (Gemini 3.8 Flash)
+    # Primary MindCore dialogue route: "openrouter" (default when OPENROUTER_API_KEY present), "deepseek", or "gemini"
     primary_provider: str
     deepseek_api_key: str
     deepseek_base_url: str
@@ -48,10 +48,27 @@ class MindV3Config:
     ingress_wait_more_seconds: float = 4.5
     deepseek_reasoning_effort: str = "low"
 
+    # OpenRouter voice provider + plain-tag / async bookkeeper settings (defaulted for full backwards compatibility)
+    openrouter_api_key: str = ""
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    openrouter_model: str = "google/gemini-3.5-flash-lite"
+    mind_output_mode: str = "json"
+    bookkeeper_debounce_seconds: float = 15.0
+    bookkeeper_max_pending_turns: int = 4
 
-def _resolve_primary_provider() -> str:
-    raw = (os.getenv("MIND_V3_PROVIDER") or "deepseek").strip().lower()
-    return raw if raw in {"deepseek", "gemini"} else "deepseek"
+
+def _resolve_primary_provider(*, has_openrouter_key: bool = False) -> str:
+    raw = (os.getenv("MIND_V3_PROVIDER") or "").strip().lower()
+    if raw in {"openrouter", "deepseek", "gemini"}:
+        return raw
+    return "openrouter" if has_openrouter_key else "deepseek"
+
+
+def _resolve_output_mode(provider: str) -> str:
+    raw = (os.getenv("MIND_V3_OUTPUT_MODE") or "").strip().lower()
+    if raw in {"plain_tags", "json"}:
+        return raw
+    return "plain_tags" if provider == "openrouter" else "json"
 
 
 def load_mind_v3_config(
@@ -67,7 +84,14 @@ def load_mind_v3_config(
         if x.strip()
     ]
     target_uid = allowed_ids[0] if allowed_ids else ""
-    provider = (primary_provider or _resolve_primary_provider()).strip().lower()
+    openrouter_key = (
+        os.getenv("OPENROUTER_API_KEY")
+        or getattr(s, "openrouter_api_key", None)
+        or ""
+    ).strip()
+    provider = (
+        primary_provider or _resolve_primary_provider(has_openrouter_key=bool(openrouter_key))
+    ).strip().lower()
     resolved_db = (
         db_path
         if db_path is not None
@@ -87,6 +111,21 @@ def load_mind_v3_config(
         or getattr(s, "world_v2_character_model", None)
         or "gemini-3.8-flash"
     )
+    openrouter_base = (
+        os.getenv("OPENROUTER_BASE_URL")
+        or getattr(s, "openrouter_base_url", None)
+        or "https://openrouter.ai/api/v1"
+    ).strip()
+    openrouter_model = (
+        os.getenv("MIND_V3_OPENROUTER_MODEL")
+        or "google/gemini-3.5-flash-lite"
+    ).strip()
+    output_mode = _resolve_output_mode(provider)
+    try:
+        debounce_s = max(0.0, float(os.getenv("MIND_V3_BOOKKEEPER_DEBOUNCE_SECONDS") or "15.0"))
+    except ValueError:
+        debounce_s = 15.0
+
     return MindV3Config(
         primary_provider=provider,
         deepseek_api_key=getattr(s, "deepseek_api_key", None) or "",
@@ -110,4 +149,9 @@ def load_mind_v3_config(
         deepseek_reasoning_effort=(
             os.getenv("MIND_V3_DEEPSEEK_REASONING_EFFORT") or "low"
         ).strip().lower(),
+        openrouter_api_key=openrouter_key,
+        openrouter_base_url=openrouter_base,
+        openrouter_model=openrouter_model,
+        mind_output_mode=output_mode,
+        bookkeeper_debounce_seconds=debounce_s,
     )

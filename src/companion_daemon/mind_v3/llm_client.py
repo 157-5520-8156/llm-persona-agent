@@ -29,6 +29,9 @@ _JSON_OBJ_RE = re.compile(r"\{.*\}", re.S)
 _DATA_URL_RE = re.compile(r"^data:([^;,]+);base64,(.+)$", re.S | re.IGNORECASE)
 
 
+_USD_TO_CNY = 7.25
+
+
 def estimate_cost_cny(
     model: str,
     *,
@@ -36,7 +39,7 @@ def estimate_cost_cny(
     cache_hit_tokens: int = 0,
     completion_tokens: int = 0,
 ) -> float:
-    """Published CNY cost accounting for DeepSeek and Gemini Flash models."""
+    """Published CNY cost accounting for DeepSeek, OpenRouter Gemini Flash-Lite, and Gemini Flash models."""
     pt = max(0, int(prompt_tokens))
     hit = max(0, min(pt, int(cache_hit_tokens)))
     miss = max(0, pt - hit)
@@ -45,6 +48,13 @@ def estimate_cost_cny(
     if "deepseek" in m:
         # DeepSeek official: cache hit ¥0.2/M, cache miss ¥2.0/M, output ¥3.0/M
         return (hit * 0.2 + miss * 2.0 + ct * 3.0) / 1_000_000.0
+    if "gemini-3.5-flash-lite" in m:
+        # OpenRouter Google Gemini 3.5 Flash-Lite: $0.03/M cached, $0.30/M miss, $2.50/M out @ 7.25
+        return (hit * 0.03 + miss * 0.30 + ct * 2.50) * _USD_TO_CNY / 1_000_000.0
+    if "minimax-m3.1-flash" in m:
+        return (hit * 0.007 + miss * 0.075 + ct * 0.30) * _USD_TO_CNY / 1_000_000.0
+    if "gemma-4" in m:
+        return (hit * 0.05 + miss * 0.14 + ct * 0.36) * _USD_TO_CNY / 1_000_000.0
     # Gemini Flash estimate (~$0.15/M input, ~$0.0375/M cached, ~$0.60/M output @ 7.2 CNY/USD)
     return (hit * 0.27 + miss * 1.08 + ct * 4.32) / 1_000_000.0
 
@@ -72,6 +82,42 @@ def build_openai_user_content(
     return parts
 
 
+def build_openrouter_payload(
+    *,
+    model: str,
+    system_prompt: str,
+    user_prompt: str,
+    temperature: float,
+    image_data_urls: list[str] | None = None,
+    max_tokens: int = 1200,
+    json_mode: bool = False,
+    enable_prompt_cache: bool = True,
+) -> dict[str, Any]:
+    """Build OpenRouter OpenAI-compatible payload with explicit ephemeral prompt caching & multimodal support."""
+    eff_temp = max(0.0, float(temperature))
+    sys_content: str | list[dict[str, Any]] = (
+        [{"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}]
+        if enable_prompt_cache and system_prompt
+        else system_prompt
+    )
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": sys_content},
+            {
+                "role": "user",
+                "content": build_openai_user_content(user_prompt, image_data_urls),
+            },
+        ],
+        "temperature": eff_temp,
+        "top_p": _resolve_top_p(eff_temp),
+        "max_tokens": max(64, int(max_tokens)),
+    }
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
+    return payload
+
+
 def build_deepseek_payload(
     *,
     model: str,
@@ -81,8 +127,9 @@ def build_deepseek_payload(
     image_data_urls: list[str] | None = None,
     max_tokens: int = 1500,
     reasoning_effort: str = "",
+    json_mode: bool = True,
 ) -> dict[str, Any]:
-    """Build DeepSeek OpenAI-compatible JSON-object request payload with D11 top_p guard & optional lowthink."""
+    """Build DeepSeek OpenAI-compatible request payload with D11 top_p guard & optional lowthink."""
     eff_temp = max(0.0, float(temperature))
     effort = (reasoning_effort or "").strip().lower()
     use_think = effort in {"low", "medium", "high"}
@@ -99,8 +146,9 @@ def build_deepseek_payload(
         "temperature": eff_temp,
         "top_p": _resolve_top_p(eff_temp),
         "max_tokens": eff_max_tokens,
-        "response_format": {"type": "json_object"},
     }
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
     if use_think:
         payload["thinking"] = {"type": "enabled"}
         payload["reasoning_effort"] = effort
@@ -154,7 +202,7 @@ def build_gemini_multimodal_payload(
 
 
 class UnifiedLLMClient:
-    """Unified multimodal JSON LLM client supporting DeepSeek-V4.1-Flash and Gemini 3.8 Flash."""
+    """Unified multimodal LLM client supporting OpenRouter (Gemini 3.5 Flash-Lite), DeepSeek, and native Gemini."""
 
     def __init__(
         self,
@@ -172,6 +220,8 @@ class UnifiedLLMClient:
         self._http: httpx.AsyncClient | None = None
         self._last_gemini_usage: ModelCallUsage | None = None
         self._deepseek_endpoint: str = "/v1/chat/completions"
+        self._openrouter_endpoint: str = "/chat/completions"
+        self._retry_transient: bool = transport is None
 
         if self.provider == "deepseek":
             self.model = config.deepseek_model or "deepseek-chat"
@@ -186,6 +236,26 @@ class UnifiedLLMClient:
                 headers={"Authorization": f"Bearer {config.deepseek_api_key or ''}"},
                 transport=transport,
             )
+        elif self.provider == "openrouter":
+            self.model = config.openrouter_model or "google/gemini-3.5-flash-lite"
+            base = (config.openrouter_base_url or "https://openrouter.ai/api/v1").rstrip("/")
+            self._openrouter_endpoint = "/chat/completions"
+            client_kwargs: dict[str, Any] = {
+                "base_url": base,
+                "timeout": 60.0,
+                "headers": {
+                    "Authorization": f"Bearer {config.openrouter_api_key or ''}",
+                    "Content-Type": "application/json",
+                },
+            }
+            if transport is not None:
+                client_kwargs["transport"] = transport
+            else:
+                client_kwargs["transport"] = httpx.AsyncHTTPTransport(
+                    proxy=config.openai_proxy_url or None,
+                    retries=2,
+                )
+            self._http = httpx.AsyncClient(**client_kwargs)
         elif self.provider == "gemini":
             self.model = config.gemini_model or "gemini-3.8-flash"
             self._gemini = GeminiNativeCharacterChatModel(
@@ -210,7 +280,11 @@ class UnifiedLLMClient:
 
     def _sanitize_error(self, exc: Exception) -> str:
         msg = f"{type(exc).__name__}: {exc}"
-        for secret in (self.config.deepseek_api_key, self.config.gemini_api_key):
+        for secret in (
+            self.config.deepseek_api_key,
+            self.config.gemini_api_key,
+            self.config.openrouter_api_key,
+        ):
             if secret and secret in msg:
                 msg = msg.replace(secret, "[REDACTED]")
         return msg[:240]
@@ -219,6 +293,179 @@ class UnifiedLLMClient:
         self.telemetry.append(tel)
         if self.store is not None:
             self.store.record_usage(tel)
+
+    async def _post_http(self, endpoint: str, payload: dict[str, Any]) -> httpx.Response:
+        assert self._http is not None
+        attempts = 2 if self._retry_transient else 1
+        last_exc: Exception | None = None
+        for attempt in range(attempts):
+            try:
+                return await self._http.post(endpoint, json=payload)
+            except (httpx.ConnectError, httpx.RemoteProtocolError) as exc:
+                last_exc = exc
+                if attempt + 1 < attempts:
+                    continue
+                raise
+        assert last_exc is not None
+        raise last_exc
+
+    async def complete_text(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        purpose: str,
+        temperature: float = 0.85,
+        image_data_urls: list[str] | None = None,
+        max_tokens: int = 1200,
+    ) -> tuple[str, str, CallTelemetry]:
+        """Complete a free-text (non-JSON) multimodal LLM call with prompt caching and exact telemetry."""
+        t0 = time.perf_counter()
+        cleaned_images = [
+            str(u).strip() for u in (image_data_urls or []) if isinstance(u, str) and u.strip()
+        ]
+        pt = 0
+        hit = 0
+        ct = 0
+        billed_usd: float | None = None
+        raw = ""
+        reasoning = ""
+
+        ds_effort = ""
+        if self.provider == "deepseek":
+            raw_eff = str(getattr(self.config, "deepseek_reasoning_effort", "low") or "").strip().lower()
+            is_mind_turn = (
+                purpose.startswith("mind_v3_")
+                and "consolidation" not in purpose
+                and "bookkeeper" not in purpose
+            )
+            if is_mind_turn and raw_eff in {"low", "medium", "high"}:
+                ds_effort = raw_eff
+
+        try:
+            if self.provider == "openrouter":
+                assert self._http is not None
+                payload = build_openrouter_payload(
+                    model=self.model,
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    temperature=temperature,
+                    image_data_urls=cleaned_images or None,
+                    max_tokens=max_tokens,
+                    json_mode=False,
+                    enable_prompt_cache=True,
+                )
+                resp = await self._post_http(self._openrouter_endpoint, payload)
+                resp.raise_for_status()
+                data = resp.json()
+                msg_obj = data["choices"][0]["message"]
+                raw = str(msg_obj.get("content") or "")
+                reasoning = str(msg_obj.get("reasoning") or msg_obj.get("reasoning_content") or "")
+                usage = data.get("usage") or {}
+                pt = int(usage.get("prompt_tokens") or 0)
+                hit = int((usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+                ct = int(usage.get("completion_tokens") or 0)
+                if usage.get("cost") is not None:
+                    try:
+                        billed_usd = float(usage["cost"])
+                    except (TypeError, ValueError):
+                        billed_usd = None
+            elif self.provider == "deepseek":
+                assert self._http is not None
+                payload = build_deepseek_payload(
+                    model=self.model,
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    temperature=temperature,
+                    image_data_urls=cleaned_images or None,
+                    max_tokens=max_tokens,
+                    reasoning_effort=ds_effort,
+                    json_mode=False,
+                )
+                resp = await self._post_http(self._deepseek_endpoint, payload)
+                resp.raise_for_status()
+                data = resp.json()
+                msg_obj = data["choices"][0]["message"]
+                raw = str(msg_obj.get("content") or "")
+                reasoning = str(msg_obj.get("reasoning_content") or "")
+                usage = data.get("usage") or {}
+                pt = int(usage.get("prompt_tokens") or 0)
+                hit = int(
+                    usage.get("prompt_cache_hit_tokens")
+                    or (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+                    or 0
+                )
+                ct = int(usage.get("completion_tokens") or 0)
+            else:
+                assert self._gemini is not None
+                payload = build_gemini_multimodal_payload(
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    temperature=temperature,
+                    image_data_urls=cleaned_images or None,
+                    max_tokens=max_tokens,
+                )
+                payload["generationConfig"].pop("responseMimeType", None)
+                resp = await self._gemini.client.post(
+                    self._gemini._completion_url(),
+                    headers=self._gemini._completion_headers(),
+                    json=payload,
+                )
+                resp.raise_for_status()
+                data = resp.json()
+                msg_obj = self._gemini._response_message(data)
+                raw = str(msg_obj.get("content") or "")
+                usage = self._gemini._response_usage(data)
+                pt = int(usage.get("prompt_tokens") or 0)
+                hit = int((usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+                ct = int(usage.get("completion_tokens") or 0)
+        except Exception as exc:
+            ms = int((time.perf_counter() - t0) * 1000)
+            tel = CallTelemetry(
+                recorded_at=now_shanghai(),
+                provider=self.provider,
+                model=self.model,
+                purpose=purpose,
+                latency_ms=ms,
+                prompt_tokens=pt,
+                cache_hit_tokens=hit,
+                completion_tokens=ct,
+                cost_cny=estimate_cost_cny(
+                    self.model,
+                    prompt_tokens=pt,
+                    cache_hit_tokens=hit,
+                    completion_tokens=ct,
+                ),
+                error=self._sanitize_error(exc),
+            )
+            self._record_telemetry(tel)
+            raise
+
+        ms = int((time.perf_counter() - t0) * 1000)
+        cost_cny = (
+            billed_usd * _USD_TO_CNY
+            if billed_usd is not None and billed_usd >= 0.0
+            else estimate_cost_cny(
+                self.model,
+                prompt_tokens=pt,
+                cache_hit_tokens=hit,
+                completion_tokens=ct,
+            )
+        )
+        tel = CallTelemetry(
+            recorded_at=now_shanghai(),
+            provider=self.provider,
+            model=self.model,
+            purpose=purpose,
+            latency_ms=ms,
+            prompt_tokens=pt,
+            cache_hit_tokens=hit,
+            completion_tokens=ct,
+            cost_cny=cost_cny,
+            error="",
+        )
+        self._record_telemetry(tel)
+        return raw, reasoning, tel
 
     async def complete_json(
         self,
@@ -238,15 +485,20 @@ class UnifiedLLMClient:
         pt = 0
         hit = 0
         ct = 0
+        billed_usd: float | None = None
         err = ""
         raw = ""
 
         # Enable DeepSeek lowthink for MindCore dialogue/reflection turns (reduces AI-ism at +~120 reasoning tokens),
-        # while keeping Cold-Writer background JSON jobs fast with thinking disabled.
+        # while keeping Cold-Writer background JSON jobs (bookkeeper, consolidation, world_engine) fast without thinking.
         ds_effort = ""
         if self.provider == "deepseek":
             raw_eff = str(getattr(self.config, "deepseek_reasoning_effort", "low") or "").strip().lower()
-            is_mind_turn = purpose.startswith("mind_v3_") and "consolidation" not in purpose
+            is_mind_turn = (
+                purpose.startswith("mind_v3_")
+                and "consolidation" not in purpose
+                and "bookkeeper" not in purpose
+            )
             if is_mind_turn and raw_eff in {"low", "medium", "high"}:
                 ds_effort = raw_eff
 
@@ -262,7 +514,7 @@ class UnifiedLLMClient:
                     max_tokens=max_tokens,
                     reasoning_effort=ds_effort,
                 )
-                resp = await self._http.post(self._deepseek_endpoint, json=payload)
+                resp = await self._post_http(self._deepseek_endpoint, payload)
                 resp.raise_for_status()
                 data = resp.json()
                 raw = str(data["choices"][0]["message"]["content"] or "")
@@ -274,6 +526,31 @@ class UnifiedLLMClient:
                     or 0
                 )
                 ct = int(usage.get("completion_tokens") or 0)
+            elif self.provider == "openrouter":
+                assert self._http is not None
+                payload = build_openrouter_payload(
+                    model=self.model,
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    temperature=temperature,
+                    image_data_urls=cleaned_images or None,
+                    max_tokens=max_tokens,
+                    json_mode=True,
+                    enable_prompt_cache=True,
+                )
+                resp = await self._post_http(self._openrouter_endpoint, payload)
+                resp.raise_for_status()
+                data = resp.json()
+                raw = str(data["choices"][0]["message"]["content"] or "")
+                usage = data.get("usage") or {}
+                pt = int(usage.get("prompt_tokens") or 0)
+                hit = int((usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+                ct = int(usage.get("completion_tokens") or 0)
+                if usage.get("cost") is not None:
+                    try:
+                        billed_usd = float(usage["cost"])
+                    except (TypeError, ValueError):
+                        billed_usd = None
             else:
                 assert self._gemini is not None
                 if cleaned_images:
@@ -378,6 +655,34 @@ class UnifiedLLMClient:
                     cand2 = self._parse_json(raw2)
                     if "parse_error" not in cand2:
                         parsed = cand2
+                elif self.provider == "openrouter":
+                    assert self._http is not None
+                    retry_payload = build_openrouter_payload(
+                        model=self.model,
+                        system_prompt=system_prompt,
+                        user_prompt=retry_prompt,
+                        temperature=retry_temp,
+                        image_data_urls=cleaned_images or None,
+                        max_tokens=max_tokens,
+                        json_mode=True,
+                        enable_prompt_cache=True,
+                    )
+                    r2 = await self._http.post(self._openrouter_endpoint, json=retry_payload)
+                    r2.raise_for_status()
+                    d2 = r2.json()
+                    raw2 = str(d2["choices"][0]["message"]["content"] or "")
+                    u2 = d2.get("usage") or {}
+                    pt += int(u2.get("prompt_tokens") or 0)
+                    hit += int((u2.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+                    ct += int(u2.get("completion_tokens") or 0)
+                    if u2.get("cost") is not None:
+                        try:
+                            billed_usd = (billed_usd or 0.0) + float(u2["cost"])
+                        except (TypeError, ValueError):
+                            pass
+                    cand2 = self._parse_json(raw2)
+                    if "parse_error" not in cand2:
+                        parsed = cand2
                 elif self._gemini is not None and not cleaned_images:
                     raw2, _ = await self._gemini.complete_json_with_usage(
                         [
@@ -395,6 +700,16 @@ class UnifiedLLMClient:
                 err = "json_parse_error"
 
         ms = int((time.perf_counter() - t0) * 1000)
+        final_cost = (
+            billed_usd * _USD_TO_CNY
+            if billed_usd is not None and billed_usd >= 0.0
+            else estimate_cost_cny(
+                self.model,
+                prompt_tokens=pt,
+                cache_hit_tokens=hit,
+                completion_tokens=ct,
+            )
+        )
         tel = CallTelemetry(
             recorded_at=now_shanghai(),
             provider=self.provider,
@@ -404,12 +719,7 @@ class UnifiedLLMClient:
             prompt_tokens=pt,
             cache_hit_tokens=hit,
             completion_tokens=ct,
-            cost_cny=estimate_cost_cny(
-                self.model,
-                prompt_tokens=pt,
-                cache_hit_tokens=hit,
-                completion_tokens=ct,
-            ),
+            cost_cny=final_cost,
             error=err,
         )
         self._record_telemetry(tel)
@@ -447,5 +757,6 @@ __all__ = [
     "build_deepseek_payload",
     "build_gemini_multimodal_payload",
     "build_openai_user_content",
+    "build_openrouter_payload",
     "estimate_cost_cny",
 ]
