@@ -2556,9 +2556,9 @@ class QQC2CHost:
     async def prune_terminal_turns_once(
         self,
         *,
-        retention_days: int = 3,
-        expired_claim_retention_days: int = 7,
-        limit: int = 256,
+        retention_days: int = 1,
+        expired_claim_retention_days: int = 3,
+        limit: int = 512,
         min_interval_seconds: float = 3600.0,
         force: bool = False,
     ) -> int:

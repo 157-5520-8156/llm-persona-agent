@@ -6,7 +6,7 @@ from .visible_review_protocols import CONTENT_FIELD_PROTOCOLS, GROUNDED_REVIEW_P
 _COMPRESSED_PROTOCOLS = CONTENT_FIELD_PROTOCOLS | frozenset(GROUNDED_REVIEW_PROTOCOLS.values())
 STORAGE_CONTRACT = "visible-source-runtime-evidence.deflate.1"
 MAX_STORED_BYTES = 1_048_576
-COMPRESS_ABOVE_BYTES = 131_072
+COMPRESS_ABOVE_BYTES = 16_384
 MAX_DECODED_BYTES = 4_194_304
 def _canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
@@ -42,7 +42,7 @@ def store_review_evidence(raw: str) -> str:
         compressed = _canonical({
             "contract": STORAGE_CONTRACT, "decoded_bytes": len(data),
             "decoded_sha256": hashlib.sha256(data).hexdigest(),
-            "data_base64": base64.b64encode(zlib.compress(data, level=1)).decode("ascii"),
+            "data_base64": base64.b64encode(zlib.compress(data, level=6)).decode("ascii"),
         })
         return compressed if len(compressed.encode()) < len(data) else raw
     _require_new_protocol(value)

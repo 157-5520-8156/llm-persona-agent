@@ -97,7 +97,7 @@ _INLINE_QQ_FACE_NAME_TO_ID: dict[str, str] = {
     "赞": "76",
 }
 _INLINE_QQ_FACE_RE = re.compile(
-    r"\[(?:qq-face:(\d{1,4})|("
+    r"\[(?:qq-face:(\d{1,4})|CQ:face,id=(\d{1,4})|("
     + "|".join(re.escape(name) for name in _INLINE_QQ_FACE_NAME_TO_ID)
     + r"))\]",
     re.IGNORECASE,
@@ -115,7 +115,9 @@ def _split_inline_qq_face_segments(text: str) -> list[dict[str, Any]] | None:
         face_id = (
             m.group(1)
             if m.group(1) is not None
-            else _INLINE_QQ_FACE_NAME_TO_ID.get((m.group(2) or "").lower())
+            else m.group(2)
+            if m.group(2) is not None
+            else _INLINE_QQ_FACE_NAME_TO_ID.get((m.group(3) or "").lower())
         )
         if face_id is not None:
             segments.append({"type": "face", "data": {"id": face_id}})

@@ -158,6 +158,14 @@ class CharacterOutreachImpulseStore:
     ) -> tuple[CharacterOutreachImpulse, ...]:
         raise NotImplementedError
 
+    def latest_consumed_at(
+        self,
+        *,
+        actor_ref: str,
+        source_purpose: OutreachImpulsePurpose,
+    ) -> datetime | None:
+        return None
+
     def get_by_id(self, impulse_id: str) -> CharacterOutreachImpulse | None:
         raise NotImplementedError
 
@@ -280,6 +288,22 @@ class InMemoryCharacterOutreachImpulseStore(CharacterOutreachImpulseStore):
             ]
         active.sort(key=lambda item: (item.created_at, item.impulse_id))
         return tuple(active)
+
+    def latest_consumed_at(
+        self,
+        *,
+        actor_ref: str,
+        source_purpose: OutreachImpulsePurpose,
+    ) -> datetime | None:
+        with self._lock:
+            consumed = [
+                item.consumed_at
+                for item in self._by_id.values()
+                if item.actor_ref == actor_ref
+                and item.source_purpose == source_purpose
+                and item.consumed_at is not None
+            ]
+        return max(consumed) if consumed else None
 
     def get_by_id(self, impulse_id: str) -> CharacterOutreachImpulse | None:
         with self._lock:
@@ -459,6 +483,30 @@ class SQLiteCharacterOutreachImpulseStore(CharacterOutreachImpulseStore):
         ]
         active.sort(key=lambda item: (item.created_at, item.impulse_id))
         return tuple(active)
+
+    def latest_consumed_at(
+        self,
+        *,
+        actor_ref: str,
+        source_purpose: OutreachImpulsePurpose,
+    ) -> datetime | None:
+        with self._lock:
+            with closing(self._connect()) as conn:
+                configure_shared_sqlite_connection(conn)
+                row = conn.execute(
+                    """
+                    SELECT MAX(consumed_at) AS latest
+                    FROM world_v2_character_outreach_impulses
+                    WHERE world_id = ?
+                      AND actor_ref = ?
+                      AND source_purpose = ?
+                      AND consumed_at IS NOT NULL
+                    """,
+                    (self._world_id, actor_ref, source_purpose),
+                ).fetchone()
+        if row is None or not row["latest"]:
+            return None
+        return _parse_iso_utc(str(row["latest"]))
 
     def get_by_id(self, impulse_id: str) -> CharacterOutreachImpulse | None:
         with self._lock:

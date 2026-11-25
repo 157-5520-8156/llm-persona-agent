@@ -1318,7 +1318,6 @@ class CharacterInterior:
         before: datetime,
         limit: int = 256,
         exclude_purposes: tuple[str, ...] = (
-            "fact_memory_retention",
             "prehistory_memory_batch",
         ),
     ) -> int:

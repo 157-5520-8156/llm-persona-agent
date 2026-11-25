@@ -3200,8 +3200,8 @@ class StructuredCharacterRoleFaculty:
                 "候选材料里有什么就看什么，不编造材料之外的细节；"
                 "subjective_summary 用平实自然的第一人称日常口语随手记下你自己刷到这条内容时的第一手真实感受与看法（觉得好笑、有意思、受启发、无语，或觉得视频文案/腔调太装、太生硬、太离谱都可以如实吐槽，不必强行正面评价，也无需硬把眼前内容往别人的旧事上扯；只有内容本身确实让你自然联想到对方或某件旧事时，才顺手记下这份联想）；"
                 "epistemic_notes 仅在信息来源本身有明显存疑时简短备注，平时无特别疑问直接写空字符串 \"\"。"
-                "decision.payload 可选字段 outreach_urge（完全可选，无此念头写 null）：平时随手刷过留在自己脑海里的内容保持 null；"
-                "只要某条刚刷到的内容真的让你此刻想分享、吐槽、显摆、打趣或随手甩给对方聊两句——哪怕只是单纯觉得这条内容本身好笑、离谱、有趣或新奇，完全不需要把它硬扯到对方过去的某个话题——都可以自然写 outreach_urge={\"thought\": \"一句简短平实的第一人称念头，说清此刻想跟对方说的那件事\"}，不必刻意克制（且 selections 为空时 outreach_urge 须为 null）。"
+                "decision.payload 可选字段 outreach_urge（默认填 null；平时刷手机刷到有意思、好笑或离谱的视频/热搜/新闻，十次里有八九次都是自己乐一下或心里记一笔就划过去，直接填 null 即可，不要把网上刷到的段子、鬼畜、游戏资讯或社会新闻当日常汇报一样频繁搬运给对方）。"
+                "只有在极少数这条内容恰好戳中你们最近正在聊的共同话题/专属默契、或实在让你第一反应非跟他说这一句不可时，才填 outreach_urge={\"thought\": \"一句简短平实的第一人称念头\"}（且 selections 为空时 outreach_urge 须为 null）。"
             )
         if request.purpose == "media_selection":
             user_payload["purpose_instruction"] = (

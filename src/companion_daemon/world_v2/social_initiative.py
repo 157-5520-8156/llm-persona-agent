@@ -2629,8 +2629,47 @@ class SocialInitiativeCompiler:
         )
         if not active:
             return None
-        for impulse in active:
+        # Prioritize her own lived life & inner thoughts over external surfing shares,
+        # and throttle repeated external_perception_attention outreach to at most once
+        # every 18 hours so Bilibili/news shares never starve out real-life contact.
+        ordered_active = sorted(
+            active,
+            key=lambda item: (
+                1 if item.source_purpose == "external_perception_attention" else 0,
+                item.created_at,
+                item.impulse_id,
+            ),
+        )
+        ext_cooldown_blocked = False
+        if allowed_purposes is None and any(
+            item.source_purpose == "external_perception_attention" for item in ordered_active
+        ):
+            latest_ext_fn = getattr(store, "latest_consumed_at", None)
+            if callable(latest_ext_fn):
+                latest_ext = (
+                    await asyncio.to_thread(
+                        latest_ext_fn,
+                        actor_ref=self._actor_ref,
+                        source_purpose="external_perception_attention",
+                    )
+                    if getattr(self._ledger, "blocks_event_loop", False)
+                    else latest_ext_fn(
+                        actor_ref=self._actor_ref,
+                        source_purpose="external_perception_attention",
+                    )
+                )
+                if (
+                    latest_ext is not None
+                    and (logical_time - latest_ext).total_seconds() < 18 * 3600
+                ):
+                    ext_cooldown_blocked = True
+        for impulse in ordered_active:
             if allowed_purposes is not None and impulse.source_purpose not in allowed_purposes:
+                continue
+            if (
+                ext_cooldown_blocked
+                and impulse.source_purpose == "external_perception_attention"
+            ):
                 continue
             if not allow_future and impulse.created_at > logical_time:
                 continue
