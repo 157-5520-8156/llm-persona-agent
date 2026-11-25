@@ -480,6 +480,7 @@ class QQChannelPlugin:
         else:
             lines: list[str] = [f"与{cp}的 QQ 私聊近期真实记录（北京时间，此处发出的 messages 仅发送给{cp}）："]
             prev_dt: datetime | None = None
+            prev_speaker: str | None = None
             total = len(recent)
             msg_by_pid = {m.platform_msg_id: m for m in recent if m.platform_msg_id}
             for idx, m in enumerate(recent):
@@ -487,8 +488,19 @@ class QQChannelPlugin:
                 if prev_dt is not None:
                     gap = self._format_gap(prev_dt, local)
                     if gap:
+                        gap_hours = (local - prev_dt).total_seconds() / 3600.0
+                        if gap_hours >= 2.0 and prev_speaker is not None:
+                            if prev_speaker == "self" and m.speaker == "user":
+                                gap = f"{gap}（上一句是我发的，此后{cp}新发消息）"
+                            elif prev_speaker == "user" and m.speaker == "self":
+                                gap = f"{gap}（上一句是{cp}发的，此后我新发消息）"
+                            elif prev_speaker == "self" and m.speaker == "self":
+                                gap = f"{gap}（上一句是我发的，期间无新消息，我又发了一条）"
+                            elif prev_speaker == "user" and m.speaker == "user":
+                                gap = f"{gap}（上一句是{cp}发的，期间无新消息，{cp}又发了一条）"
                         lines.append(gap)
                 prev_dt = local
+                prev_speaker = m.speaker
                 stamp = local.strftime("%m-%d %H:%M")
                 who = "我" if m.speaker == "self" else self.config.counterpart_name
                 body = m.text

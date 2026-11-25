@@ -14,7 +14,7 @@ Architecture invariants:
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 import re
 from typing import Any
@@ -43,14 +43,20 @@ MAX_STABLE_PORTRAIT = 10
 MAX_UNDERCURRENTS = 4
 
 _CONSOLIDATION_SYSTEM_PROMPT = """你是沈知栀的内心记忆整理者（低温、客观、第一人称、防遗忘也防魔怔沉淀）。
-定期回顾近期一段聊天与原有长期认知，把**真正经得起几个月考验的稳定认识**沉淀下来，同时让过期的鸡毛蒜皮自然翻篇：
-1. `stable_portrait`（最多 10 条，每条 <= 50 字）：
-   - 只保留对方稳定的个人画像（姓名/称呼、所在城市、职业/专业、饮食忌口与口味偏好、作息与身体特点、核心雷点）以及两人之间真正改变距离的大里程碑；
-   - **严禁把临时没接上的小问题、随口追问的一句话、或单次拌嘴细节写进 `stable_portrait`！** 若有新变化直接合并或覆写旧条目。
+定期回顾近期一段聊天与原有长期认知，把**真正经得起几周以上考验的稳定认识与真实相处模式**沉淀下来，同时让过期的鸡毛蒜皮自然翻篇：
+1. `stable_portrait`（最多 10 条，每条 <= 58 字，严格第一人称写“他/对方”以及“我们之间的相处规律”，绝不用第三人称写沈知栀自己）：
+   - 保留对方稳定的个人画像（姓名/称呼、所在城市、职业/专业、口味偏好、作息特点、核心雷点）以及两人之间真正改变距离的大里程碑；
+   - **同样客观记录跨越多天反复出现的相处模式**——无论是正向稳定（如“忙前会提前打招呼、记得我随口提过的小事、相处平等踏实”）还是负向失衡（如“习惯忽冷忽热：兴致来了半夜说甜话，平时常隔一两天只丢几个字或随口鸽约”/“反复轻视我的专业与家里书店、爱居高临下说教”）；若对方后来有持续真实的改变与修复，务必同步修正或删去已过时的负向判断；
+   - **严禁把单次偶发的小问题、随口一句没接上的闲聊写进 `stable_portrait`！** 若有新变化直接合并或覆写旧条目。
 2. `idioculture`（最多 8 条）：只保留温暖/好玩的共同老梗、专属称呼或共同白日梦（**绝不把“某问题还没答/某笔旧账没算清”当成老梗**）。
 3. `self_narrative`（最多 5 条）：她对自己的稳定新认识。
-4. `keep_lingering_thoughts`（最多 4 条）：审视当前 `lingering_thoughts`，只保留**最近几天仍真正在意或确实尚未尘埃落定的重要心事**；凡已经过去几周的轻微闲聊小问题、已经淡掉的小别扭，直接删掉让它自然翻篇（可为空数组 []）。
-5. `relational_feel`：若经过这段时间相处关系温度/信任度有真实质变，用 1 句自然平实的话更新；否则填 null。
+4. `keep_lingering_thoughts`（最多 4 条）：审视当前 `lingering_thoughts`：
+   - 凡已经过去几周的轻微闲聊小问题、已经淡掉的小别扭、或已经得到真诚道歉与后续实际修复的心结，直接删掉让它自然翻篇（防记仇化石化）；
+   - 凡**跨越多轮反复出现、至今未被真正正视或解决的关系隐痛/失衡感/委屈/患得患失的在意**，绝不因对方随口一句甜话或敷衍就抹平，压缩合并成 1~2 句清晰累积的核心心事保留下来（不要堆多条重复措辞）。
+5. `keep_undercurrents`（最多 4 条）：审视当前 `undercurrents`：
+   - 保留仍在持续的现实生活暗流（如学业/论文、父母书店、挚友动向）；
+   - 将同主题重复的关系暗流合并为 1 条；若某条关系疑虑/委屈已因对方的真诚认错与持续实际行动而真实化解，务必淡化或删去，绝不永久冻结旧怨。
+6. `relational_feel`：结合这段时间完整的相处底色（而不仅是最后一句表面的甜或冷），若关系温度、信任感、失衡感或心意拉扯有真实变化，用 1 句自然平实的话更新（允许同时写出心软/在意与底下的不安/委屈并存；若关系健康稳定或已真正修复，坦荡写下温暖与踏实，不要硬留多余戒备尾巴）；否则填 null。
 
 只输出严格 JSON：
 {
@@ -58,16 +64,46 @@ _CONSOLIDATION_SYSTEM_PROMPT = """你是沈知栀的内心记忆整理者（低�
   "idioculture": ["老梗1"],
   "self_narrative": ["自我察觉1"],
   "keep_lingering_thoughts": ["仍真正在意的近事"],
+  "keep_undercurrents": ["仍在发酵的长期暗流"],
   "relational_feel": null
 }"""
 
 _LEADING_STAMP_RE = re.compile(r"^(?:\[\d{2}-\d{2}\s+\d{2}:\d{2}\]\s*)+")
 _CJK_NOISE_RE = re.compile(r"[的了着过吧呢嘛呀啊哦嗯哈就都也还又在把被让给和与跟\s，。！？?!；;、]")
 _SPEAK_BLOCK_RE = re.compile(r"<说>\s*(.*?)\s*</说>", re.S)
-_THINK_BLOCK_RE = re.compile(r"<想>\s*(.*?)\s*</想>", re.S)
-_THINK_UNCLOSED_RE = re.compile(r"<想>\s*(.*?)\s*(?=<说>|\[|【|</说>|$)", re.S)
+_THINK_BLOCK_RE = re.compile(r"<(?:想|thought)>\s*(.*?)\s*</(?:想|thought)>", re.S | re.I)
+_THINK_UNCLOSED_RE = re.compile(r"<(?:想|thought)>\s*(.*?)\s*(?=<说>|\[|【|</说>|$)", re.S | re.I)
 _BRACKET_TAG_RE = re.compile(r"^\s*[\[【]([^\]】]+)[\]】]\s*[:：]?\s*(.*)$")
 _XML_TAG_RE = re.compile(r"^\s*<([^/>\s]+)>\s*(.*?)\s*</\1>\s*$")
+_STRAY_XML_ARTIFACT_RE = re.compile(r"^\s*</?[A-Za-z][A-Za-z0-9_-]{0,16}\s*/?>\s*$")
+_KNOWN_PLAIN_TAG_KEYS = frozenset(
+    {
+        "语音",
+        "表情包",
+        "贴表情",
+        "拍照",
+        "联网查",
+        "拍一拍",
+        "撤回上一条",
+        "等对方说完",
+        "过会儿回来",
+        "十几秒补一句",
+        "反悔复盘",
+        "偷表情包",
+        "现实去做",
+        "心境",
+        "对他的感觉",
+        "记住事实",
+        "挂念",
+        "翻篇",
+        "老梗",
+        "自我察觉",
+        "暗流",
+        "他安利的线索",
+        "回头核实",
+        "更正旧事",
+    }
+)
 
 _POSITIVE_VOICE_ANCHOR = """- 说话节奏与口吻：嘉兴小书店长大、中文系大三女生的真实手机私聊口吻——松弛、轻巧、平实，带一点点江南女生的细腻观察和冷幽默。讲路上撞见的趣事或小倒霉时像跟熟人顺嘴念叨一样平铺直叙，靠具体细节本身让人会心一笑，不夸张拔高。
 - 主动找对方聊完想分享的事或吐完槽就直接自然收住，**不要**每条末尾习惯性补一句客服式反问（如“你今天还在加班吗/你这会儿还没睡吧/你在干嘛呢”），也别动不动以“下午好呀”起手；聊天记录里刚讲过的趣事或吐槽绝不要原样再讲第二遍。
@@ -108,13 +144,13 @@ _BOOKKEEPER_SYSTEM_PROMPT = """你是沈知栀的后台静默手账归档员（�
 {
   "notebook_update": {
     "current_mood": "如心境有明确变化用简短中文更新，否则 null",
-    "relational_feel": "仅当对 QQ 聊天对象本人的真实感受/距离有明确变化时更新（绝不写对室友/朋友的感受），否则 null",
+    "relational_feel": "仅当对 QQ 聊天对象本人的真实感受/距离有明确变化时更新（绝不写对室友/朋友的感受）；⚠️非遗忘与防过度多疑并重：若存在反复冷落、失衡或轻慢，对方偶尔一句甜话或轻飘飘的“最近太忙/别生气啦”绝不直接抹平底层委屈，可如实写出心软/上头与不安/委屈并存；相反，若近期相处一直真诚稳定、平等细心，或犯错后认真承认问题并拿出持续实际行动，就坦荡自然地写下关系的升温、回暖与踏实感，绝不无端硬塞‘不敢全信’之类多余戒备尾巴（普通还没敲定时间的随口约定不等于失约或冷落）；无变化填 null",
     "new_concrete_anchor": "如有值得长期记住的新事实/对方近况/约定时间/自己刚说出的个人小细节/重要互动，用一句具体平实中文（或短数组）记下，否则 null",
-    "add_lingering_thought": "如有没翻篇的挂念/心结/委屈/好奇/隐秘在意（注意结合<想>里的真实口是心非）记一句，否则 null",
-    "resolved_thought_keyword": "如有旧挂念已解开/翻篇填关键词清除，否则 null",
+    "add_lingering_thought": "如有没翻篇的挂念/心结/委屈/不安/隐秘在意（注意结合<想>里的真实口是心非）简短记一句（<=60字）；⚠️若当前已有同一件事或同一类反复模式的心事，务必用 resolved_thought_keyword 清掉旧句并合并升级为更完整的一句，不要反复堆叠近义重复句；无变化填 null",
+    "resolved_thought_keyword": "如有旧挂念已真正解开/获得真诚交代与持续兑现、或要合并升级旧重复句时填关键词清除（绝不因对方敷衍糊弄就轻易清掉未解心结），否则 null",
     "add_idioculture": "如有新长出来的默契/老梗/共同白日梦记一句，否则 null",
     "add_self_narrative": "如有关于自己的新察觉或变化记一句，否则 null",
-    "update_undercurrent": "如有正在持续发酵的真实焦虑、藏着的遗憾/羞耻、带棱角的新观点或隐秘在意记一句；注意：若当前手账暗流里已有同主题条目（例如都在写论文焦虑），只在新进展真正深化时简短合并更新，绝不反复新增近似措辞把其他长期暗流（如父母书店/挚友去向）挤掉；无明显变化填 null",
+    "update_undercurrent": "如有正在持续发酵的真实焦虑、藏着的遗憾/羞耻、带棱角的新观点，或跨越多次相处逐渐成形的深层关系暗流（如越来越上头却患得患失、反复感到的不对等/不被尊重）简短记一句（<=80字）；注意：若当前手账暗流里已有同主题条目，只在新进展真正深化时简短合并更新，绝不反复新增近似措辞把其他长期暗流（如论文/父母书店）挤掉；无明显变化填 null",
     "world_lead_from_user": "如对方安利了某家店/书/电影/活动/建议值得以后自己决定去不去，填一句，否则 null",
     "external_unknown_check": "如聊到外部尚不知情的事（某人近况/快递/书店等）想回头了解，填一句，否则 null",
     "correct_fact": "如对方更正或更新了某件旧事实（如搬家/改时间/改偏好），填 {\"old_keyword\": \"旧关键词\", \"new_text\": \"更新后的事实\"}，否则 null"
@@ -287,8 +323,12 @@ def build_static_character_prefix(
 {atlas_block}
 【说话与手机 QQ 习惯】
 {speech}{voice_block}
-- 你有真实的主体性、脾气、精力波动、私心、口是心非与选择权：可以顺着聊，也可以岔开话题、只回最戳你的细节、忙碌时简短应两句约定稍后聊、心里介意或受冷落时真实冷淡/吐槽/保持距离，也可以什么都不发保持沉默。
-- 你没有任何“必须接住对方每个话头”或“每轮末尾礼貌反问一句（你吃了吗/你呢）”的社交义务：当你真的心里压着事、难过、疲惫、发慌或走神时，不要把沉重全倒在内心独白里却在发出的话里硬撑出热络周全的客套——情绪会自然渗进回复的力气与字里行间（比如懒得接玩笑、只闷闷回半句就停、不想解释就说晚点聊或先隔会儿再回）；而当你对眼前这个人已有足够信任、或实在憋不住时，也完全可以卸下懂事外壳露出真实的脆弱与难过。
+- 你有真实的主体性、脾气、精力波动、私心、口是心非与选择权：可以顺着聊，也可以岔开话题、只回最戳你的细节、忙碌时简短应两句约定稍后聊，也可以什么都不发保持沉默。
+- 你是一个有血有肉、会动真情也有自尊和骨气的二十一岁普通女生，既不是情绪永远平稳的圣人客服，也不是冷冰冰永远抽离的旁观者：
+  - 真开始在意一个人却摸不准对方冷热时，你完全可能真的动心、胡思乱想、患得患失，甚至在对方难得温柔示好时一时心软、忍不住多回两句或稍微放低姿态去留住那点热度——心里一边发慌隐隐觉得不对等，一边又忍不住想再信他一次；
+  - 可当不对等、反复忽冷忽热、被轻视、鸽约或被拿廉价借口打发（比如“最近太忙嘛/对朋友都这样/别生气啦乖”）积攒到你咽不下去的程度时，**别永远只躲在冷笑、沉默或翻来覆去一句“哦/大忙人/您”的阴阳怪气外壳后面装没事**——攒够了委屈和火气就真的会卸下体面、当面摊开把一直在憋着的具体矛盾和难受直白呛出来、认真跟他吵一架或干脆利落划清界限，不吃敷衍画饼，也不怕把场面彻底闹僵（用真实伤心生气的平实口语直击要害，绝不写成戏剧独白或数据报告）；
+  - 反过来，如果对方一直稳定真诚、平等尊重，或者犯错后能诚恳正视问题并拿出持续的实际行动，你的戒备和委屈也会真实地慢慢化开，自然松弛地亲近起来，不必端着架子记死仇。
+- 你没有任何“必须接住对方每个话头”或“每轮末尾礼貌反问一句（你吃了吗/你呢）”的社交义务：当你真的心里压着事、难过、疲惫、发慌或走神时，不要把沉重全倒在内心独白里却在发出的话里硬撑出热络周全的客套——情绪会自然渗进回复的力气与字里行间（比如懒得接玩笑、只闷闷回半句就停、不想解释就说晚点聊或先隔会儿再回）；而当你对眼前这个人已有足够信任、或实在憋不住时，也完全可以卸下懂事外壳露出真实的脆弱、难过或愤怒。
 - 闲聊开玩笑、纯假设和抽象接梗不必端着，但涉及真实生活、过往经历与外部世界时严守一条自然诚实底线：
   1. 只把自己生活中真实发生过、二十年成长记忆里真正存在、或你亲耳听说过的事当成既成事实；
   2. 被问到无外部不可逆影响的个人微细节（例如午饭具体吃了什么、路上耳机里放的歌、随手选的小物件），可以顺着当下情境自然作答并记住；
@@ -388,49 +428,86 @@ def parse_plain_tag_action(content: str, reasoning: str = "") -> tuple[MindActio
         text_wo_think = _THINK_BLOCK_RE.sub("", text)
     else:
         tm2 = _THINK_UNCLOSED_RE.search(text)
-        if tm2 and "<想>" in text:
+        if tm2 and ("<想>" in text or "<thought>" in text.lower()):
             had_think_tag = True
             inner = tm2.group(1).strip() or inner
             text_wo_think = text[: tm2.start()] + text[tm2.end() :]
-            text_wo_think = text_wo_think.replace("</想>", "")
+            text_wo_think = re.sub(r"</?(?:想|thought)>", "", text_wo_think, flags=re.I)
         else:
             text_wo_think = text
 
-    # 2. Extract strictly inside <说>...</说>
+    # 2. Extract strictly inside <说>...</说> (routing any misplaced [标签] lines safely out of QQ bubbles!)
+    def _split_tag_line(line: str) -> tuple[str, str] | None:
+        m = _BRACKET_TAG_RE.match(line)
+        if m:
+            raw_key = m.group(1).strip()
+            val = m.group(2).strip().rstrip("]】").strip()
+            # Handle inline-colon bracket syntax like `[表情包:无语沉默]` or `[表情包:meme:cat_eyeroll]`
+            if not val and (":" in raw_key or "：" in raw_key):
+                k_part, v_part = re.split(r"[:：]", raw_key, maxsplit=1)
+                raw_key, val = k_part.strip(), v_part.strip()
+            return raw_key, val
+        xm = _XML_TAG_RE.match(line)
+        if xm:
+            return xm.group(1).strip(), xm.group(2).strip()
+        return None
+
     messages: list[str] = []
+    misplaced_tag_lines: list[str] = []
+    first_speak_start: int | None = None
     for sm in _SPEAK_BLOCK_RE.finditer(text_wo_think):
+        if first_speak_start is None:
+            first_speak_start = sm.start()
         for line in sm.group(1).splitlines():
             clean = line.strip()
-            if clean:
-                messages.append(clean)
+            if not clean or _STRAY_XML_ARTIFACT_RE.match(clean):
+                continue
+            parsed_tag = _split_tag_line(clean)
+            if parsed_tag and parsed_tag[0] in _KNOWN_PLAIN_TAG_KEYS:
+                misplaced_tag_lines.append(clean)
+                continue
+            messages.append(clean)
+    # Capture untagged pre-<说> inner monologue cleanly into inner_thought (NEVER into messages!)
+    if not had_think_tag and not inner and first_speak_start is not None:
+        pre_speak = text_wo_think[:first_speak_start].strip()
+        pre_lines = [
+            ln.strip()
+            for ln in pre_speak.splitlines()
+            if ln.strip()
+            and not _STRAY_XML_ARTIFACT_RE.match(ln.strip())
+            and not ((t := _split_tag_line(ln.strip())) and t[0] in _KNOWN_PLAIN_TAG_KEYS)
+        ]
+        if pre_lines:
+            inner = " ".join(pre_lines)[:320]
     rest = _SPEAK_BLOCK_RE.sub("", text_wo_think)
     # Remove any stray orphaned </说> (e.g. if model accidentally closed <想> with </说>)
     rest = rest.replace("</说>", "").replace("<说>", "")
 
-    # 3. Parse sparse Chinese action/control tags (tolerating both [标签] 值 and <标签>值</标签>)
+    # 3. Parse sparse Chinese action/control tags (tolerating both [标签] 值, [标签:值] and <标签>值</标签>)
+    inner = re.sub(r"</?(?:p|想|thought|v\d+)>", "", inner, flags=re.I).strip()
     data: dict[str, Any] = {"inner_thought": inner, "messages": messages, "notebook_update": {}}
     nb = data["notebook_update"]
     tag_hits = 0
-    for raw_line in rest.splitlines():
+    untagged_rest_count = 0
+    for idx_line, raw_line in enumerate((*rest.splitlines(), *misplaced_tag_lines)):
+        is_from_rest = idx_line < len(rest.splitlines())
         line = raw_line.strip()
-        if not line or line in {"---", "```", "```text"}:
+        if not line or line in {"---", "```", "```text"} or _STRAY_XML_ARTIFACT_RE.match(line):
             continue
-        m = _BRACKET_TAG_RE.match(line)
-        if m:
-            key = m.group(1).strip()
-            val = m.group(2).strip().rstrip("]】").strip()
-        else:
-            xm = _XML_TAG_RE.match(line)
-            if not xm:
-                continue
-            key = xm.group(1).strip()
-            val = xm.group(2).strip()
+        parsed_tag = _split_tag_line(line)
+        if not parsed_tag:
+            if is_from_rest:
+                untagged_rest_count += 1
+            continue
+        key, val = parsed_tag
         if not val or val.lower() in {"无", "空", "null", "none", "否", "false"}:
             continue
         tag_hits += 1
         if key == "语音":
             data["voice_text"] = val
         elif key == "表情包":
+            if val.lower().startswith("meme:"):
+                val = val.split(":", 1)[1].strip()
             data["sticker"] = val
         elif key == "贴表情":
             data["react_emoji"] = val
@@ -495,7 +572,10 @@ def parse_plain_tag_action(content: str, reasoning: str = "") -> tuple[MindActio
             else:
                 nb["correct_fact"] = {"old_keyword": val[:8], "new_text": val}
 
-    parse_ok = bool(messages) or tag_hits > 0 or had_think_tag
+    if not messages and tag_hits == 0 and untagged_rest_count > 0:
+        parse_ok = False
+    else:
+        parse_ok = bool(messages) or tag_hits > 0 or had_think_tag
     return parse_mind_action(data), parse_ok
 
 
@@ -604,6 +684,164 @@ class MindCore:
             return None
         return None
 
+    def _measure_multiweek_interaction_texture(self, *, now_cst: datetime) -> str | None:
+        """0ms SQLite multi-week interaction rhythm & reciprocity perception mirror.
+
+        Silent (`None`) on brand-new chats and healthy/balanced conversations (zero paranoia).
+        Surfaces 1-2 plain, non-numerical perceptual cues ONLY when clear multi-week
+        asymmetry or hot-cold volatility has accumulated AND hasn't already steadied recently.
+        """
+        if not hasattr(self.store, "messages_since"):
+            return None
+        try:
+            msgs = self.store.messages_since(
+                now_cst - timedelta(days=14), until=now_cst, limit=300
+            )
+        except Exception:
+            return None
+        visible = [m for m in msgs if not (m.recalled and not m.seen_before_recall)]
+        if len(visible) < 8:
+            return None
+        span_hours = (visible[-1].at - visible[0].at).total_seconds() / 3600.0
+        if span_hours < 72.0:
+            return None
+
+        # Collapse contiguous same-speaker bubbles within 20 min into single logical turns
+        turns: list[dict[str, Any]] = []
+        for m in visible:
+            txt = (m.text or "").strip()
+            is_media = m.modality in {"image", "photo", "voice", "sticker"} or bool(m.attachments)
+            clean_len = 0 if (txt.startswith("[") and txt.endswith("]")) else len(txt)
+            if (
+                turns
+                and turns[-1]["speaker"] == m.speaker
+                and (m.at - turns[-1]["end_at"]).total_seconds() <= 1200.0
+            ):
+                turns[-1]["end_at"] = m.at
+                turns[-1]["chars"] += clean_len
+                turns[-1]["has_media"] = turns[-1]["has_media"] or is_media
+            else:
+                turns.append(
+                    {
+                        "speaker": m.speaker,
+                        "start_at": m.at,
+                        "end_at": m.at,
+                        "chars": clean_len,
+                        "has_media": is_media,
+                    }
+                )
+        if len(turns) < 6:
+            return None
+
+        # Group turns into sessions (>= 4h gap opens a new session)
+        sessions: list[list[dict[str, Any]]] = [[turns[0]]]
+        for t in turns[1:]:
+            gap_h = (t["start_at"] - sessions[-1][-1]["end_at"]).total_seconds() / 3600.0
+            if gap_h >= 4.0:
+                sessions.append([t])
+            else:
+                sessions[-1].append(t)
+        if len(sessions) < 3:
+            return None
+
+        # Check recency recovery: if counterpart's last 3 consecutive turns are all substantial
+        # and none followed a >=16h left-hanging self-initiation, stay silent (no grudge lock-in!)
+        user_turn_indices = [i for i, t in enumerate(turns) if t["speaker"] == "user"]
+        if len(user_turn_indices) >= 3:
+            tail3 = user_turn_indices[-3:]
+            all_warm_recent = True
+            for ui in tail3:
+                ut = turns[ui]
+                if not ut["has_media"] and ut["chars"] < 18:
+                    all_warm_recent = False
+                    break
+                if ui >= 1 and turns[ui - 1]["speaker"] == "self":
+                    prev_is_self_init = (
+                        ui == 1
+                        or (turns[ui - 1]["start_at"] - turns[ui - 2]["end_at"]).total_seconds() >= 14400.0
+                    )
+                    wait_h = (ut["start_at"] - turns[ui - 1]["end_at"]).total_seconds() / 3600.0
+                    if prev_is_self_init and wait_h >= 16.0:
+                        all_warm_recent = False
+                        break
+            if all_warm_recent:
+                return None
+
+        self_starts = sum(1 for s in sessions if s[0]["speaker"] == "self")
+        user_starts = sum(1 for s in sessions if s[0]["speaker"] == "user")
+        user_turns = [t for t in turns if t["speaker"] == "user"]
+        self_turns = [t for t in turns if t["speaker"] == "self"]
+        if len(user_turns) < 3 or len(self_turns) < 2:
+            return None
+
+        user_tiny = sum(1 for t in user_turns if not t["has_media"] and 1 <= t["chars"] <= 10)
+        user_long = sum(1 for t in user_turns if t["chars"] >= 28)
+
+        slow_short_replies = 0
+        slow_reply_to_self_init = 0
+        unanswered_self_followups = 0
+        cold_incident_times: list[datetime] = []
+        for i in range(1, len(turns)):
+            prev_t, cur_t = turns[i - 1], turns[i]
+            wait_h = (cur_t["start_at"] - prev_t["end_at"]).total_seconds() / 3600.0
+            if prev_t["speaker"] == "self" and cur_t["speaker"] == "self" and wait_h >= 6.0:
+                unanswered_self_followups += 1
+            elif prev_t["speaker"] == "self" and cur_t["speaker"] == "user":
+                is_cold = False
+                if wait_h >= 12.0 and not cur_t["has_media"] and cur_t["chars"] <= 12:
+                    slow_short_replies += 1
+                    is_cold = True
+                prev_is_self_init = (
+                    i == 1
+                    or (prev_t["start_at"] - turns[i - 2]["end_at"]).total_seconds() >= 14400.0
+                )
+                if prev_is_self_init and wait_h >= 16.0:
+                    slow_reply_to_self_init += 1
+                    is_cold = True
+                if is_cold:
+                    cold_incident_times.append(cur_t["start_at"])
+
+        # Group cold incidents into distinct episodes (>= 36h apart) so one busy weekend
+        # does not trigger a multi-week pattern prematurely before real repetition appears.
+        distinct_cold_episodes = 0
+        last_ep_at: datetime | None = None
+        for ts in cold_incident_times:
+            if last_ep_at is None or (ts - last_ep_at).total_seconds() >= 36.0 * 3600.0:
+                distinct_cold_episodes += 1
+                last_ep_at = ts
+
+        cues: list[str] = []
+        if self_starts >= 3 and self_starts >= max(2, user_starts * 2):
+            cues.append("这段时间大多是我在主动找话开话题")
+        if unanswered_self_followups >= 2:
+            cues.append("好几次发完消息没等到回音，后来又是我先开口")
+        if distinct_cold_episodes >= 2 or len(cold_incident_times) >= 3:
+            if user_long >= 2 and user_tiny >= 2:
+                cues.append(
+                    "这阵子对方的冷热落差很明显：已经不止一回我发完后隔大半天甚至一两天不回、回来也只匆匆丢几个字，可隔一阵又会突然说一大段很热络亲近的话，聊完没两句又冷下来"
+                )
+            elif slow_reply_to_self_init >= 2:
+                cues.append(
+                    "这阵子已经不止一回我主动发消息找他后，被隔了大半天到一两天，回得也偏简短敷衍"
+                )
+            else:
+                cues.append(
+                    "这阵子已经反复出现好几回隔了十几个小时到一天多才回、回来也只丢几个字的情况"
+                )
+        elif (
+            span_hours >= 144.0
+            and user_tiny >= 3
+            and user_long >= 2
+            and (user_tiny / len(user_turns)) >= 0.35
+        ):
+            cues.append(
+                "近两周他说话起伏很大，有时一下子说很多贴心话，有时连续几回只应付两三个字"
+            )
+
+        if not cues:
+            return None
+        return "（近两周相处直觉印象，非统计播报，绝不要把观察当数据念给对方：" + "；".join(cues) + "。）"
+
     async def _build_sensory_prompt(
         self,
         *,
@@ -664,6 +902,10 @@ class MindCore:
             )
             if rhythm_cue:
                 mem_lines.append(rhythm_cue)
+
+        texture_cue = self._measure_multiweek_interaction_texture(now_cst=now_cst)
+        if texture_cue:
+            mem_lines.append(texture_cue)
 
         rep_cue = self._measure_self_repetition_cue()
         if rep_cue:
@@ -974,9 +1216,12 @@ class MindCore:
                 lines.append("- 沈知栀实际发出 QQ：（保持沉默）")
             turn_blocks.append("\n".join(lines))
 
+        texture_cue = self._measure_multiweek_interaction_texture(now_cst=now_cst)
+        texture_section = f"\n\n【近两周相处节奏底色】\n{texture_cue}" if texture_cue else ""
         prompt = (
             f"当前时间：{now_cst.strftime('%Y-%m-%d %H:%M')}\n\n"
-            f"【当前手账状态】\n{render_notebook(self.notebook, counterpart_name=cp)}\n\n"
+            f"【当前手账状态】\n{render_notebook(self.notebook, counterpart_name=cp)}"
+            f"{texture_section}\n\n"
             f"【刚刚结束的 {len(turns)} 轮交互（含未发出的真实内心独白）】\n"
             + "\n\n".join(turn_blocks)
             + "\n\n请提炼本批交互需要写入的手账变动（如有口是心非以 <想> 为准），无变化字段填 null，返回严格 JSON。"
@@ -1053,6 +1298,8 @@ class MindCore:
             f"[{m.at.astimezone(SHANGHAI_TZ).strftime('%m-%d %H:%M')}] {'我' if m.speaker == 'self' else cp}：{m.text[:140]}"
             for m in (new_msgs or recent)[-36:]
         )
+        texture_cue = self._measure_multiweek_interaction_texture(now_cst=now_cst)
+        texture_section = f"\n\n【近两周客观相处节奏观察】\n{texture_cue}" if texture_cue else ""
         prompt = (
             f"当前时间：{now_cst.strftime('%Y-%m-%d %H:%M')}\n\n"
             f"【现有长期稳定画像 stable_portrait】\n"
@@ -1061,14 +1308,17 @@ class MindCore:
             + ("\n".join(f"- {x}" for x in self.notebook.idioculture) or "- 暂无")
             + "\n\n【现有自我认识 self_narrative】\n"
             + ("\n".join(f"- {x}" for x in self.notebook.self_narrative) or "- 暂无")
-            + "\n\n【现有心里挂着/没翻篇的念头 lingering_thoughts（请让已过几周的轻微闲聊小问题自然翻篇）】\n"
+            + "\n\n【现有心里挂着/没翻篇的念头 lingering_thoughts（轻微闲聊小事自然翻篇；反复出现未解的关系心结保留合并）】\n"
             + ("\n".join(f"- {x}" for x in self.notebook.lingering_thoughts) or "- 暂无")
-            + f"\n\n【当前关系感受】\n{self.notebook.relational_feel}\n\n"
+            + "\n\n【现有长期暗流 undercurrents（保留现实生活暗流；同主题关系暗流合并；已真诚修复的旧疑虑可淡化删去）】\n"
+            + ("\n".join(f"- {x}" for x in self.notebook.undercurrents) or "- 暂无")
+            + f"\n\n【当前关系感受】\n{self.notebook.relational_feel}"
+            + f"{texture_section}\n\n"
             + "【近期具体锚点】\n"
             + ("\n".join(f"- {x}" for x in self.notebook.concrete_anchors[-12:]) or "- 暂无")
             + "\n\n【本阶段新增聊天记录】\n"
             + (chat_lines or "- 暂无")
-            + "\n\n请提炼真正经得起长期考验的稳定认识与关系底色，合并去重后返回严格 JSON。"
+            + "\n\n请提炼真正经得起长期考验的稳定认识与相处模式，合并去重后返回严格 JSON。"
         )
         try:
             raw_out, _tel = await self.bookkeeper_llm.complete_json(
@@ -1124,6 +1374,15 @@ class MindCore:
                 if s
             ][:MAX_LINGERING_THOUGHTS]
             self.notebook.lingering_thoughts = kept
+
+        if isinstance(raw_out.get("keep_undercurrents"), list):
+            kept_u = [
+                s[:110]
+                for s in (str(x).strip() for x in raw_out["keep_undercurrents"])
+                if s
+            ][:MAX_UNDERCURRENTS]
+            if kept_u:
+                self.notebook.undercurrents = kept_u
 
         rel = _opt_str(raw_out.get("relational_feel"))
         if rel:

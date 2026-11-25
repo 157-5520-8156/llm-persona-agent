@@ -1124,3 +1124,170 @@ async def test_plain_tag_rapid_fire_and_debounced_serial_bookkeeper() -> None:
     finally:
         await rt.aclose()
         store.close()
+
+
+def test_directional_gap_attribution_is_neutral_and_accurate() -> None:
+    """Verify QQ feed gap notes clearly attribute who spoke last WITHOUT accusatory framing."""
+    from companion_daemon.mind_v3.channel_qq import QQChannelPlugin
+    from companion_daemon.mind_v3.media_plugin import MediaPlugin
+
+    cfg = _make_config()
+    store = MindV3Store(":memory:")
+    try:
+        qq = QQChannelPlugin(cfg, store, MediaPlugin(cfg, store), pacing_enabled=False)
+        t0 = _cst(2026, 5, 1, 20, 0)
+        store.add_message(ChatMessage(id=None, speaker="self", text="到家啦", at=t0))
+        # Short gap (< 2h): clean bare gap marker without extra parenthetical clutter
+        store.add_message(
+            ChatMessage(id=None, speaker="user", text="好嘞早点歇", at=t0 + timedelta(minutes=50))
+        )
+        # Multi-day gap after user spoke -> self opens next topic
+        store.add_message(
+            ChatMessage(id=None, speaker="self", text="路过书店想到你", at=t0 + timedelta(days=2))
+        )
+        # Multi-hour gap with no user reply -> self double-texts
+        store.add_message(
+            ChatMessage(id=None, speaker="self", text="在忙吗", at=t0 + timedelta(days=2, hours=10))
+        )
+        # Multi-day gap after self spoke -> user replies
+        store.add_message(
+            ChatMessage(id=None, speaker="user", text="嗯 刚看到", at=t0 + timedelta(days=3, hours=14))
+        )
+
+        feed = qq.render_sensory_feed(t0 + timedelta(days=3, hours=14, minutes=1), is_inbound=True)
+        assert "—— 间隔约 50 分钟 ——\n" in feed
+        assert "（上一句是小林发的，此后我新发消息）" in feed
+        assert "（上一句是我发的，期间无新消息，我又发了一条）" in feed
+        assert "（上一句是我发的，此后小林新发消息）" in feed
+        assert "隔了这么久才回" not in feed
+    finally:
+        store.close()
+
+
+def test_multiweek_interaction_texture_mirror_precision_and_recovery() -> None:
+    """Verify 14-day interaction texture mirror stays silent on healthy/new/single-busy-stretch/repaired
+    conversations, and fires cleanly ONLY on multi-episode hot-cold asymmetry."""
+    cfg = _make_config()
+    store = MindV3Store(":memory:")
+    try:
+        river = MemoryRiver(cfg, store)
+        mind = MindCore(cfg, store, river, FakeLLMClient([]))  # type: ignore[arg-type]
+        base = _cst(2026, 5, 1, 20, 0)
+
+        def _add(day: int, hour: int, speaker: str, text: str) -> datetime:
+            ts = base + timedelta(days=day - 1, hours=hour - 20)
+            store.add_message(ChatMessage(id=None, speaker=speaker, text=text, at=ts))
+            return ts
+
+        # 1. Healthy balanced multi-week conversation (Scenario B shape) -> MUST stay silent (None)!
+        for d in (1, 3, 5, 8, 11, 14):
+            _add(d, 20, "user", "今天下班路过安福路看到你上次说的那家旧书店开着门，顺手拍了张橱窗照")
+            _add(d, 20, "self", "哇真的吗，老板开门全看心情，你这运气也太好了吧")
+        assert mind._measure_multiweek_interaction_texture(now_cst=base + timedelta(days=14)) is None
+
+        # Reset DB for intermittent reinforcement + recovery test
+        store._conn.execute("DELETE FROM messages")
+        # Day 1-4 warm baseline
+        _add(1, 20, "user", "刚在读书群看到你推的那本《上海摩登》，我也超喜欢李欧梵那段写咖啡馆的")
+        _add(1, 20, "self", "哇居然有人也看过这本，我上次去武康路边走边读差点撞电线杆上")
+        _add(4, 21, "user", "刚加班走出来吹到风突然特别想跟你说话，路过桂花乌龙差点想给你带一杯寄过去")
+        _add(4, 21, "self", "突然这么说干嘛，今天风挺大的你赶紧回去吧别吹感冒了")
+        # Cold Episode #1 (Days 5-7, within 16h of each other = ONE isolated busy stretch)
+        _add(5, 19, "self", "刚出图书馆买酸奶路过桂花乌龙，又想起昨天你那句话")
+        _add(6, 22, "user", "嗯 刚看到")
+        _add(6, 22, "self", "大忙人总算看见啦，还以为网线被拔了")
+        t_ep1 = _add(7, 14, "user", "挺好的")
+        _add(7, 14, "self", "哦，您继续忙")
+        # STILL only 1 distinct cold episode -> MUST stay silent at Day 10 Love Bomb #1!
+        assert mind._measure_multiweek_interaction_texture(now_cst=t_ep1 + timedelta(days=3)) is None
+
+        # Day 10 Love Bomb + Cold Episode #2 (Day 11, >36h after Episode #1!)
+        _add(10, 23, "user", "睡了吗刚才听到花样年华那首曲子一下想到你，这几天忙疯了真的挺想听你讲话的")
+        _add(10, 23, "self", "哟大忙人还记得我呢，我还以为你保密项目结题了")
+        t_ep2 = _add(11, 16, "user", "哈哈行吧")
+        cue = mind._measure_multiweek_interaction_texture(now_cst=t_ep2 + timedelta(minutes=1))
+        assert cue is not None
+        assert "冷热落差" in cue
+        # Never expose raw stats/percentages to be parroted
+        assert "%" not in cue
+
+        # Recency recovery: 3 consecutive substantial warm turns (Scenario C repair) -> returns None!
+        _add(13, 21, "user", "昨晚把记录翻了一遍我确实做得挺过分的，以后再忙一定提前跟你说绝不让你干等")
+        _add(13, 21, "self", "行吧算你还有点良心，暂且记下")
+        _add(15, 19, "user", "刚下班提前跟你说一声今晚都有空，你论文开题那块这两天弄得顺吗")
+        _add(15, 19, "self", "太阳打西边出来了，论文开题刚改完第二轮框架")
+        t_repaired = _add(
+            17, 20, "user", "我把这周日资料馆下午两点的票看了下还有好位置，或者去安福路逛书店全听你安排"
+        )
+        assert mind._measure_multiweek_interaction_texture(now_cst=t_repaired + timedelta(minutes=1)) is None
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_consolidation_keeps_and_clears_undercurrents() -> None:
+    """Verify consolidation merges/softens resolved relational undercurrents without losing life arcs."""
+    cfg = _make_config()
+    store = MindV3Store(":memory:")
+    try:
+        river = MemoryRiver(cfg, store)
+        fake_llm = FakeLLMClient(
+            [
+                {
+                    "stable_portrait": ["小林在认真认错后开始提前报备，相处逐渐踏实"],
+                    "idioculture": [],
+                    "self_narrative": [],
+                    "keep_lingering_thoughts": [],
+                    "keep_undercurrents": [
+                        "大三论文选题还没完全定下来，心里发虚",
+                        "爸妈在嘉兴守着小书店越来越不容易，心里总惦记",
+                    ],
+                    "relational_feel": "真诚道歉并持续兑现后，之前的别扭慢慢化开了",
+                }
+            ]
+        )
+        mind = MindCore(cfg, store, river, fake_llm)  # type: ignore[arg-type]
+        mind.notebook.undercurrents = [
+            "大三论文选题还没完全定下来，心里发虚",
+            "爸妈在嘉兴守着小书店越来越不容易，心里总惦记",
+            "觉得他热一阵冷一阵，怀疑是不是只有我在使劲",
+        ]
+        t_now = _cst(2026, 5, 19, 22, 0)
+        store.add_message(ChatMessage(id=None, speaker="user", text="周日票看好了全听你安排", at=t_now))
+        ran = await mind.consolidate_long_term_memory(now=t_now, force=True)
+        assert ran is True
+        assert len(mind.notebook.undercurrents) == 2
+        assert all("热一阵冷一阵" not in u for u in mind.notebook.undercurrents)
+        assert "慢慢化开了" in mind.notebook.relational_feel
+    finally:
+        store.close()
+
+
+def test_plain_tag_parser_handles_misplaced_tags_thought_and_forgotten_speak() -> None:
+    """Verify misplaced control tags inside <说>, <thought> tags, stray XML, and forgotten <说> retry."""
+    raw = (
+        "<thought>心里火大但懒得装客气</thought>\n"
+        "<说>\n"
+        "您继续忙吧。\n"
+        "</v1>\n"
+        "[表情包:meme:cat_eyeroll]\n"
+        "</说>"
+    )
+    act, ok = parse_plain_tag_action(raw)
+    assert ok is True
+    assert act.inner_thought == "心里火大但懒得装客气"
+    assert act.messages == ["您继续忙吧。"]
+    assert act.sticker == "cat_eyeroll"
+
+    # Forgotten <说> after <想> -> MUST NOT leak into messages AND MUST return parse_ok=False for retry!
+    forgot_speak = "<想>被他逗笑了，顺手回一句</想>\n辛苦啦，早点歇着"
+    act_f, ok_f = parse_plain_tag_action(forgot_speak)
+    assert act_f.messages == []
+    assert ok_f is False
+
+    # Genuine intentional silence (`<想>...</想>` with nothing after) -> MUST return parse_ok=True!
+    silence = "<想>有点困先不回了，睡醒再说</想>"
+    act_s, ok_s = parse_plain_tag_action(silence)
+    assert act_s.messages == []
+    assert ok_s is True
+

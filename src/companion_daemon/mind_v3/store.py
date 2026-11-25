@@ -191,6 +191,29 @@ class MindV3Store:
             ).fetchall()
         return [self._row_to_msg(r) for r in reversed(rows)]
 
+    def messages_since(
+        self,
+        since: datetime,
+        *,
+        until: datetime | None = None,
+        limit: int = 300,
+    ) -> list[ChatMessage]:
+        """Fetch chronological messages within a time window for multi-week rhythm observation."""
+        since_iso = since.astimezone(SHANGHAI_TZ).isoformat()
+        with self._lock:
+            if until is not None:
+                until_iso = until.astimezone(SHANGHAI_TZ).isoformat()
+                rows = self._conn.execute(
+                    "SELECT * FROM messages WHERE at >= ? AND at <= ? ORDER BY at DESC, id DESC LIMIT ?",
+                    (since_iso, until_iso, limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM messages WHERE at >= ? ORDER BY at DESC, id DESC LIMIT ?",
+                    (since_iso, limit),
+                ).fetchall()
+        return [self._row_to_msg(r) for r in reversed(rows)]
+
     def latest_message_id(self) -> int:
         with self._lock:
             r = self._conn.execute("SELECT MAX(id) FROM messages").fetchone()
