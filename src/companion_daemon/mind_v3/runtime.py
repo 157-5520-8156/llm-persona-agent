@@ -538,6 +538,13 @@ class MindV3Runtime:
         if embodied.asleep:
             return None
 
+        # 0. Slow-cycle weekly/monthly relationship & portrait consolidation (0ms check when not due!)
+        if hasattr(self.mind, "consolidate_long_term_memory"):
+            try:
+                await self.mind.consolidate_long_term_memory(now=turn_now)
+            except Exception as exc:
+                logger.warning("Long-term memory consolidation failed (non-blocking): %s", exc)
+
         # 1. Morning wake transition (once per calendar day within 90m of waking)
         world_meta = self.store.load_kv("world_meta")
         if isinstance(world_meta, dict):

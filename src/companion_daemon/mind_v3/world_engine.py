@@ -261,6 +261,85 @@ def _daypart_zh(hour: int) -> str:
     return "晚上"
 
 
+def compute_biographical_stage(local: datetime) -> dict[str, Any]:
+    """Deterministic canonical biographical clock (born 2005-04-12, ECNU Class of 2028 enrolled Sep 2024)."""
+    d = local.date()
+    age = d.year - 2005 - (1 if (d.month, d.day) < (4, 12) else 0)
+    m, day = d.month, d.day
+    season = "春季" if 3 <= m <= 5 else ("夏季" if 6 <= m <= 8 else ("秋季" if 9 <= m <= 11 else "冬季"))
+    decade = "上旬" if day <= 10 else ("中旬" if day <= 20 else "下旬")
+
+    # Canonical academic year: 2024-09 -> Year 1, 2025-09 -> Year 2, 2026-09 -> Year 3, 2027-09 -> Year 4
+    acad_start_year = d.year if m >= 9 else d.year - 1
+    grade_num = acad_start_year - 2024 + 1  # 1..4 for undergrad
+    grade_names = {1: "大一", 2: "大二", 3: "大三", 4: "大四"}
+
+    if grade_num < 1:
+        stage = "高中毕业后赴沪前夕"
+        base = "浙江嘉兴老街家里与父母的小书店"
+    elif grade_num > 4 or (grade_num == 4 and m >= 7):
+        stage = "大学毕业后在上海独立生活与工作阶段"
+        base = "上海租住处与城市日常（节假日偶回嘉兴看父母）"
+    else:
+        g = grade_names[grade_num]
+        if (m == 12 and day >= 20) or (m == 1 and day <= 10):
+            stage = f"{g}上学期期末考核与结课论文周"
+            base = "上海华东师范大学宿舍与图书馆"
+        elif (m == 1 and day >= 11) or (m == 2 and day <= 20):
+            stage = f"{g}寒假（多在浙江嘉兴老家帮父母照看老街小书店、走亲访友或偶有短途返沪）"
+            base = "浙江嘉兴老街家里与父母小书店（寒假返乡）"
+        elif m == 2 and day >= 21:
+            extra = "返校收心、筹划暑期实习与社团交接" if grade_num == 3 else (
+                "返校推进毕业论文与春招/去向落定" if grade_num == 4 else "新学期返校开课"
+            )
+            stage = f"{g}下学期开学初（{extra}）"
+            base = "上海华东师范大学宿舍与校园"
+        elif 3 <= m <= 5 or (m == 6 and day <= 14):
+            extra = "专业课深水区、暑期实习投递与社团日常" if grade_num == 3 else (
+                "毕业论文答辩、实习与毕业离校前倒计时" if grade_num == 4 else "春季学期课程与校园生活"
+            )
+            stage = f"{g}下学期（{extra}）"
+            base = "上海华东师范大学宿舍与上海城区"
+        elif (m == 6 and day >= 15) or (m == 7 and day <= 5):
+            stage = "毕业离校与搬家安顿季" if grade_num == 4 else f"{g}下学期期末考试周"
+            base = "上海华东师范大学校园"
+        elif m in (7, 8):
+            stage = f"{g}暑假（暑期实习/兼职、留沪或回嘉兴老街书店帮忙）"
+            base = "上海或浙江嘉兴老家（暑假）"
+        else:
+            extra = "大四秋招/实习与毕业规划初段" if grade_num == 4 else "秋季学期常规课程与上海校园日常"
+            stage = f"{g}上学期（{extra}）"
+            base = "上海华东师范大学宿舍与上海城区"
+
+    return {
+        "age": age,
+        "season": season,
+        "decade": decade,
+        "academic_year": grade_num if 1 <= grade_num <= 4 else None,
+        "life_stage": stage,
+        "typical_base": base,
+    }
+
+
+_MACRO_HORIZON_SYSTEM_PROMPT = """你是沈知栀（Celia Shen）的宏观人生时间轴推演器（慢周期外部命运作者，零说教、克制真实）。
+你每 10~14 天或跨人生阶段（开学、期末周、寒假回嘉兴老街书店、春季返校、实习、毕业等）才运行一次，负责确保她的人生真的随月份与季节往前走，绝不停留在永恒的某一周。
+
+任务：
+1. 结合当前客观传记阶段（年龄、季节、学期/寒暑假）、近期真实世界事件和旧的宏观主线，自然推进 2~3 条跨周/跨月人生主线（`life_arcs`，例如学业/期末/实习、嘉兴老街父母书店与返乡、挚友周祺/许桥/陈嘉禾/苏汀的阶段变化）。
+2. 如果旧主线里有已经尘埃落定的重要阶段节点（例如考完期末、放寒假坐高铁回嘉兴、拿到或拒掉某个实习、过完春节返沪），写入 `settled_milestones`（不可逆传记坐标，只保留最具里程碑意义的简短句，最多 8 条）。
+3. 给出 `current_base_note`（当前生活重心所在城市与日常据点，例如“华东师大宿舍（上海）”或“嘉兴老街家里与父母小书店（寒假返乡）”）。
+
+只输出严格 JSON：
+{
+  "current_base_note": "当前生活重心与常驻据点",
+  "life_arcs": [
+    {"arc": "主线名称", "stage": "当前真实进展（1-2句）", "next_inflection": "接下来1-3周可能的自然转折"}
+  ],
+  "settled_milestones": ["YYYY-MM 简短里程碑事实"]
+}
+"""
+
+
 def _format_awake_hours(hours: float) -> str:
     rounded = round(max(0.0, hours), 1)
     if rounded.is_integer():
@@ -598,8 +677,12 @@ class WorldEngine:
                 if sleep_started is not None
                 else 0.0
             )
-            # Wake up only in the morning (never mid-sleep at 2-6 AM).
-            should_wake = (local.hour >= 8) or (local.hour >= 7 and slept_hours >= 6.0)
+            # Wake up only after genuine sleep in morning/midday (NEVER wake 12 min after bedtime at 23:10!).
+            should_wake = (
+                ((7 <= local.hour <= 11) and slept_hours >= 5.5)
+                or ((8 <= local.hour <= 13) and slept_hours >= 3.5)
+                or (slept_hours >= 9.0)
+            )
             if should_wake:
                 embodied.asleep = False
                 effective_sleep = slept_hours if slept_hours > 0.5 else 7.5
@@ -816,6 +899,112 @@ class WorldEngine:
             target.last_updated_at = local
             self.store.upsert_npc(target)
 
+    # -------------------- Macro Life Horizon (Slow-Cycle Fate Axis) --------------------
+    def load_macro_horizon(self) -> dict[str, Any]:
+        raw = self.store.load_kv("macro_life_horizon")
+        return dict(raw) if isinstance(raw, dict) else {}
+
+    def _should_advance_macro_horizon(self, local: datetime, bio: dict[str, Any]) -> bool:
+        horizon = self.load_macro_horizon()
+        if not horizon:
+            # Fire initial macro horizon once >=7 real days of world history have elapsed OR
+            # her objective biographical stage changed since her earliest recorded world event.
+            recent = self.store.recent_world_events(limit=20)
+            if not recent:
+                return False
+            earliest = recent[0].occurred_at.astimezone(SHANGHAI_TZ)
+            span_days = (local - earliest).total_seconds() / 86400.0
+            earliest_stage = str(compute_biographical_stage(earliest)["life_stage"])
+            return span_days >= 7.0 or earliest_stage != str(bio["life_stage"])
+        if str(horizon.get("last_stage") or "") != str(bio["life_stage"]):
+            return True
+        last_at = to_shanghai(horizon.get("last_updated_at"))
+        if last_at is None:
+            return True
+        return (local - last_at).total_seconds() >= 10.0 * 86400.0
+
+    async def advance_macro_horizon(self, *, now: datetime, force: bool = False) -> dict[str, Any]:
+        """Slow-cycle (every ~10-14d or stage change) macro life trajectory update (~¥0.01/month)."""
+        local = to_shanghai(now) or now_shanghai()
+        bio = compute_biographical_stage(local)
+        existing = self.load_macro_horizon()
+        if self.llm is None:
+            return existing
+        if not force and not self._should_advance_macro_horizon(local, bio):
+            return existing
+
+        recent_evs = self.store.recent_world_events(limit=8)
+        open_arcs = self.store.open_causal_events(limit=4)
+        ev_lines = "\n".join(
+            f"- [{e.occurred_at.astimezone(SHANGHAI_TZ).strftime('%Y-%m-%d')}] {e.summary}"
+            for e in recent_evs
+        ) or "- 暂无近期事件"
+        open_lines = "\n".join(
+            f"- [{e.occurred_at.astimezone(SHANGHAI_TZ).strftime('%Y-%m-%d')}] {e.summary}（未决：{e.unknown_boundary}）"
+            for e in open_arcs
+        ) or "- 暂无"
+        prev_json = json.dumps(existing, ensure_ascii=False) if existing else "（首次初始化）"
+
+        user_prompt = (
+            f"当前北京时间：{local.strftime('%Y-%m-%d %H:%M')}（{bio['season']}{bio['decade']}）\n"
+            f"客观传记阶段：{bio['age']} 岁｜{bio['life_stage']}\n"
+            f"此时段常规据点参考：{bio['typical_base']}\n\n"
+            f"【上一次宏观人生轴】\n{prev_json}\n\n"
+            f"【近期真实事件】\n{ev_lines}\n\n"
+            f"【未决因果线】\n{open_lines}\n\n"
+            "请自然推进她此刻的跨周/跨月人生主线与已落定里程碑，输出严格 JSON。"
+        )
+        try:
+            payload, _ = await self.llm.complete_json(
+                system_prompt=_MACRO_HORIZON_SYSTEM_PROMPT,
+                user_prompt=user_prompt,
+                purpose="world_macro_horizon",
+                temperature=0.5,
+                max_tokens=700,
+            )
+        except Exception as exc:
+            _LOG.warning("Macro life horizon step failed (fail-open): %s", exc)
+            return existing
+
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except Exception:
+                return existing
+        if not isinstance(payload, dict):
+            return existing
+
+        raw_arcs = payload.get("life_arcs")
+        clean_arcs: list[dict[str, str]] = []
+        if isinstance(raw_arcs, list):
+            for item in raw_arcs[:3]:
+                if isinstance(item, dict) and str(item.get("arc") or "").strip():
+                    clean_arcs.append(
+                        {
+                            "arc": str(item.get("arc") or "").strip()[:48],
+                            "stage": str(item.get("stage") or "").strip()[:140],
+                            "next_inflection": str(item.get("next_inflection") or "").strip()[:120],
+                        }
+                    )
+        raw_milestones = payload.get("settled_milestones")
+        prev_milestones = list(existing.get("settled_milestones") or []) if isinstance(existing.get("settled_milestones"), list) else []
+        milestones: list[str] = list(prev_milestones)
+        if isinstance(raw_milestones, list):
+            for m in raw_milestones:
+                s = str(m or "").strip()[:100]
+                if s and s not in milestones:
+                    milestones.append(s)
+
+        updated = {
+            "last_updated_at": local.isoformat(),
+            "last_stage": str(bio["life_stage"]),
+            "current_base_note": str(payload.get("current_base_note") or bio["typical_base"]).strip()[:100],
+            "life_arcs": clean_arcs or list(existing.get("life_arcs") or []),
+            "settled_milestones": milestones[-8:],
+        }
+        self.store.save_kv("macro_life_horizon", updated, at=local)
+        return updated
+
     async def tick(self, *, now: datetime) -> WorldEvent | None:
         """Advance independent world state by one tick.
 
@@ -895,6 +1084,11 @@ class WorldEngine:
         # 5. Independent Cold-Writer World Step (when awake and enough time has elapsed)
         if not just_woke_up and not self._should_run_world_step(local, meta):
             return None
+
+        # Slow-cycle macro horizon progression (every ~10-14d or on semester/vacation transition)
+        bio_now = compute_biographical_stage(local)
+        if self._should_advance_macro_horizon(local, bio_now):
+            await self.advance_macro_horizon(now=local)
 
         today_str = local.date().isoformat()
         needs_daily_outfit = just_woke_up or (
@@ -1047,14 +1241,32 @@ class WorldEngine:
         else:
             status_clause = f"清醒，已醒约 {_format_awake_hours(e.awake_hours)} 小时"
 
+        bio = compute_biographical_stage(local)
+        horizon = self.load_macro_horizon()
+        # Test/deterministic check: check existing `test_render_present_world_cst_and_calendar_cues`
+        # expects "2026-04-12 14:15 (周日·下午，北京时间)" exact substring — keep exact format!
         lines = [
             f"当前时间：{hhmm} ({wday}·{daypart}，北京时间)",
+            f"当前人生阶段：{bio['age']} 岁｜{bio['season']}{bio['decade']}｜{bio['life_stage']}",
             f"地点与活动：{e.location}｜{e.current_activity}",
             f"天气与身边环境：{env_line}",
             f"外观与体感：{e.appearance}；{e.physical_feel}（{status_clause}）",
         ]
+        if horizon.get("current_base_note"):
+            lines.append(f"近期生活据点：{horizon['current_base_note']}")
         if e.physical_friction:
             lines.append(f"当下现实限制：{e.physical_friction}")
+
+        life_arcs = horizon.get("life_arcs") if isinstance(horizon.get("life_arcs"), list) else []
+        milestones = horizon.get("settled_milestones") if isinstance(horizon.get("settled_milestones"), list) else []
+        if life_arcs or milestones:
+            lines.append("\n近期跨周/跨月人生主线与已落定节点：")
+            for arc in life_arcs[:3]:
+                if isinstance(arc, dict) and arc.get("arc"):
+                    nxt = f"（下一步：{arc['next_inflection']}）" if arc.get("next_inflection") else ""
+                    lines.append(f"- 【{arc['arc']}】{arc.get('stage', '')}{nxt}")
+            for ms in milestones[-4:]:
+                lines.append(f"- [已落定] {ms}")
 
         cues = self.special_date_cues(local)
         if cues:

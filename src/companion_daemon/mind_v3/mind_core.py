@@ -39,6 +39,25 @@ MAX_CONCRETE_ANCHORS = 14
 MAX_LINGERING_THOUGHTS = 6
 MAX_IDIOCULTURE = 8
 MAX_SELF_NARRATIVE = 5
+MAX_STABLE_PORTRAIT = 10
+
+_CONSOLIDATION_SYSTEM_PROMPT = """你是沈知栀的内心记忆整理者（低温、客观、第一人称、防遗忘沉淀）。
+定期回顾近期一段聊天与原有长期认知，把**真正经得起几个月考验的稳定认识**沉淀下来，避免被近期 14 条流水账冲走：
+1. `stable_portrait`（最多 10 条，每条 <= 50 字）：
+   - 保留对方稳定的个人画像（姓名/称呼、所在城市、职业/专业、饮食忌口与口味偏好、作息习惯、在意或反感的雷点）；
+   - 保留两人之间真正改变距离的里程碑/相处默契；
+   - 绝不记一顿普通外卖或单次琐事；若有新变化，直接合并或覆写旧条目。
+2. `idioculture`（最多 8 条）：真正沉淀下来的共同老梗、称呼或未定白日梦。
+3. `self_narrative`（最多 5 条）：她对自己的稳定新认识。
+4. `relational_feel`：若经过这段时间相处关系温度/信任度有真实质变，用 1 句自然平实的话更新；否则填 null。
+
+只输出严格 JSON：
+{
+  "stable_portrait": ["条目1", "条目2"],
+  "idioculture": ["老梗1"],
+  "self_narrative": ["自我察觉1"],
+  "relational_feel": null
+}"""
 
 _LEADING_STAMP_RE = re.compile(r"^(?:\[\d{2}-\d{2}\s+\d{2}:\d{2}\]\s*)+")
 _CJK_NOISE_RE = re.compile(r"[的了着过吧呢嘛呀啊哦嗯哈就都也还又在把被让给和与跟\s，。！？?!；;、]")
@@ -87,6 +106,10 @@ def render_notebook(nb: LivingNotebook, *, counterpart_name: str = "对方") -> 
         f"此刻心境：{nb.current_mood}",
         f"对{rel_label}的真实感觉：{nb.relational_feel}",
     ]
+    if nb.stable_portrait:
+        lines.append("长期沉淀下来的稳定了解与相处底色（跨越几周以上，可随新经历修正）：")
+        for p in nb.stable_portrait[-MAX_STABLE_PORTRAIT:]:
+            lines.append(f"- {p}")
     if nb.concrete_anchors:
         lines.append("近期记住的具体事情（带日期原貌）：")
         for a in nb.concrete_anchors[-10:]:
@@ -643,6 +666,113 @@ class MindCore:
         if not (action.web_search_query and not (web_search_result or "").strip()):
             await self._apply_notebook_update(action, now_cst=now_cst, wakeup_kind=wakeup_kind)
         return action, tel
+
+    async def consolidate_long_term_memory(
+        self,
+        *,
+        now: datetime,
+        force: bool = False,
+    ) -> bool:
+        """Slow-cycle weekly/monthly relationship & counterpart portrait consolidation (~¥0.02/month).
+
+        Prevents early traits, boundaries, tastes, and relationship milestones from washing out
+        of the 14-item `concrete_anchors` FIFO window over 30-90+ days.
+        """
+        now_cst = to_shanghai(now) or now_shanghai()
+        meta_raw = self.store.load_kv("last_consolidation_meta")
+        meta = dict(meta_raw) if isinstance(meta_raw, dict) else {}
+        last_at = to_shanghai(meta.get("last_at"))
+        last_msg_id = int(meta.get("last_msg_id") or 0)
+
+        recent = self.store.recent_messages(limit=48)
+        new_msgs = [m for m in recent if (m.id or 0) > last_msg_id and not (m.recalled and not m.seen_before_recall)]
+        if not force:
+            days_elapsed = (now_cst - last_at).total_seconds() / 86400.0 if last_at is not None else 999.0
+            due = (days_elapsed >= 5.0 and len(new_msgs) >= 6) or (len(new_msgs) >= 14)
+            if not due:
+                return False
+        if not new_msgs and not self.notebook.concrete_anchors:
+            return False
+
+        cp = self.config.counterpart_name
+        chat_lines = "\n".join(
+            f"[{m.at.astimezone(SHANGHAI_TZ).strftime('%m-%d %H:%M')}] {'我' if m.speaker == 'self' else cp}：{m.text[:140]}"
+            for m in (new_msgs or recent)[-36:]
+        )
+        prompt = (
+            f"当前时间：{now_cst.strftime('%Y-%m-%d %H:%M')}\n\n"
+            f"【现有长期稳定画像 stable_portrait】\n"
+            + ("\n".join(f"- {x}" for x in self.notebook.stable_portrait) or "- 暂无")
+            + "\n\n【现有老梗/默契 idioculture】\n"
+            + ("\n".join(f"- {x}" for x in self.notebook.idioculture) or "- 暂无")
+            + "\n\n【现有自我认识 self_narrative】\n"
+            + ("\n".join(f"- {x}" for x in self.notebook.self_narrative) or "- 暂无")
+            + f"\n\n【当前关系感受】\n{self.notebook.relational_feel}\n\n"
+            + "【近期具体锚点】\n"
+            + ("\n".join(f"- {x}" for x in self.notebook.concrete_anchors[-12:]) or "- 暂无")
+            + "\n\n【本阶段新增聊天记录】\n"
+            + (chat_lines or "- 暂无")
+            + "\n\n请提炼真正经得起长期考验的稳定认识与关系底色，合并去重后返回严格 JSON。"
+        )
+        try:
+            raw_out, _tel = await self.llm.complete_json(
+                system_prompt=_CONSOLIDATION_SYSTEM_PROMPT,
+                user_prompt=prompt,
+                purpose="mind_v3_consolidation",
+                temperature=0.35,
+                max_tokens=700,
+            )
+        except Exception:
+            return False
+        if not isinstance(raw_out, dict):
+            return False
+
+        old_portrait = set(self.notebook.stable_portrait)
+        new_portrait = [
+            s[:64]
+            for s in (str(x).strip() for x in (raw_out.get("stable_portrait") or []))
+            if s
+        ][:MAX_STABLE_PORTRAIT]
+        if new_portrait:
+            self.notebook.stable_portrait = new_portrait
+            for item in new_portrait:
+                if item not in old_portrait:
+                    await self.memory.add_episodic(
+                        kind="consolidated_portrait",
+                        text=item,
+                        occurred_at=now_cst,
+                        known_by={"self", "user"},
+                        embed=True,
+                    )
+
+        new_idio = [
+            s[:110]
+            for s in (str(x).strip() for x in (raw_out.get("idioculture") or []))
+            if s
+        ][:MAX_IDIOCULTURE]
+        if new_idio:
+            self.notebook.idioculture = new_idio
+
+        new_self = [
+            s[:120]
+            for s in (str(x).strip() for x in (raw_out.get("self_narrative") or []))
+            if s
+        ][:MAX_SELF_NARRATIVE]
+        if new_self:
+            self.notebook.self_narrative = new_self
+
+        rel = _opt_str(raw_out.get("relational_feel"))
+        if rel:
+            self.notebook.relational_feel = rel[:180]
+
+        self.store.save_notebook(self.notebook, at=now_cst)
+        latest_id = max((m.id or 0) for m in (new_msgs or recent)) if (new_msgs or recent) else last_msg_id
+        self.store.save_kv(
+            "last_consolidation_meta",
+            {"last_at": now_cst.isoformat(), "last_msg_id": latest_id},
+            at=now_cst,
+        )
+        return True
 
 
 __all__ = [

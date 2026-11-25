@@ -853,3 +853,102 @@ async def test_wave1_dynamic_wait_mid_burst_preemption_and_self_aftermath_recall
         assert reply_target.sent[-1] == "算了刚那句当我没说，就是有点烦"
     finally:
         await rt.aclose()
+
+
+@pytest.mark.asyncio
+async def test_wave2_biographical_clock_macro_horizon_consolidation_and_bedtime_sleep_fix(
+    tmp_path: Path,
+) -> None:
+    """Verify Wave 2 long-horizon living upgrades:
+    1. Canonical biographical clock advances cleanly across semesters, winter vacation, and graduation.
+    2. Bedtime sleep fix: falling asleep at 22:58 does NOT falsely wake at 23:10!
+    3. Slow-cycle macro horizon updates on stage transition and renders inside present world.
+    4. Weekly/monthly consolidation distills durable `stable_portrait` & persists to MemoryRiver for 6D recall.
+    """
+    from companion_daemon.mind_v3.world_engine import compute_biographical_stage
+
+    # 1. Canonical biographical clock (born 2005-04-12, ECNU enrolled Sep 2024)
+    b_nov = compute_biographical_stage(datetime(2026, 11, 25, 20, 0, tzinfo=SHANGHAI_TZ))
+    b_exam = compute_biographical_stage(datetime(2026, 12, 24, 15, 0, tzinfo=SHANGHAI_TZ))
+    b_win = compute_biographical_stage(datetime(2027, 1, 20, 11, 0, tzinfo=SHANGHAI_TZ))
+    b_spr = compute_biographical_stage(datetime(2027, 2, 25, 10, 0, tzinfo=SHANGHAI_TZ))
+    b_grad = compute_biographical_stage(datetime(2028, 8, 10, 10, 0, tzinfo=SHANGHAI_TZ))
+    assert b_nov["age"] == 21 and "大三上学期" in b_nov["life_stage"]
+    assert "期末" in b_exam["life_stage"]
+    assert "寒假" in b_win["life_stage"] and "嘉兴" in b_win["life_stage"]
+    assert "大三下学期" in b_spr["life_stage"]
+    assert b_grad["age"] == 23 and "毕业后" in b_grad["life_stage"]
+
+    cfg = _make_config(tmp_path)
+    fake_llm = _FakeLLM(
+        [
+            # Call 1: advance_macro_horizon (entering winter vacation in Jiaxing)
+            {
+                "current_base_note": "浙江嘉兴老街家里与父母小书店（寒假返乡）",
+                "life_arcs": [
+                    {
+                        "arc": "寒假返乡与老街书店",
+                        "stage": "大三上期末已考完，拎箱坐高铁回嘉兴帮爸妈盘点年节新书",
+                        "next_inflection": "春节前后走亲访友，二月下旬返沪准备大三下学期",
+                    }
+                ],
+                "settled_milestones": ["2027-01 考完大三上期末考试，返乡回嘉兴过寒假"],
+            },
+            # Call 2: consolidate_long_term_memory
+            {
+                "stable_portrait": [
+                    "对方叫阿泽，在杭州做前端开发，不吃香菜，熬夜过一点易偏头痛",
+                    "平时最爱喝桂花拿铁，聊熟后喜欢一起开玩笑畅想未来",
+                ],
+                "idioculture": ["合开一家叫‘半夜不睡’的书店咖啡馆"],
+                "self_narrative": ["熟起来以后愿意主动惦记对方的作息和小习惯"],
+                "relational_feel": "聊了两个月已经很熟络自然，彼此熟悉口味和作息边界",
+            },
+        ]
+    )
+    rt = MindV3Runtime(
+        config=cfg,
+        llm=fake_llm,
+        reply_target_factory=lambda: _FakeReplyTarget(),
+        pacing_enabled=False,
+    )
+    try:
+        # 2. Bedtime sleep fix: sleeping at 22:58 stays asleep at 23:10 (never false-wakes!)
+        t_bed = datetime(2026, 11, 25, 22, 58, tzinfo=SHANGHAI_TZ)
+        rt.world.apply_self_intention("洗漱睡觉", now=t_bed)
+        assert rt.world.load_embodied().asleep is True
+        ev_2310 = await rt.world.tick(now=datetime(2026, 11, 25, 23, 10, tzinfo=SHANGHAI_TZ))
+        assert ev_2310 is None
+        assert rt.world.load_embodied().asleep is True
+
+        # 3. Macro life horizon updates cleanly and renders in present world
+        t_jan = datetime(2027, 1, 15, 11, 0, tzinfo=SHANGHAI_TZ)
+        horizon = await rt.world.advance_macro_horizon(now=t_jan, force=True)
+        assert "嘉兴" in horizon["current_base_note"]
+        assert len(horizon["life_arcs"]) == 1
+        rendered = rt.world.render_present_world(t_jan)
+        assert "寒假" in rendered
+        assert "近期跨周/跨月人生主线与已落定节点" in rendered
+        assert "2027-01 考完大三上期末考试" in rendered
+
+        # 4. Weekly/monthly consolidation distills durable portrait + writes consolidated_portrait to MemoryRiver
+        for i in range(6):
+            rt.store.add_message(
+                ChatMessage(
+                    id=None,
+                    speaker="user" if i % 2 == 0 else "self",
+                    text="我在杭州做前端，死活不吃香菜，熬夜容易偏头痛" if i == 0 else f"日常聊天第{i}句",
+                    at=datetime(2026, 11, 26, 10 + i, 0, tzinfo=SHANGHAI_TZ),
+                    platform_msg_id=f"c-{i}",
+                )
+            )
+        consolidated = await rt.mind.consolidate_long_term_memory(now=t_jan, force=False)
+        assert consolidated is True
+        assert any("不吃香菜" in p for p in rt.mind.notebook.stable_portrait)
+        assert any("半夜不睡" in x for x in rt.mind.notebook.idioculture)
+        assert any(
+            m.kind == "consolidated_portrait" and "不吃香菜" in m.text
+            for m in rt.store.all_active_memories()
+        )
+    finally:
+        await rt.aclose()

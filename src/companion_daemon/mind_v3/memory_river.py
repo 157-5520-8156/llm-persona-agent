@@ -525,8 +525,35 @@ class MemoryRiver:
             epi_scored.append((base_rel + recency_boost, rec))
 
         epi_scored.sort(key=lambda x: -x[0])
+        selected_epi_ids: set[str] = set()
         for _, rec in epi_scored[:top_k_episodic]:
+            selected_epi_ids.add(rec.mem_id)
             out.append(self.format_with_fading(rec, now_cst))
+
+        # 2b. 6-Dimensional psychological resonance over consolidated/shared runtime understandings
+        understanding_rows = [
+            rec
+            for rec in episodic_rows
+            if rec.mem_id not in selected_epi_ids
+            and rec.kind in {"consolidated_portrait", "counterpart_fact", "episodic_chat"}
+            and "user" in rec.known_by
+        ]
+        if understanding_rows:
+            try:
+                u_by_id = {rec.mem_id: rec for rec in understanding_rows}
+                ranked_u = at.score_living_understandings_resonance(
+                    [(rec.mem_id, rec.text) for rec in understanding_rows[-120:]],
+                    q,
+                    silence_gap_hours=silence_gap_hours,
+                    unresolved_texts=tuple(unresolved_texts or ()),
+                )
+                for hit in ranked_u[:2]:
+                    score_bp = int(hit.get("score_bp") or 0)
+                    uid = str(hit.get("facet") or hit.get("item_id") or "")
+                    if score_bp >= 1400 and uid in u_by_id:
+                        out.append(self.format_with_fading(u_by_id[uid], now_cst))
+            except Exception:
+                pass
 
         # 3. Read-only prehistory documents (1024d BGE-M3 dense + CJK bigram lexical fallback)
         pre_scored: list[tuple[float, EpisodicMemory]] = []
