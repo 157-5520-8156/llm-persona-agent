@@ -846,6 +846,8 @@ class WorldEngine:
 
         # 2. Circadian state & sleep/wake transitions
         just_woke_up, slept_hours = self._update_circadian(embodied, meta, local)
+        if just_woke_up:
+            meta["last_woke_up_at"] = local.isoformat()
 
         # 3. Poll fresh passive feeds when due (sleep-gated -> [] immediately if asleep)
         if self.feeds is not None:

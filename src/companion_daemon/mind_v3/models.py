@@ -164,7 +164,7 @@ class LivingNotebook:
 @dataclass(slots=True)
 class ScheduledWake:
     wake_id: str
-    kind: str  # "come_back" | "micro_followup"
+    kind: str  # "come_back" | "micro_followup" | "aftermath"
     due_at: datetime
     note: str
     messages: list[str] = field(default_factory=list)
@@ -183,10 +183,12 @@ class MindAction:
     web_search_query: str | None = None
     poke: bool = False
     recall_own_last: bool = False
+    wait_for_more: bool = False
     come_back_minutes: int | None = None
     come_back_note: str | None = None
     micro_followup: str | None = None
     micro_followup_seconds: int | None = None
+    aftermath_seconds: int | None = None
     collect_sticker_note: str | None = None
     life_intention: str | None = None
     notebook_update: dict[str, Any] = field(default_factory=dict)

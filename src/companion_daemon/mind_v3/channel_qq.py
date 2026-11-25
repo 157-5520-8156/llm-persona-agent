@@ -546,11 +546,19 @@ class QQChannelPlugin:
         reply_to_platform_id: str = "",
         latest_user_attachment: str = "",
         embodied: EmbodiedState | None = None,
+        should_preempt: Callable[[], bool] | None = None,
     ) -> list[str]:
         """Deliver a MindAction via OneBot/NapCat, persisting outbound state cleanly."""
         delivered: list[str] = []
         now_local = now.astimezone(SHANGHAI_TZ)
         target = self._build_reply_target()
+        preempted = False
+
+        def _is_preempted() -> bool:
+            return bool(should_preempt is not None and should_preempt())
+
+        if _is_preempted():
+            return delivered
 
         # 1. Collect user sticker if she chose to save it
         if action.collect_sticker_note and action.collect_sticker_note.strip() and latest_user_attachment:
@@ -635,10 +643,18 @@ class QQChannelPlugin:
 
             cumulative_delay = 0.0
             for idx, bubble in enumerate(clean_messages):
+                if _is_preempted():
+                    preempted = True
+                    logger.info("Mid-burst preemption before bubble #%d; stopping stale bubbles", idx)
+                    break
                 delay = delays[idx]
                 if delay > 0:
                     await asyncio.sleep(delay)
                     cumulative_delay += delay
+                    if _is_preempted():
+                        preempted = True
+                        logger.info("Mid-burst preemption after pacing wait before bubble #%d", idx)
+                        break
                 try:
                     resp = await target.reply(content=bubble)
                     platform_id = _extract_platform_msg_id(resp)
@@ -656,6 +672,10 @@ class QQChannelPlugin:
                     delivered.append(f"message:{platform_id or idx}:{bubble[:32]}")
                 except Exception as exc:
                     logger.warning("Failed sending QQ bubble #%d: %s", idx, exc)
+
+        if preempted or _is_preempted():
+            # Counterpart interjected mid-delivery: drop trailing sticker/voice/photo/followups cleanly
+            return delivered
 
         # 6. Sticker (meme vault image or qq-face:N)
         if action.sticker and str(action.sticker).strip():
@@ -805,5 +825,26 @@ class QQChannelPlugin:
             )
             self.store.schedule_wake(wake)
             delivered.append(f"micro_followup:{clamped_secs}s")
+
+        # 11. Optional 25-110s post-send self-expression aftermath (strictly inside QQ 120s recall window)
+        if action.aftermath_seconds is not None and any(
+            item.startswith(("message:", "voice:", "photo:")) for item in delivered
+        ):
+            try:
+                clamped_aft = max(25, min(110, int(action.aftermath_seconds)))
+            except (TypeError, ValueError):
+                clamped_aft = 55
+            last_text = clean_messages[-1] if clean_messages else (action.voice_text or action.photo_scene or "")
+            wake = ScheduledWake(
+                wake_id=f"aft-{uuid4().hex[:10]}",
+                kind="aftermath",
+                due_at=now_local + timedelta(seconds=clamped_aft),
+                note=str(last_text).strip()[:80],
+                messages=[],
+                created_after_msg_id=self.store.latest_message_id(),
+                status="pending",
+            )
+            self.store.schedule_wake(wake)
+            delivered.append(f"aftermath:{clamped_aft}s")
 
         return delivered

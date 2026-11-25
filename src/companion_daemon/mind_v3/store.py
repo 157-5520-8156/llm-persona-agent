@@ -558,10 +558,11 @@ class MindV3Store:
             )
 
     def cancel_pending_micro_followups(self) -> int:
-        """Deterministic cancellation of pending 10-45s afterthoughts when counterpart interjects."""
+        """Deterministic cancellation of pending 10-45s micro_followup & 25-110s aftermath wakes on interjection."""
         with self._lock:
             cur = self._conn.execute(
-                "UPDATE scheduled_wakes SET status='cancelled' WHERE status='pending' AND kind='micro_followup'"
+                "UPDATE scheduled_wakes SET status='cancelled' "
+                "WHERE status='pending' AND kind IN ('micro_followup', 'aftermath')"
             )
             return int(cur.rowcount or 0)
 

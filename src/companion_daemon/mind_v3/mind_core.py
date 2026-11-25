@@ -70,10 +70,12 @@ _QQ_AFFORDANCES_TEMPLATE = """可用手机 QQ 动作（⚠️以下动作全部�
 - web_search_query: 可选想临时查一下现实公开信息的关键词（如影讯/天气/书名/冷知识，查完会立刻把结果递回给你再决定怎么说；否则 null）
 - poke: 布尔值，想在 QQ 顺手拍一拍/戳一戳{counterpart_name}时填 true，否则 false
 - recall_own_last: 布尔值，刚发错字/口误/不好意思想撤回自己刚发的上一条 QQ 时填 true，否则 false
+- wait_for_more: 布尔值，如果对方的话明显只说了一半（例如“诶跟你说个事”“刚发了图还没配字”），你直觉他紧接着还在打下一句、想先安静等他说完再答，填 true（同时 messages 填 []），否则 false
 - come_back_minutes: 可选整数，如果现在忙/上课/在路上/还没想好，打算多少分钟后再回来找{counterpart_name}补聊（否则 null）
 - come_back_note: 可选简短备忘，记下待会儿回来想聊什么（否则 null）
 - micro_followup: 可选发完 QQ 气泡十几秒后突然想起补一句的短话（否则 null）
 - micro_followup_seconds: 可选整数（10~45 秒），控制 micro_followup 隔几秒补发（否则 null）
+- aftermath_seconds: 可选整数（25~110 秒），仅在你刚发出一句有点冲、嘴硬、敏感或突然不好意思的话时填（仍在 QQ 2 分钟撤回窗内），几十秒后对方若还没回你会回头看一眼决定要不要撤回或找补；普通闲聊填 null
 - collect_sticker_note: 可选看到{counterpart_name}发了很好玩的表情包想顺手偷图收藏时记一句备注（否则 null）
 - life_intention: 可选一句简短中文，写下你此刻现实生活里决定去做的行动或对身边人/微信群的回应（如“答应周祺周五一起去吃黄鱼面”“去食堂吃晚饭”“换件外套出门去愚园路逛书店”“在老友群里回陈嘉禾”“有点困了准备洗漱睡觉”），若继续当前状态填 null"""
 
@@ -179,10 +181,12 @@ def build_static_character_prefix(
   "web_search_query": null,
   "poke": false,
   "recall_own_last": false,
+  "wait_for_more": false,
   "come_back_minutes": null,
   "come_back_note": null,
   "micro_followup": null,
   "micro_followup_seconds": null,
+  "aftermath_seconds": null,
   "collect_sticker_note": null,
   "life_intention": null,
   "notebook_update": {{
@@ -252,12 +256,14 @@ def parse_mind_action(raw: dict[str, Any]) -> MindAction:
         web_search_query=_opt_str(data.get("web_search_query")),
         poke=_opt_bool(data.get("poke", False)),
         recall_own_last=_opt_bool(data.get("recall_own_last", False)),
+        wait_for_more=_opt_bool(data.get("wait_for_more", False)),
         come_back_minutes=_opt_int(data.get("come_back_minutes"), min_val=1, max_val=1440),
         come_back_note=_opt_str(data.get("come_back_note")),
         micro_followup=_opt_str(data.get("micro_followup")),
         micro_followup_seconds=_opt_int(
             data.get("micro_followup_seconds"), min_val=5, max_val=180
         ),
+        aftermath_seconds=_opt_int(data.get("aftermath_seconds"), min_val=25, max_val=110),
         collect_sticker_note=_opt_str(data.get("collect_sticker_note")),
         life_intention=_opt_str(data.get("life_intention")),
         notebook_update=notebook_update,
@@ -447,6 +453,37 @@ class MindCore:
                 "【此刻唤醒情境】\n"
                 f"你之前记着待会儿回来找{cp}补聊的时间差不多到了。看眼此刻的处境、手头状态和聊天窗口，"
                 "如果还想接着聊就自然开口，如果已经聊过了或此刻不想打扰就把 messages 设为 []。"
+            )
+        elif "self_aftermath" in wk:
+            sections.append(
+                "【此刻唤醒情境】\n"
+                f"你几十秒前刚发出去一句有点在意的话（见上方 QQ 记录末尾），{cp}目前还没回，现在仍在 QQ 2 分钟撤回窗内。"
+                "回看一眼自己刚发的字：觉得发都发了没什么大不了，就把 messages 设为 [] 保持沉默；"
+                "如果越看越觉得太冲、口误或突然不好意思，可以填 recall_own_last: true 撤回，或者自然补一两句找补（绝不要再重复设置 aftermath_seconds）。"
+            )
+        elif "spontaneous_resonance" in wk:
+            spark_line = f"触发你的瞬间：{query_hint.strip()}\n" if (query_hint or "").strip() else ""
+            sections.append(
+                "【此刻唤醒情境】\n"
+                f"{spark_line}"
+                "你刚刚在日常里触景生情，被某个真实细节勾起了联想或心里挂着的事（绝非机械定时打招呼）。"
+                "按此刻真实的兴致与分寸决定：想自己消化或去做点什么就写进 life_intention 并保持 messages 为 []；"
+                f"如果此刻真心想拿手机给{cp}发 QQ 分享、吐槽或顺口冒个泡就自然发 messages"
+                f"（记住凡标着「尚未向{cp}提过」「私下未提」的事对方并不知道前情，要像真人一样把背景交代清楚），绝不要错把对身边人说的话发进 QQ。"
+            )
+        elif "prospective_reminder" in wk:
+            spark_line = f"脑海里浮现的记挂：{query_hint.strip()}\n" if (query_hint or "").strip() else ""
+            sections.append(
+                "【此刻唤醒情境】\n"
+                f"{spark_line}"
+                f"你之前记挂的一件事正好到了时间节点。如果此刻真心想顺口问候或提一句{cp}，就自然发 messages；觉得不必打扰就把 messages 设为 []。"
+            )
+        elif "circadian_wake" in wk or "circadian_winddown" in wk:
+            phase_txt = "刚睡醒的清晨节点" if "wake" in wk else "夜深泛困、准备收尾一天的节点"
+            sections.append(
+                "【此刻唤醒情境】\n"
+                f"现在是你{phase_txt}。感受一下此刻真实的身体状态、心情和今日安排，把接下来自己想做的事写进 life_intention（例如洗漱出门或洗漱睡觉）；"
+                f"只有此刻真心想跟手机另一头的{cp}说句话时才填 messages，否则把 messages 设为 [] 安心过自己的生活。"
             )
         elif "world_event" in wk:
             sections.append(

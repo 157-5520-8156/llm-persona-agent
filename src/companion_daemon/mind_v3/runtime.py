@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
+import hashlib
 import inspect
 import logging
+import re
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -21,7 +23,7 @@ from .channel_qq import _BILIBILI_BV_RE, QQChannelPlugin
 from .config import MindV3Config, load_mind_v3_config
 from .media_plugin import MediaPlugin
 from .memory_river import _cjk_bigrams
-from .models import SHANGHAI_TZ, ChatMessage, MindAction, WorldEvent, now_shanghai
+from .models import SHANGHAI_TZ, ChatMessage, MindAction, WorldEvent, now_shanghai, to_shanghai
 from .store import MindV3Store
 
 if TYPE_CHECKING:
@@ -32,6 +34,14 @@ if TYPE_CHECKING:
     from .world_engine import WorldEngine
 
 logger = logging.getLogger(__name__)
+
+# Conversational cliffhangers / lead-ins where counterpart is likely still typing the next bubble
+_INCOMPLETE_LEADIN_RE = re.compile(
+    r"^(?:(?:诶|哎|唉|哎呀|对了|话说|那个)[\s，,]*){0,2}"
+    r"(?:诶|哎|唉|哎呀|对了|话说|跟你说|跟你说个事|给你看|等等|等下|等会儿|等我一下|先别|先等|你猜|猜猜|你猜怎么着|卧槽|我靠|不是|刚刚|我刚|听我说|有个事|我有个事)"
+    r"[\s!！?？~～…\.。]*$"
+)
+_TRAILING_CLIFFHANGER_SUFFIXES = ("…", "...", "——", "—", "，", "、", ":", "：")
 
 
 class MindV3Runtime:
@@ -101,6 +111,7 @@ class MindV3Runtime:
 
         self._turn_lock = asyncio.Lock()
         self._ingress_buffer: list[ChatMessage] = []
+        self._ingress_epoch: int = 0
         self._coalesce_task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
         self._scheduler_task: asyncio.Task[None] | None = None
@@ -109,6 +120,7 @@ class MindV3Runtime:
         self._last_wake_check_at: datetime | None = None
         self._last_world_tick_at: datetime | None = None
         self._last_checkin_at: datetime | None = None
+        self._last_organic_trigger_at: datetime | None = None
 
     # -------------------- OneBot Event Ingress & Coalescing --------------------
     async def ingest_onebot_event(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -138,7 +150,8 @@ class MindV3Runtime:
             if msg.platform_msg_id and self.store.message_exists_by_platform_id(msg.platform_msg_id):
                 return {"accepted": False, "reason": "duplicate", "platform_msg_id": msg.platform_msg_id}
 
-            # User interjected: deterministically cancel any pending 10-45s micro_followup wakes.
+            # User interjected: bump ingress epoch (preempts in-flight stale turns/bubbles) & cancel pending wakes.
+            self._ingress_epoch += 1
             self.store.cancel_pending_micro_followups()
             self.store.add_message(msg)
 
@@ -157,10 +170,28 @@ class MindV3Runtime:
 
         return {"accepted": False, "reason": "unsupported_kind"}
 
+    def _compute_coalesce_delay(self, burst: list[ChatMessage]) -> float:
+        """Adaptive wait-for-more debounce: wait longer on lead-ins, cliffhangers, or captionless images."""
+        base = max(0.0, float(self.config.ingress_coalesce_seconds))
+        wait_more = max(base, float(getattr(self.config, "ingress_wait_more_seconds", 4.5)))
+        if not burst or base <= 0.0:
+            return base
+        last = burst[-1]
+        text = (last.text or "").strip()
+        if not text:
+            return wait_more
+        if last.modality in {"image", "sticker"} and text in {"[发来一张图片]", "[发来一个表情包]"}:
+            return wait_more
+        if _INCOMPLETE_LEADIN_RE.match(text):
+            return wait_more
+        if text.endswith(_TRAILING_CLIFFHANGER_SUFFIXES) and len(text) <= 36:
+            return wait_more
+        return base
+
     def _schedule_coalesce_flush(self) -> None:
         if self._coalesce_task is not None and not self._coalesce_task.done():
             self._coalesce_task.cancel()
-        delay = max(0.0, float(self.config.ingress_coalesce_seconds))
+        delay = self._compute_coalesce_delay(self._ingress_buffer)
         self._coalesce_task = asyncio.create_task(self._coalesce_and_dispatch(delay))
 
     async def _coalesce_and_dispatch(self, delay: float) -> None:
@@ -205,7 +236,8 @@ class MindV3Runtime:
 
         turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
         async with self._turn_lock:
-            # Ensure all burst messages exist in SQLite store and cancel pending micro-followups.
+            turn_epoch = self._ingress_epoch
+            # Ensure all burst messages exist in SQLite store and cancel pending ephemeral wakes.
             self.store.cancel_pending_micro_followups()
             for m in messages:
                 if m.id is None:
@@ -293,19 +325,49 @@ class MindV3Runtime:
             if max_seen_id > prev_seen_id:
                 self.store.save_kv("last_processed_user_msg_id", max_seen_id, at=turn_now)
 
+            # Mid-turn preemption: if counterpart sent newer messages while LLM was thinking, drop stale reply!
+            if self._ingress_epoch > turn_epoch:
+                logger.info(
+                    "Preempted stale outbound turn (epoch %d -> %d); yielding to newer inbound messages",
+                    turn_epoch,
+                    self._ingress_epoch,
+                )
+                return action
+
+            # Explicit yield (`wait_for_more`): stay quiet while counterpart finishes typing their thought
+            if (
+                action.wait_for_more
+                and not action.messages
+                and not action.voice_text
+                and not action.sticker
+                and not action.photo_scene
+            ):
+                await self._reconcile_world_from_action(action, now=turn_now)
+                return action
+
             reply_to_platform_id = next(
                 (m.platform_msg_id for m in reversed(messages) if m.platform_msg_id),
                 "",
             )
             embodied = self.world.load_embodied()
-            await self.qq.deliver_action(
+            delivered = await self.qq.deliver_action(
                 action,
                 now=turn_now,
                 reply_to_platform_id=reply_to_platform_id,
                 latest_user_attachment=latest_user_attachment,
                 embodied=embodied,
+                should_preempt=lambda: self._ingress_epoch > turn_epoch,
             )
-            self._sync_shared_events_from_outbound(action)
+            if self._ingress_epoch == turn_epoch:
+                self._sync_shared_events_from_outbound(action)
+            elif delivered:
+                sent_bubbles = [
+                    item.split(":", 2)[2]
+                    for item in delivered
+                    if item.startswith("message:") and item.count(":") >= 2
+                ]
+                if sent_bubbles:
+                    self._sync_shared_events_from_outbound(MindAction(messages=sent_bubbles))
             await self._reconcile_world_from_action(action, now=turn_now)
             return action
 
@@ -354,8 +416,10 @@ class MindV3Runtime:
                 or action.voice_text
                 or action.photo_scene
                 or action.poke
+                or action.recall_own_last
                 or action.come_back_minutes
                 or action.micro_followup
+                or action.aftermath_seconds
             )
             if has_outbound:
                 await self.qq.deliver_action(
@@ -368,6 +432,36 @@ class MindV3Runtime:
             await self._reconcile_world_from_action(action, now=turn_now)
             self._last_checkin_at = turn_now
             return action
+
+    # -------------------- Endogenous Organic Triggers (Replaces Hourly Polling!) --------------------
+    def _claim_organic_dedupe(self, key: str, *, now: datetime, ttl_hours: float = 24.0) -> bool:
+        """Atomically record a trigger dedupe key in kv_state; returns False if recently fired."""
+        raw = self.store.load_kv("organic_wake_dedupe")
+        table: dict[str, str] = dict(raw) if isinstance(raw, dict) else {}
+        cutoff = now - timedelta(hours=36.0)
+        cleaned: dict[str, str] = {}
+        for k, ts_raw in table.items():
+            dt = to_shanghai(ts_raw)
+            if dt is not None and dt >= cutoff:
+                cleaned[str(k)] = dt.isoformat()
+        prev = to_shanghai(cleaned.get(key))
+        if prev is not None and (now - prev).total_seconds() < ttl_hours * 3600.0:
+            return False
+        cleaned[key] = now.astimezone(SHANGHAI_TZ).isoformat()
+        if len(cleaned) > 120:
+            ordered = sorted(cleaned.items(), key=lambda kv: kv[1])
+            cleaned = dict(ordered[-120:])
+        self.store.save_kv("organic_wake_dedupe", cleaned, at=now)
+        return True
+
+    def _silence_gap_hours(self, now: datetime) -> float:
+        recent = self.store.recent_messages(limit=3)
+        if not recent:
+            return 0.0
+        prior = [m for m in recent if m.at <= now]
+        if not prior:
+            return 0.0
+        return max(0.0, (now - prior[-1].at).total_seconds() / 3600.0)
 
     async def run_world_tick(self, *, now: datetime | None = None) -> WorldEvent | None:
         """Run one independent WorldEngine tick and close the World -> MemoryRiver -> Mind loop."""
@@ -391,8 +485,11 @@ class MindV3Runtime:
                 except Exception as exc:
                     logger.warning("Failed persisting WorldEvent into MemoryRiver: %s", exc)
 
-        # Wire #4: Immediately wake MindCore to digest causal external events while awake
-        if ev.causal_weight == "causal" and not self.world.load_embodied().asleep:
+        if self.world.load_embodied().asleep:
+            return ev
+
+        # Wire #4a: Immediately wake MindCore to digest causal external events while awake
+        if ev.causal_weight == "causal":
             try:
                 await self.run_living_checkin(
                     now=turn_now,
@@ -401,8 +498,146 @@ class MindV3Runtime:
                 )
             except Exception as exc:
                 logger.warning("Immediate world_event digest failed: %s", exc)
+            return ev
+
+        # Wire #4b: 0ms 6D CCRT / idioculture / lingering-thought resonance check on ambient events!
+        if hasattr(self.memory, "detect_organic_resonance"):
+            nb = self.store.load_notebook()
+            spark = self.memory.detect_organic_resonance(
+                ev.summary,
+                now=turn_now,
+                silence_gap_hours=self._silence_gap_hours(turn_now),
+                lingering_thoughts=nb.lingering_thoughts,
+                idioculture=nb.idioculture,
+            )
+            if spark and self._claim_organic_dedupe(str(spark["dedupe_key"]), now=turn_now, ttl_hours=12.0):
+                try:
+                    await self.run_living_checkin(
+                        now=turn_now,
+                        hint=str(spark["spark"]),
+                        wakeup_kind="spontaneous_resonance",
+                    )
+                except Exception as exc:
+                    logger.warning("Ambient organic resonance wakeup failed: %s", exc)
 
         return ev
+
+    async def run_organic_triggers(self, *, now: datetime | None = None) -> str | None:
+        """0ms pure-CPU endogenous wakeup scanner (replaces blind hourly living_checkin polling).
+
+        Wakes MindCore ONLY when a genuine human motivation fires:
+        1. Morning circadian wake transition (once per calendar morning)
+        2. Prospective countdown entering pre-event (15-75m) or post-event (20-120m) window
+        3. Fresh unseen passive feed item hitting 6D CCRT / idioculture / lingering-thought / shared chat
+        4. Late-night drowsiness transition (once per night so she winds down/sleeps organically)
+        5. Prolonged unresolved silence (>=18h) triggering 6D CCRT rumination
+        """
+        turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        self._last_organic_trigger_at = turn_now
+        embodied = self.world.load_embodied()
+        if embodied.asleep:
+            return None
+
+        # 1. Morning wake transition (once per calendar day within 90m of waking)
+        world_meta = self.store.load_kv("world_meta")
+        if isinstance(world_meta, dict):
+            woke_at = to_shanghai(world_meta.get("last_woke_up_at"))
+            if woke_at is not None and 0.0 <= (turn_now - woke_at).total_seconds() <= 5400.0:
+                wake_key = f"circadian_wake:{turn_now.date().isoformat()}"
+                if self._claim_organic_dedupe(wake_key, now=turn_now, ttl_hours=18.0):
+                    await self.run_living_checkin(
+                        now=turn_now,
+                        hint="早上刚醒来，新的一天刚开始。",
+                        wakeup_kind="circadian_wake",
+                    )
+                    return "circadian_wake"
+
+        # 2. Prospective countdown triggers (pre-event / post-event)
+        if hasattr(self.memory, "prospective_trigger_candidates"):
+            for cand in self.memory.prospective_trigger_candidates(turn_now):
+                if self._claim_organic_dedupe(cand["dedupe_key"], now=turn_now, ttl_hours=24.0):
+                    await self.run_living_checkin(
+                        now=turn_now,
+                        hint=cand["hint"],
+                        wakeup_kind="prospective_reminder",
+                    )
+                    return "prospective_reminder"
+
+        nb = self.store.load_notebook()
+        silence_h = self._silence_gap_hours(turn_now)
+
+        # 3. Fresh unseen passive feed items -> 0ms 6D CCRT & shared-memory 触景生情 scan
+        if hasattr(self.memory, "detect_organic_resonance") and hasattr(self.world, "get_passive_feed"):
+            feed_items = self.world.get_passive_feed()
+            if feed_items:
+                scanned_raw = self.store.load_kv("scanned_passive_feed")
+                scanned = list(scanned_raw) if isinstance(scanned_raw, list) else []
+                scanned_set = set(scanned)
+                best_spark: dict[str, Any] | None = None
+                newly_scanned: list[str] = []
+                for item in feed_items[:12]:
+                    h = hashlib.sha1(item.encode("utf-8")).hexdigest()[:12]
+                    if h in scanned_set:
+                        continue
+                    newly_scanned.append(h)
+                    spark = self.memory.detect_organic_resonance(
+                        item,
+                        now=turn_now,
+                        silence_gap_hours=silence_h,
+                        lingering_thoughts=nb.lingering_thoughts,
+                        idioculture=nb.idioculture,
+                    )
+                    if spark and (best_spark is None or int(spark["score"]) > int(best_spark["score"])):
+                        best_spark = spark
+                if newly_scanned:
+                    self.store.save_kv("scanned_passive_feed", (scanned + newly_scanned)[-80:], at=turn_now)
+                if best_spark and self._claim_organic_dedupe(
+                    str(best_spark["dedupe_key"]), now=turn_now, ttl_hours=18.0
+                ):
+                    await self.run_living_checkin(
+                        now=turn_now,
+                        hint=str(best_spark["spark"]),
+                        wakeup_kind="spontaneous_resonance",
+                    )
+                    return "spontaneous_resonance"
+
+        # 4. Late-night drowsiness transition (once per night -> natural winddown / self-chosen sleep)
+        is_late_drowsy = embodied.awake_hours >= 15.5 or (
+            (turn_now.hour >= 23 or turn_now.hour < 4) and embodied.awake_hours >= 13.0
+        )
+        if is_late_drowsy:
+            night_date = (
+                (turn_now - timedelta(days=1)).date().isoformat()
+                if turn_now.hour < 6
+                else turn_now.date().isoformat()
+            )
+            wind_key = f"circadian_winddown:{night_date}"
+            if self._claim_organic_dedupe(wind_key, now=turn_now, ttl_hours=18.0):
+                await self.run_living_checkin(
+                    now=turn_now,
+                    hint="夜深了有点犯困，准备慢慢收尾这一天。",
+                    wakeup_kind="circadian_winddown",
+                )
+                return "circadian_winddown"
+
+        # 5. Prolonged unresolved silence (>=18h) -> 6D CCRT rumination
+        if silence_h >= 18.0 and nb.lingering_thoughts and hasattr(self.memory, "detect_organic_resonance"):
+            spark = self.memory.detect_organic_resonance(
+                "",
+                now=turn_now,
+                silence_gap_hours=silence_h,
+                lingering_thoughts=nb.lingering_thoughts,
+                idioculture=nb.idioculture,
+            )
+            if spark and self._claim_organic_dedupe(str(spark["dedupe_key"]), now=turn_now, ttl_hours=12.0):
+                await self.run_living_checkin(
+                    now=turn_now,
+                    hint=str(spark["spark"]),
+                    wakeup_kind="spontaneous_resonance",
+                )
+                return "spontaneous_resonance"
+
+        return None
 
     async def process_due_wakes(self, *, now: datetime | None = None) -> int:
         """Fire due micro_followup and come_back wakes deterministically."""
@@ -430,6 +665,20 @@ class MindV3Runtime:
                         fired += 1
                 else:
                     self.store.mark_wake_status(wake.wake_id, "cancelled")
+            elif wake.kind == "aftermath":
+                if self.store.latest_message_id() != wake.created_after_msg_id:
+                    self.store.mark_wake_status(wake.wake_id, "cancelled")
+                    continue
+                if self.world.load_embodied().asleep:
+                    self.store.mark_wake_status(wake.wake_id, "cancelled")
+                    continue
+                self.store.mark_wake_status(wake.wake_id, "fired")
+                await self.run_living_checkin(
+                    now=turn_now,
+                    hint=wake.note,
+                    wakeup_kind="self_aftermath",
+                )
+                fired += 1
             elif wake.kind == "come_back":
                 if self.world.load_embodied().asleep:
                     # Wait until she is awake before firing deferred come_back thoughts.
@@ -598,9 +847,9 @@ class MindV3Runtime:
             self.store.close()
 
     async def _scheduler_loop(self) -> None:
-        # Warm up initial weather & embodied world state on the first 5s beat instead of waiting 10m.
+        # Warm up initial weather & embodied world state on the first 5s beat instead of waiting 15m.
         last_world_tick = 0.0
-        last_checkin = time.monotonic()
+        last_organic_scan = 0.0
         while not self._stop_event.is_set():
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=5.0)
@@ -623,12 +872,13 @@ class MindV3Runtime:
                 except Exception:
                     logger.exception("Scheduler run_world_tick error")
 
-            if mono - last_checkin >= float(self.config.living_checkin_interval_seconds):
-                last_checkin = mono
+            # Endogenous 0ms trigger scan replaces blind hourly living_checkin polling!
+            if mono - last_organic_scan >= float(self.config.organic_trigger_interval_seconds):
+                last_organic_scan = mono
                 try:
-                    await self.run_living_checkin(now=now)
+                    await self.run_organic_triggers(now=now)
                 except Exception:
-                    logger.exception("Scheduler run_living_checkin error")
+                    logger.exception("Scheduler run_organic_triggers error")
 
     # -------------------- Observability Snapshots --------------------
     def health_snapshot(self) -> dict[str, Any]:
@@ -652,6 +902,10 @@ class MindV3Runtime:
                 "last_wake_check_at": self._last_wake_check_at.isoformat() if self._last_wake_check_at else None,
                 "last_world_tick_at": self._last_world_tick_at.isoformat() if self._last_world_tick_at else None,
                 "last_checkin_at": self._last_checkin_at.isoformat() if self._last_checkin_at else None,
+                "last_organic_trigger_at": (
+                    self._last_organic_trigger_at.isoformat() if self._last_organic_trigger_at else None
+                ),
+                "hourly_polling_disabled": True,
                 "pending_wakes": len(self.store.pending_wakes()),
             },
             "usage_24h": self.store.usage_summary(hours=24.0),

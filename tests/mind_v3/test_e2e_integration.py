@@ -11,7 +11,14 @@ import pytest
 from companion_daemon.mind_v3.app import create_mind_v3_app
 from companion_daemon.mind_v3.config import MindV3Config, REPO_ROOT
 from companion_daemon.mind_v3.critic_audit import audit_plumbing_health, build_raw_life_slice
-from companion_daemon.mind_v3.models import SHANGHAI_TZ, CallTelemetry, ChatMessage, WorldEvent, now_shanghai
+from companion_daemon.mind_v3.models import (
+    SHANGHAI_TZ,
+    CallTelemetry,
+    ChatMessage,
+    MindAction,
+    WorldEvent,
+    now_shanghai,
+)
 from companion_daemon.mind_v3.runtime import MindV3Runtime
 from companion_daemon.mind_v3.store import MindV3Store
 
@@ -62,6 +69,7 @@ class _FakeLLM:
 class _FakeReplyTarget:
     def __init__(self) -> None:
         self.sent: list[str] = []
+        self.recalled: list[str] = []
 
     async def reply(self, *, content: str, **kwargs: Any) -> dict[str, Any]:
         self.sent.append(content)
@@ -74,6 +82,7 @@ class _FakeReplyTarget:
         return {"status": "ok", "retcode": 0}
 
     async def delete_msg(self, message_id: str) -> dict[str, Any]:
+        self.recalled.append(message_id)
         return {"status": "ok", "retcode": 0}
 
     async def send_image(self, image: Any) -> dict[str, Any]:
@@ -648,5 +657,187 @@ async def test_addressee_isolation_and_outbound_unshared_tom_tagging(tmp_path: P
         )
         assert rt.store.recent_world_events(limit=5)[-1].shared_with_user is True
         assert all("·私下未提]" not in x for x in rt.mind.notebook.concrete_anchors)
+    finally:
+        await rt.aclose()
+
+
+@pytest.mark.asyncio
+async def test_wave1_organic_triggers_replace_hourly_polling_with_zero_noise_and_6d_resonance(
+    tmp_path: Path,
+) -> None:
+    """Verify blind hourly polling is replaced by 0ms organic triggers:
+    - Quiet unrelated feed -> 0 LLM calls!
+    - Fresh feed item echoing shared idioculture -> triggers `spontaneous_resonance` ONCE (deduped!)
+    - Prospective countdown entering pre-window -> triggers `prospective_reminder` ONCE
+    - Prolonged >=18h silence + lingering thought -> triggers 6D CCRT rumination
+    - Late-night drowsiness -> triggers `circadian_winddown` ONCE
+    """
+    cfg = _make_config(tmp_path)
+    fake_llm = _FakeLLM(
+        [
+            {"inner_thought": "刷到这个猫猫咖啡馆视频笑死，顺手甩一句", "messages": ["刚刷到个超级像咱俩吐槽过那家店的猫"], "notebook_update": {}},
+            {"inner_thought": "答辩快到了，顺口祝个顺利", "messages": ["快到答辩点了，别紧张"], "notebook_update": {}},
+            {"inner_thought": "太晚了眼皮打架，先洗漱睡了", "messages": [], "life_intention": "洗漱睡觉", "notebook_update": {}},
+            {"inner_thought": "安静了快一天心里还悬着那件事", "messages": [], "notebook_update": {}},
+        ]
+    )
+    reply_target = _FakeReplyTarget()
+    rt = MindV3Runtime(
+        config=cfg,
+        llm=fake_llm,
+        reply_target_factory=lambda: reply_target,
+        pacing_enabled=False,
+    )
+    try:
+        assert rt.health_snapshot()["scheduler"]["hourly_polling_disabled"] is True
+        t0 = datetime(2026, 11, 26, 14, 0, tzinfo=SHANGHAI_TZ)
+        # 1. Mundane unrelated passive feed -> 0 LLM calls!
+        rt.world.set_passive_feed(["[新闻] 某地高速公路例行养护公告"])
+        assert await rt.run_organic_triggers(now=t0) is None
+        assert len(fake_llm.calls) == 0
+
+        # 2. Fresh passive feed echoing shared idioculture -> triggers `spontaneous_resonance` ONCE & dedupes!
+        rt.mind.notebook.idioculture.append("吐槽过愚园路那家高冷橘猫咖啡馆")
+        rt.store.save_notebook(rt.mind.notebook, at=t0)
+        rt.world.set_passive_feed(["[B站热门] 探店上海愚园路高冷橘猫咖啡馆老板爆笑日常"])
+        kind1 = await rt.run_organic_triggers(now=t0 + timedelta(minutes=5))
+        assert kind1 == "spontaneous_resonance"
+        assert fake_llm.calls[-1]["purpose"] == "mind_v3_spontaneous_resonance"
+        assert "触发你的瞬间" in fake_llm.calls[-1]["user_prompt"]
+        # Re-running immediately with same feed -> deduped (0 extra calls!)
+        assert await rt.run_organic_triggers(now=t0 + timedelta(minutes=10)) is None
+        assert len(fake_llm.calls) == 1
+
+        # 3. Prospective countdown pre-window (45m before defense) -> `prospective_reminder` ONCE!
+        defense_at = datetime(2026, 11, 26, 15, 0, tzinfo=SHANGHAI_TZ)
+        await rt.memory.add_episodic(
+            kind="counterpart_fact",
+            text="对方下午三点大四开题答辩",
+            occurred_at=t0 - timedelta(days=1),
+            known_by={"self", "user"},
+            prospective_at=defense_at,
+            embed=False,
+        )
+        kind2 = await rt.run_organic_triggers(now=datetime(2026, 11, 26, 14, 15, tzinfo=SHANGHAI_TZ))
+        assert kind2 == "prospective_reminder"
+        assert fake_llm.calls[-1]["purpose"] == "mind_v3_prospective_reminder"
+        assert await rt.run_organic_triggers(now=datetime(2026, 11, 26, 14, 25, tzinfo=SHANGHAI_TZ)) is None
+
+        # 4. Late-night drowsiness -> `circadian_winddown` ONCE & honors self-chosen sleep
+        emb = rt.world.load_embodied()
+        emb.awake_hours = 16.0
+        emb.asleep = False
+        rt.world.save_embodied(emb)
+        kind3 = await rt.run_organic_triggers(now=datetime(2026, 11, 26, 23, 30, tzinfo=SHANGHAI_TZ))
+        assert kind3 == "circadian_winddown"
+        assert rt.world.load_embodied().asleep is True
+
+        # 5. Prolonged >=18h silence + lingering thought -> 6D CCRT rumination (when awake)
+        emb2 = rt.world.load_embodied()
+        emb2.asleep = False
+        emb2.awake_hours = 4.0
+        rt.world.save_embodied(emb2)
+        rt.mind.notebook.lingering_thoughts.append("总觉得自己没把话说透，心里有点委屈又拉不下脸先问")
+        rt.store.save_notebook(rt.mind.notebook, at=datetime(2026, 11, 27, 12, 0, tzinfo=SHANGHAI_TZ))
+        kind4 = await rt.run_organic_triggers(now=datetime(2026, 11, 27, 14, 0, tzinfo=SHANGHAI_TZ))
+        assert kind4 == "spontaneous_resonance"
+    finally:
+        await rt.aclose()
+
+
+@pytest.mark.asyncio
+async def test_wave1_dynamic_wait_mid_burst_preemption_and_self_aftermath_recall(
+    tmp_path: Path,
+) -> None:
+    """Verify dynamic wait-for-more debounce, mid-burst preemption, yield floor, and 25-110s aftermath recall."""
+    from dataclasses import replace
+
+    cfg = replace(_make_config(tmp_path), ingress_coalesce_seconds=1.4, ingress_wait_more_seconds=4.5)
+    fake_llm = _FakeLLM(
+        [
+            # Call 1: MindCore yields floor via wait_for_more=True
+            {
+                "inner_thought": "对方刚说‘诶跟你说个事’，明显还在打下一句，我先安静等他说完",
+                "messages": [],
+                "wait_for_more": True,
+                "notebook_update": {},
+            },
+            # Call 2: Impulsive reply with aftermath_seconds=40
+            {
+                "inner_thought": "有点上头脱口而出太冲了，过会儿看看要不要撤回",
+                "messages": ["行那你以后都别管我算了"],
+                "aftermath_seconds": 40,
+                "notebook_update": {},
+            },
+            # Call 3: self_aftermath wake 45s later -> decides to recall inside QQ 120s window!
+            {
+                "inner_thought": "嘶刚才那句说太重了，趁两分钟还没过赶紧撤回换种说法",
+                "messages": ["算了刚那句当我没说，就是有点烦"],
+                "recall_own_last": True,
+                "notebook_update": {},
+            },
+        ]
+    )
+    reply_target = _FakeReplyTarget()
+    rt = MindV3Runtime(
+        config=cfg,
+        llm=fake_llm,
+        reply_target_factory=lambda: reply_target,
+        pacing_enabled=False,
+    )
+    try:
+        t0 = datetime(2026, 11, 26, 20, 0, tzinfo=SHANGHAI_TZ)
+        # 1. Adaptive coalesce delay: cliffhangers & captionless image wait 4.5s; normal message waits 1.4s
+        m_lead = ChatMessage(id=None, speaker="user", text="诶跟你说个事", at=t0, platform_msg_id="u-lead")
+        m_img = ChatMessage(id=None, speaker="user", text="[发来一张图片]", at=t0, modality="image", platform_msg_id="u-img")
+        m_full = ChatMessage(id=None, speaker="user", text="今天晚饭吃了牛肉面很好吃", at=t0, platform_msg_id="u-full")
+        assert rt._compute_coalesce_delay([m_lead]) == pytest.approx(4.5)
+        assert rt._compute_coalesce_delay([m_img]) == pytest.approx(4.5)
+        assert rt._compute_coalesce_delay([m_full]) == pytest.approx(1.4)
+
+        # 2. Explicit wait_for_more yields floor silently
+        a1 = await rt.handle_inbound_burst([m_lead], now=t0)
+        assert a1.wait_for_more is True
+        assert reply_target.sent == []
+
+        # 3. Mid-burst preemption: stop remaining bubbles the instant should_preempt() turns True!
+        preempt_after_first = {"flag": False}
+
+        class _PreemptingTarget(_FakeReplyTarget):
+            async def reply(self, *, content: str, **kwargs: Any) -> dict[str, Any]:
+                res = await super().reply(content=content, **kwargs)
+                preempt_after_first["flag"] = True
+                return res
+
+        pt = _PreemptingTarget()
+        rt.qq._reply_target_factory = lambda: pt
+        delivered = await rt.qq.deliver_action(
+            MindAction(
+                messages=["第一条气泡", "第二条过时气泡", "第三条过时气泡"],
+                micro_followup="过时补句",
+            ),
+            now=t0 + timedelta(seconds=10),
+            should_preempt=lambda: preempt_after_first["flag"],
+        )
+        assert pt.sent == ["第一条气泡"]
+        assert len(delivered) == 1
+        assert rt.store.pending_wakes() == []  # stale micro_followup dropped cleanly!
+
+        # 4. Self-expression aftermath (25-110s recall window): fires if silent, recalls via delete_msg!
+        rt.qq._reply_target_factory = lambda: reply_target
+        t1 = datetime(2026, 11, 26, 20, 5, tzinfo=SHANGHAI_TZ)
+        m_arg = ChatMessage(id=None, speaker="user", text="你别老瞎操心了行不行", at=t1, platform_msg_id="u-arg")
+        a2 = await rt.handle_inbound_burst([m_arg], now=t1)
+        assert a2.aftermath_seconds == 40
+        assert reply_target.sent == ["行那你以后都别管我算了"]
+        pending = rt.store.pending_wakes()
+        assert len(pending) == 1 and pending[0].kind == "aftermath"
+
+        # 45s later, user still hasn't replied -> aftermath wakes MindCore & recalls last message!
+        fired = await rt.process_due_wakes(now=t1 + timedelta(seconds=45))
+        assert fired == 1
+        assert fake_llm.calls[-1]["purpose"] == "mind_v3_self_aftermath"
+        assert reply_target.recalled == ["m_1"]
+        assert reply_target.sent[-1] == "算了刚那句当我没说，就是有点烦"
     finally:
         await rt.aclose()

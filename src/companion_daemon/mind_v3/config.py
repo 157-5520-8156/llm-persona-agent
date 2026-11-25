@@ -42,8 +42,10 @@ class MindV3Config:
     # Mechanical loop intervals (pure transport/polling cadence — ZERO behavioral lockouts!)
     world_tick_interval_seconds: float = 900.0
     living_checkin_interval_seconds: float = 3600.0
+    organic_trigger_interval_seconds: float = 300.0
     feed_poll_interval_seconds: float = 1800.0
     ingress_coalesce_seconds: float = 1.4
+    ingress_wait_more_seconds: float = 4.5
 
 
 def _resolve_primary_provider() -> str:

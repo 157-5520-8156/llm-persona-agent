@@ -22,6 +22,7 @@ import math
 from pathlib import Path
 import re
 import sqlite3
+from typing import Any
 import uuid
 
 import httpx
@@ -627,6 +628,162 @@ class MemoryRiver:
             if matched:
                 return f"客观核对：你从未向对方提过这件事（“{rec.text[:48]}”），但对方刚才直接提到了。"
         return None
+
+    def prospective_trigger_candidates(self, now: datetime) -> list[dict[str, str]]:
+        """Pure-CPU prospective countdown trigger candidates (pre-event 15-75m, post-event 20-120m)."""
+        now_cst = to_shanghai(now) or now_shanghai()
+        out: list[dict[str, str]] = []
+        for rec in self.store.prospective_memories():
+            if "user" not in rec.known_by:
+                continue
+            target = to_shanghai(rec.prospective_at)
+            if target is None:
+                continue
+            delta_min = int(round((target - now_cst).total_seconds() / 60.0))
+            if 15 <= delta_min <= 75:
+                out.append(
+                    {
+                        "dedupe_key": f"prosp_pre:{rec.mem_id}",
+                        "hint": f"之前记挂的事快到点了（还有约 {_format_hm_duration(delta_min)}）：{rec.text}",
+                    }
+                )
+            elif -120 <= delta_min <= -20:
+                out.append(
+                    {
+                        "dedupe_key": f"prosp_post:{rec.mem_id}",
+                        "hint": f"之前记挂的事原定时间刚过去约 {_format_hm_duration(-delta_min)}：{rec.text}",
+                    }
+                )
+        return out
+
+    def detect_organic_resonance(
+        self,
+        stimulus: str,
+        *,
+        now: datetime,
+        silence_gap_hours: float = 0.0,
+        lingering_thoughts: list[str] | tuple[str, ...] = (),
+        idioculture: list[str] | tuple[str, ...] = (),
+    ) -> dict[str, Any] | None:
+        """0ms zero-LLM-cost '触景生情' detector using 6D CCRT resonance + idioculture/thought/chat echo.
+
+        Replaces blind hourly polling: returns a structured resonance spark ONLY when an external
+        world snippet, fresh passive feed item, or prolonged unresolved silence genuinely collides
+        with her 20-year 6D psychological arcs, shared inside jokes, lingering thoughts, or shared chat.
+        """
+        raw = (stimulus or "").strip()
+        is_silence_only = not raw
+        if raw and (len(raw) < 4 or _LOW_INFO_RE.match(raw)):
+            return None
+
+        best: dict[str, Any] | None = None
+
+        # 1. Shared idioculture / lingering_thoughts / recent shared episodic chat collision
+        if raw:
+            s_bi = _cjk_bigrams(raw)
+            if len(s_bi) >= 2:
+                for idx, item in enumerate(idioculture):
+                    t_bi = _cjk_bigrams(item)
+                    if not t_bi:
+                        continue
+                    ov = len(s_bi & t_bi)
+                    ratio = ov / max(1, min(len(s_bi), len(t_bi)))
+                    if ov >= 3 or (ov >= 2 and ratio >= 0.28):
+                        score = 1800 + ov * 250
+                        if best is None or score > best["score"]:
+                            best = {
+                                "source": "idioculture",
+                                "dedupe_key": f"res:idio:{idx}:{hashlib.sha1(raw[:40].encode('utf-8')).hexdigest()[:8]}",
+                                "spark": f"刚看到/经历「{raw[:72]}」，突然想到你们之间的老梗/默契「{item[:64]}」",
+                                "score": score,
+                            }
+
+                for idx, thought in enumerate(lingering_thoughts):
+                    t_bi = _cjk_bigrams(thought)
+                    if not t_bi:
+                        continue
+                    ov = len(s_bi & t_bi)
+                    ratio = ov / max(1, min(len(s_bi), len(t_bi)))
+                    if ov >= 3 or (ov >= 2 and ratio >= 0.28):
+                        score = 1750 + ov * 240
+                        if best is None or score > best["score"]:
+                            best = {
+                                "source": "lingering_thought",
+                                "dedupe_key": f"res:thought:{idx}:{hashlib.sha1(raw[:40].encode('utf-8')).hexdigest()[:8]}",
+                                "spark": f"刚看到/经历「{raw[:72]}」，刚好碰上心里还挂着的念头「{thought[:64]}」",
+                                "score": score,
+                            }
+
+                for mem in reversed(self.store.all_active_memories(limit=80)):
+                    if "user" not in mem.known_by:
+                        continue
+                    m_bi = _cjk_bigrams(mem.text)
+                    if len(m_bi) < 3:
+                        continue
+                    ov = len(s_bi & m_bi)
+                    ratio = ov / max(1, min(len(s_bi), len(m_bi)))
+                    if ov >= 4 and ratio >= 0.25:
+                        score = 1700 + ov * 220
+                        if best is None or score > best["score"]:
+                            best = {
+                                "source": "shared_memory",
+                                "dedupe_key": f"res:mem:{mem.mem_id}:{hashlib.sha1(raw[:40].encode('utf-8')).hexdigest()[:8]}",
+                                "spark": f"刚看到/经历「{raw[:72]}」，突然联想到之前聊过的「{mem.text[:64]}」",
+                                "score": score,
+                            }
+
+        # 2. 6-Dimensional CCRT & autobiographical resonance (pure CPU, 0ms!)
+        try:
+            arcs = at.match_causal_arc_resonance(
+                query_text=raw,
+                silence_gap_hours=silence_gap_hours,
+                unresolved_texts=tuple(lingering_thoughts),
+            )
+        except Exception:
+            arcs = []
+
+        if arcs:
+            top = arcs[0]
+            arc_score = int(top.get("score_bp") or top.get("score") or 0)
+            arc_id = str(top.get("arc_id") or "")
+            title = str(top.get("title") or "").strip()
+            dim_hits = (
+                top.get("matched_dims")
+                if isinstance(top.get("matched_dims"), dict)
+                else (top.get("dim_hits") if isinstance(top.get("dim_hits"), dict) else {})
+            )
+            if is_silence_only:
+                # Prolonged unresolved silence rumination (requires >=18h silence + unresolved thoughts + 6D hit;
+                # base 6D state_silence_gap + 2-dim bonus scores 1150 in autobiographical_traces.py)
+                if silence_gap_hours >= 18.0 and lingering_thoughts and arc_score >= 1050:
+                    day_half = f"{(to_shanghai(now) or now_shanghai()).date().isoformat()}:{'pm' if (to_shanghai(now) or now_shanghai()).hour >= 12 else 'am'}"
+                    cand = {
+                        "source": "6d_ccrt_rumination",
+                        "dedupe_key": f"res:silence:{arc_id}:{day_half}",
+                        "spark": (
+                            f"已经安静了约 {silence_gap_hours:.0f} 小时，心里挂着的事（{lingering_thoughts[-1][:48]}）"
+                            f"隐约勾起 20 年成长记忆里的共鸣「{title}」"
+                        ),
+                        "score": arc_score,
+                    }
+                    if best is None or cand["score"] > best["score"]:
+                        best = cand
+            else:
+                # Require genuine multi-dimensional or high-score 6D resonance so mundane noise never spams
+                if arc_score >= 1600 and (len(dim_hits) >= 2 or arc_score >= 2100):
+                    cand = {
+                        "source": "6d_ccrt",
+                        "dedupe_key": f"res:6d:{arc_id}:{hashlib.sha1(raw[:40].encode('utf-8')).hexdigest()[:8]}",
+                        "spark": (
+                            f"刚看到/经历「{raw[:72]}」，意外触景生情勾起过往心结共鸣「{title}」"
+                            f"（命中维度：{'/'.join(dim_hits.keys())}）"
+                        ),
+                        "score": arc_score,
+                    }
+                    if best is None or cand["score"] > best["score"]:
+                        best = cand
+
+        return best
 
     def correct_fact(
         self,
