@@ -199,7 +199,10 @@ def expand_lived_story_hits(*, hits, eligible_rows, query, index_version):
     if policy == "world-v2-recall-index.hybrid.20" and not any(fits((*hits, peer_hit(d))) for d in candidates):
         requested = set(query.link_refs)
         for doc in candidates:
-            anchor = next(h for h in hits if set(h.document.link_refs) & set(doc.link_refs) & keys)
+            anchor = next(
+                (h for h in hits if set(h.document.link_refs) & set(doc.link_refs) & visited_keys),
+                None,
+            )
             protected = tuple(h for h in hits if h is hits[0] or h is anchor or requested & {
                 h.document.document_id, h.document.source_item_ref,
                 *structured_recall_refs(h.document, policy_version=policy),

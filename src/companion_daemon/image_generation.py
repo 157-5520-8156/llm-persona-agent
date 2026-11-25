@@ -651,7 +651,7 @@ class CivitaiWorkflowImageGenerator:
                 while _civitai_workflow_pending(payload):
                     if not workflow_id:
                         raise ValueError("missing workflow id")
-                    await _sleep_briefly()
+                    await asyncio.sleep(2.0)
                     response = await client.get(
                         f"{self.base_url}/workflows/{workflow_id}",
                         headers={"Authorization": f"Bearer {self.api_key}"},

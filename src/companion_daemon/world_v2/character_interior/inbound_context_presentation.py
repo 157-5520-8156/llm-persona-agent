@@ -3,6 +3,9 @@ from copy import deepcopy
 from datetime import datetime
 import json
 import re
+from zoneinfo import ZoneInfo
+
+_SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
 
 
 _DAY_SHEET_LOCAL_CLOCK_RE = re.compile(r"[，,]\s*当地\d{1,2}:\d{2}")
@@ -610,11 +613,24 @@ def strip_wire_scaffolding_from_materials(
 
 
 def _short_iso_stamp(raw: object) -> str:
+    dt = _recorded_second(raw)
+    if dt is not None:
+        return dt.astimezone(_SHANGHAI_TZ).strftime("%m-%d %H:%M")
     txt = str(raw or "").strip()
     if len(txt) >= 16 and "T" in txt:
         return txt[5:16].replace("T", " ")
     if len(txt) >= 10:
         return txt[5:10]
+    return ""
+
+
+def _short_local_hhmm(raw: object) -> str:
+    dt = _recorded_second(raw)
+    if dt is not None:
+        return dt.astimezone(_SHANGHAI_TZ).strftime("%H:%M")
+    txt = str(raw or "").strip()
+    if len(txt) >= 16 and "T" in txt:
+        return txt[11:16]
     return ""
 
 
@@ -854,7 +870,10 @@ def _project_slim4_materials_to_chinese(
         cols = ap_val.get("columns") if isinstance(ap_val.get("columns"), list) else []
         read_i = cols.index("readings") if "readings" in cols else -1
         ap_lines: list[str] = []
-        for row in ap_val["stable_rows"]:
+        ap_rows: list[object] = list(ap_val["stable_rows"])
+        if isinstance(ap_val.get("volatile_last_row"), list):
+            ap_rows.append(ap_val["volatile_last_row"])
+        for row in ap_rows:
             if not isinstance(row, list):
                 continue
             meanings: list[str] = []
@@ -1194,10 +1213,10 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
                     compact_p[pk] = p[pk]
             win = p.get("scheduled_window")
             if isinstance(win, Mapping):
-                oa = str(win.get("opens_at") or "")
-                ca = str(win.get("closes_at") or "")
-                if len(oa) >= 16 and len(ca) >= 16:
-                    compact_p["window"] = f"{oa[11:16]}-{ca[11:16]}"
+                oa = _short_local_hhmm(win.get("opens_at"))
+                ca = _short_local_hhmm(win.get("closes_at"))
+                if oa and ca:
+                    compact_p["window"] = f"{oa}-{ca}"
             if compact_p:
                 compact_plans.append(compact_p)
         if compact_plans:

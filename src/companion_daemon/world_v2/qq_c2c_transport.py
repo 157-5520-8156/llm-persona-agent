@@ -439,6 +439,30 @@ class QQC2CPlatformTransport:
             raw_payload_hash="sha256:" + _digest(response),
             idempotency_key=idempotency_key,
         )
+    @staticmethod
+    def _is_receiptless_action(request: PlatformDispatchRequest) -> bool:
+        if request.kind in {"reaction", "typing"}:
+            return True
+        if (
+            request.kind in {"reply", "followup", "proactive_message"}
+            and request.content_type == "text/plain"
+        ):
+            stripped = request.body.strip()
+            if stripped == "[CQ:poke]":
+                return True
+            if re.match(r"^\[CQ:recall,id=(?:qq-message:)?([A-Za-z0-9_-]{1,64})\]\Z", stripped):
+                return True
+        return False
+    @staticmethod
+    def _response_confirms_ok(response: dict[str, object]) -> bool:
+        status = str(response.get("status") or "").strip().lower()
+        if status == "ok":
+            return True
+        retcode = response.get("retcode")
+        try:
+            return retcode is not None and int(str(retcode)) == 0
+        except (TypeError, ValueError):
+            return False
     def _receipt_for(
         self, *, request: PlatformDispatchRequest, response: dict[str, object]
     ) -> PlatformDispatchReceipt:
@@ -458,14 +482,29 @@ class QQC2CPlatformTransport:
             sent_msg_id = _platform_message_id(platform_ref.removesuffix(":verified"))
             if sent_msg_id is not None:
                 self._recent_own_message_ids[sent_msg_id] = received_at
+        receiptless_delivered = (
+            not rejected
+            and platform_ref is None
+            and self._is_receiptless_action(request)
+            and self._response_confirms_ok(response)
+        )
         return PlatformDispatchReceipt(
             provider_receipt_id=f"receipt:qq-c2c:{identity}",
             provider_ref=(
                 f"qq-c2c:rejected:{identity}"
                 if rejected
-                else platform_ref or f"qq-c2c:unverified:{identity}"
+                else platform_ref
+                or (
+                    f"qq-c2c:{request.kind}:ok:{identity}"
+                    if receiptless_delivered
+                    else f"qq-c2c:unverified:{identity}"
+                )
             ),
-            status="failed" if rejected else "provider_accepted",
+            status=(
+                "failed"
+                if rejected
+                else ("delivered" if receiptless_delivered else "provider_accepted")
+            ),
             error_class="provider_rejected" if rejected else None,
             received_at=received_at,
             raw_payload_hash=raw_payload_hash,

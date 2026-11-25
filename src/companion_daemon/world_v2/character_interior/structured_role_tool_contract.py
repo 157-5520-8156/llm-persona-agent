@@ -368,17 +368,8 @@ def _proactive_payload_schema(
     later_beats["minItems"] = 1
     immediate_beats = deepcopy(beats)
     immediate_beats["minItems"] = 1
-    item_schema = immediate_beats.get("items")
-    if not isinstance(item_schema, dict):
-        raise ValueError("canonical proactive beat item schema is incomplete")
-    visible_item = deepcopy(item_schema)
-    visible_properties = visible_item.get("properties")
-    if not isinstance(visible_properties, dict):
-        raise ValueError("canonical proactive visible beat schema is incomplete")
-    visible_modality = visible_properties.get("modality")
-    if not isinstance(visible_modality, dict):
-        raise ValueError("canonical proactive visible modality is incomplete")
-    visible_modality["enum"] = [item for item in modalities if item != "typing"]
+    immediate_beats["maxItems"] = max_beats
+    non_typing_modalities = [item for item in modalities if item != "typing"]
     immediate_beats["allOf"] = [
         {
             "anyOf": [
@@ -386,8 +377,8 @@ def _proactive_payload_schema(
                     "minItems": length,
                     "maxItems": length,
                     "prefixItems": [
-                        *[deepcopy(item_schema) for _ in range(length - 1)],
-                        deepcopy(visible_item),
+                        *({} for _ in range(length - 1)),
+                        {"properties": {"modality": {"enum": non_typing_modalities}}},
                     ],
                 }
                 for length in range(1, max_beats + 1)

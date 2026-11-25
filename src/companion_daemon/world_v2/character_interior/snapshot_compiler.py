@@ -1318,6 +1318,8 @@ def _week_diary(
     for entry in entries:
         if is_pending_world_material(entry):
             continue
+        if isinstance(entry, dict) and entry.get("world_planning"):
+            continue
         source_ref = entry.get("source_ref")
         if not isinstance(source_ref, str) or not source_ref:
             continue
@@ -1764,16 +1766,15 @@ def compile_inner_life_snapshot(
              and _is_typed_settled_world_item(item, source_envelopes=source_envelopes)))]
         for lane in ("world_life", "recent_experiences")
     ]
-    has_world_planning_in_lane0 = len(experience_lanes) == 2 and any(
-        isinstance(e, dict) and e.get("world_planning") for e in experience_lanes[0]
-    )
-    if has_world_planning_in_lane0:
+    # Rolling world_planning schedules already live in materials["world_planning"];
+    # keep them out of recent_self_experiences and week_diary so static syllabus text
+    # never evicts real daily lived events.
+    if experience_lanes:
         experience_lanes[0] = [
-            *(e for e in experience_lanes[0] if not (isinstance(e, dict) and e.get("world_planning"))),
-            *(e for e in experience_lanes[0] if isinstance(e, dict) and e.get("world_planning")),
+            e for e in experience_lanes[0] if not (isinstance(e, dict) and e.get("world_planning"))
         ]
     recent = [entries[0] for entries in experience_lanes if entries]
-    exp_limit = max(PRESENT_EXPERIENCE_ITEM_LIMIT, 4) if has_world_planning_in_lane0 else PRESENT_EXPERIENCE_ITEM_LIMIT
+    exp_limit = PRESENT_EXPERIENCE_ITEM_LIMIT
     if len(recent) < exp_limit:
         tail_lanes = (
             (experience_lanes[1], experience_lanes[0])

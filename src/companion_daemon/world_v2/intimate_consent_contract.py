@@ -16,7 +16,7 @@ Hard architectural invariants (ADR-0010, CONTEXT.md):
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 import hashlib
 import json
 from typing import Literal
