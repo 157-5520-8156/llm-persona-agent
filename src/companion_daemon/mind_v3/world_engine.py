@@ -16,6 +16,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 import json
 import logging
+import secrets
 import uuid
 from typing import Any
 
@@ -133,7 +134,45 @@ _LUNAR_HOLIDAYS: dict[int, tuple[tuple[date, str], ...]] = {
     ),
 }
 
-# Phrases that prematurely narrate a completed night of sleep before waking up.
+# Ephemeral multi-facet life-texture seeds sampled sparsely (<=1 per tick, NEVER in static prompt)
+# so her life naturally breathes across ALL real-world facets without pink-elephant mode collapse.
+_LIFE_TEXTURE_SEEDS: tuple[tuple[str, tuple[int, int], str], ...] = (
+    ("city_wandering", (9, 21), "上海城市漫游切面：老街咖啡馆、独立书店、美术馆小展、苏州河或梧桐街巷散步时的真实见闻与偶遇"),
+    ("food_craving", (7, 23), "衣食烟火切面：突然馋某碗热面/甜品/便利店季节限定、外卖小惊喜或踩雷、自己泡茶冲挂耳咖啡"),
+    ("parcel_shopping", (10, 22), "日常消费与拆快递切面：网购的书、文具、胶卷、小杯子或换季新衣服/围巾/护肤品到了驿站，拆开试看合不合心意"),
+    ("solitude_selfcare", (19, 24), "晚间居家松弛切面：洗完澡吹头发护肤、换上柔软居家服/睡衣、整理书桌断舍离、拉窗帘听歌发呆或敷面膜"),
+    ("study_reading", (8, 22), "学业与文字波动切面：读到一句戳心的书摘、写论文/社团稿卡壳烦躁、图书馆抢到窗边好位子或选修课趣事"),
+    ("family_friends", (9, 22), "亲友远近连结切面：妈妈沈岚发来嘉兴小书店近况或寄家乡吃的、爸爸的简短叮嘱、陈嘉禾/许桥/林夏/苏汀突然冒泡吐槽或约饭"),
+    ("aesthetic_moment", (8, 22), "微小审美与生活情趣切面：路遇不怕人的流浪猫、光线斜照老洋房/梧桐叶、换了新耳饰/发夹/香薰或在镜前随手整理仪容觉得今天状态不错"),
+    ("everyday_friction", (8, 22), "真实生活小摩擦切面：耳机快没电、刚错过一班公交、突降小雨没带伞、店里排长队临时改主意、咖啡差点洒袖口"),
+    ("culture_media", (11, 24), "书影音与精神漫游切面：刷到一部想看的老片/冷门播客、单曲循环一首老歌、在二手书页里翻到前人留下的铅笔痕迹"),
+    ("private_aesthetic", (18, 24), "私密独处与爱美小心思切面：室友不在的安静时段，试穿刚到的喜欢衣物/贴身居家穿搭、洗漱后微潮发梢在暖灯下照镜子自赏片刻"),
+    ("body_season", (7, 23), "季节与体感节律切面：降温手脚偏凉想抱热饮/暖水袋、久坐肩颈发僵想去操场慢走两圈、或换季皮肤偏干嘴馋甜食"),
+    ("campus_atmosphere", (8, 21), "校园烟火气切面：食堂窗口换了新菜、操场傍晚看人打球、走廊偶遇同学寒暄、社团活动小插曲或宿管阿姨日常"),
+)
+
+
+def _pick_ephemeral_texture_seed(
+    local: datetime,
+    recent_domains: list[str],
+) -> tuple[str, str] | None:
+    """Pick at most 1 time-appropriate, non-repeating life-texture domain (never in static prompt)."""
+    hour = local.hour
+    recent_set = set(recent_domains[-6:])
+    eligible = [
+        (domain, desc)
+        for domain, (h_start, h_end), desc in _LIFE_TEXTURE_SEEDS
+        if h_start <= hour < h_end and domain not in recent_set
+    ]
+    if not eligible:
+        eligible = [
+            (domain, desc)
+            for domain, (h_start, h_end), desc in _LIFE_TEXTURE_SEEDS
+            if h_start <= hour < h_end
+        ]
+    if not eligible:
+        return None
+    return secrets.choice(eligible)
 _PREMATURE_SLEEP_SETTLEMENT_MARKERS = (
     "一夜安稳",
     "睡了一整夜",
@@ -150,7 +189,7 @@ _WORLD_AUTHOR_SYSTEM_PROMPT = """你是沈知栀（Celia Shen）所处的客观�
 核心推进原则（通用因果分辨率，零固定模板）：
 1. 尊重角色自主意愿、演化客观后果：若下方提供了她自己刚决定的行动意图（pending_life_intention），优先承接并演进她真的去做了之后客观世界里发生了什么（如路上见闻、店里人多没座或偶遇、买到什么、朋友回复了什么、或顺顺利利完成）；不要无视她的决定继续把她锁在原地。
 2. 独立外部波澜与生活丰富度：即使她没有特意安排，现实世界也按真实上海大学生的日间流动自然展开，不围绕聊天对象打转，也绝不把她整天困在宿舍听环境白噪音——在合理时机自然发生她无法预料的外部生活事件（朋友邀约/消息、父母电话或寄东西、社团/课程/论文进展、上海街巷/书店/咖啡馆偶遇、天气变化或小麻烦）。
-3. 每次推进可更新她的具身状态（location / current_activity / physical_friction / appearance / physical_feel / co_presence），并按需产出 0 或 1 条真实世界事件（也可为 null）：
+3. 每次推进可更新她的具身状态（location / current_activity / physical_friction / appearance / physical_feel / co_presence），其中 `co_presence` 应随时间真实流动（有时和室友/朋友在一起，有时室友上课或出门后是安静独处），`appearance` 随天气、早晚居家与外出自然更换；按需产出 0 或 1 条真实世界事件（也可为 null）：
    - `causal_weight="ambient"`：低因果影响的环境纹理/普通日常，用 1 句简洁客观的话记录。
    - `causal_weight="causal"`：任何改变了外部人物关系、物体状态、日程安排、身体状态、学业/实习进展或开启未决事项的事件——必须写 2~4 句客观事实叙述（仅写实际发生并可观察到的事实），并且必须在 `unknown_boundary` 里明确写出“此刻客观上还不知道/未定下来的边界”，绝不替她脑补他人内心或未发生的后续。
 4. 严禁睡眠结算悖论：如果她正在入睡或 `asleep=true`，绝不能提前写出“一夜安稳/睡了个好觉/一觉到天亮”等醒来后的结算描述；只有在真正醒来的早晨才能结算睡眠。
@@ -608,6 +647,8 @@ class WorldEngine:
         elapsed_hours: float = 0.0,
         prev_location: str = "",
         prev_activity: str = "",
+        needs_daily_outfit: bool = False,
+        texture_seed: tuple[str, str] | None = None,
     ) -> str:
         sections = [
             "【当前世界快照】",
@@ -629,10 +670,20 @@ class WorldEngine:
                 "（如去教学楼上课、图书馆自习、食堂或校外吃饭、上海街巷/咖啡馆/书店漫步、社团或见熟人、傍晚回寝等），"
                 "切勿跨越数小时仍停留在同一个微动作上。"
             )
+        if needs_daily_outfit:
+            sections.append(
+                f"\n【今日换装提示】新的一天开始了（天气：{self.load_embodied().weather}），"
+                "请按天气、心情与今日打算自然更新 `appearance`（具体衣物颜色/材质、发型或随身包），别连续几天穿同一件卫衣。"
+            )
         pending_intent = self.get_pending_intention()
         if pending_intent:
             sections.append(
                 f"\n【角色自主决定的当前行动意图（务必优先承接并演进现实结果）】\n- {pending_intent}"
+            )
+        elif texture_seed is not None:
+            sections.append(
+                "\n【本拍偶发生活纹理灵感（仅作一次性的低频切面参考，契合此刻时间/天气/状态时自然融入，不合适直接忽略）】\n"
+                f"- {texture_seed[1]}"
             )
         nb = self.store.load_notebook()
         mood_bits = [f"当前心境：{nb.current_mood}"]
@@ -821,6 +872,21 @@ class WorldEngine:
         if not just_woke_up and not self._should_run_world_step(local, meta):
             return None
 
+        today_str = local.date().isoformat()
+        needs_daily_outfit = just_woke_up or (
+            7 <= local.hour <= 20 and meta.get("last_outfit_date") != today_str
+        )
+        recent_textures = meta.get("recent_texture_domains")
+        recent_texture_list = (
+            [str(x) for x in recent_textures if str(x)]
+            if isinstance(recent_textures, list)
+            else []
+        )
+        # Only sample a fresh sparse texture seed when she isn't executing an explicit self-intention
+        texture_seed: tuple[str, str] | None = None
+        if not self.get_pending_intention() and not just_woke_up:
+            texture_seed = _pick_ephemeral_texture_seed(local, recent_texture_list)
+
         user_prompt = self._build_world_step_user_prompt(
             local,
             just_woke_up=just_woke_up,
@@ -828,6 +894,8 @@ class WorldEngine:
             elapsed_hours=elapsed_hours,
             prev_location=prev_location,
             prev_activity=prev_activity,
+            needs_daily_outfit=needs_daily_outfit,
+            texture_seed=texture_seed,
         )
         try:
             payload, _telemetry = await self.llm.complete_json(
@@ -920,6 +988,13 @@ class WorldEngine:
                         irreversible=bool(ev_raw.get("irreversible", False)),
                     )
                     self.add_event(committed_event)
+
+        # Record consumed daily outfit date & non-repeating texture domain history
+        if needs_daily_outfit:
+            meta["last_outfit_date"] = today_str
+        if texture_seed is not None:
+            recent_texture_list.append(texture_seed[0])
+            meta["recent_texture_domains"] = recent_texture_list[-8:]
 
         # Clear consumed self-intention once reality has acted on it
         if self.get_pending_intention():

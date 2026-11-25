@@ -688,3 +688,55 @@ async def test_pending_world_checks_passed_to_llm_and_resolved_on_tick() -> None
     assert engine.get_pending_world_checks() == []
     store.close()
 
+
+@pytest.mark.asyncio
+async def test_ephemeral_life_texture_pulse_anti_collapse_and_daily_outfit_once_per_day() -> None:
+    from companion_daemon.mind_v3.world_engine import (
+        _WORLD_AUTHOR_SYSTEM_PROMPT,
+        _pick_ephemeral_texture_seed,
+    )
+
+    # 1. Static system prompt stays clean (ZERO concrete pink-elephant domain seeds!)
+    assert "拆快递" not in _WORLD_AUTHOR_SYSTEM_PROMPT
+    assert "试穿刚到的喜欢衣物" not in _WORLD_AUTHOR_SYSTEM_PROMPT
+
+    # 2. Time-window & non-repetition guard across 6 consecutive picks
+    seen: list[str] = []
+    morning = datetime(2026, 11, 26, 10, 0, tzinfo=SHANGHAI_TZ)
+    for _ in range(6):
+        picked = _pick_ephemeral_texture_seed(morning, seen)
+        assert picked is not None
+        domain, _desc = picked
+        assert domain not in ("solitude_selfcare", "private_aesthetic")  # Night-only domains never fire at 10 AM
+        assert domain not in seen
+        seen.append(domain)
+
+    # 3. Daily outfit hint fires once per calendar day & yields texture pulse to explicit self-intention
+    store = MindV3Store(":memory:")
+    cfg = _make_config()
+    stub_llm = _StubLLM(
+        [
+            {"embodied_update": {"appearance": "姜黄针织开衫配灯芯绒半裙"}, "event": None},
+            {"embodied_update": {"location": "校外咖啡馆"}, "event": None},
+            {"embodied_update": {"location": "愚园路旧书店"}, "event": None},
+        ]
+    )
+    engine = WorldEngine(cfg, store, llm=stub_llm)
+    t1 = datetime(2026, 11, 26, 9, 30, tzinfo=SHANGHAI_TZ)
+    await engine.tick(now=t1)
+    assert "【今日换装提示】" in stub_llm.calls[0]["user_prompt"]
+    assert "【本拍偶发生活纹理灵感" in stub_llm.calls[0]["user_prompt"]
+
+    # Same day 2 hours later -> daily outfit does NOT repeat
+    t2 = datetime(2026, 11, 26, 11, 30, tzinfo=SHANGHAI_TZ)
+    await engine.tick(now=t2)
+    assert "【今日换装提示】" not in stub_llm.calls[1]["user_prompt"]
+
+    # When character has an explicit self-intention, random texture pulse yields cleanly!
+    t3 = datetime(2026, 11, 26, 15, 0, tzinfo=SHANGHAI_TZ)
+    engine.apply_self_intention("去愚园路旧书店淘诗集", now=t3 - timedelta(minutes=15))
+    await engine.tick(now=t3)
+    assert "去愚园路旧书店淘诗集" in stub_llm.calls[2]["user_prompt"]
+    assert "【本拍偶发生活纹理灵感" not in stub_llm.calls[2]["user_prompt"]
+    store.close()
+
