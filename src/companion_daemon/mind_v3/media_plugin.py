@@ -113,62 +113,10 @@ def _check_image_render_api_compliance(scene_prompt: str) -> tuple[bool, str]:
     return True, ""
 
 
-# Selfie / portrait camera-framing archetypes with genuinely distinct face-to-frame ratios,
-# camera heights, and head orientations — breaks reference-image pose/angle cloning.
-_SELFIE_FRAMING_ARCHETYPES: tuple[tuple[str, str, str, str], ...] = (
-    (
-        "close_offcenter_lazy",
-        "1024x1536",
-        "left",
-        "Intimate close-up off-center handheld selfie: phone held fairly close by her LEFT hand toward the "
-        "bottom-RIGHT corner of frame, face fills roughly 30-38% of frame height positioned slightly off-center "
-        "to the right, head tilted gently to the LEFT with cheek casually resting near her right hand.",
-    ),
-    (
-        "wide_arm_env",
-        "1024x1536",
-        "left",
-        "Extended-arm wide-angle environmental selfie (24mm mobile lens): phone held far out by her LEFT arm "
-        "toward the bottom-RIGHT edge, her face is SMALLER (only ~12-16% of frame height) in the lower-right "
-        "third while most of the frame showcases the surrounding room/cafe/street background and atmosphere.",
-    ),
-    (
-        "mirror_half_body",
-        "1024x1536",
-        "left",
-        "Casual half-body mirror selfie reflected in an ordinary dorm/cafe/hallway mirror: she is holding her "
-        "smartphone casually near chest or shoulder level (visible in the mirror), showing her upper-body outfit "
-        "and cluttered real room behind her, face occupies only ~9-12% of frame height.",
-    ),
-    (
-        "propped_table_medium",
-        "1024x1536",
-        "right",
-        "Medium half-body photo with phone propped against a cup/books on a table at slightly low desk level "
-        "(timer shot, NOT held in hand): both hands naturally free (holding mug, resting chin, or touching hair), "
-        "looking slightly away from the lens, face occupies ~10-15% of frame height.",
-    ),
-    (
-        "low_chest_glance",
-        "1024x1024",
-        "left",
-        "Casual square phone snapshot held slightly LOWER around chest level (gentle upward angle instead of "
-        "high-angle selfie), head turned slightly LEFT glancing down toward the lens with a relaxed candid "
-        "expression, face occupies ~18-24% of frame height.",
-    ),
-    (
-        "side_candid_horizon",
-        "1536x1024",
-        "left",
-        "Casual horizontal landscape handheld selfie while pausing by a window or street: she sits on the RIGHT "
-        "third of the frame angled slightly LEFT with her left arm reaching toward the bottom-right edge, leaving "
-        "wide open background space on the left half of the frame; face occupies ~16-20% of frame height.",
-    ),
-)
-
 _SELFIE_SUBJECT_MARKERS = (
-    "自拍", "露脸", "半张脸", "对镜", "镜子", "镜头", "托腮", "合照", "合影",
-    "本人", "自己", "出镜", "入镜", "穿搭", "全身", "半身", "表情", "素颜", "头发",
+    "自拍", "露脸", "半张脸", "满屏", "凑近", "怼脸", "贴脸", "对镜", "镜子", "镜头",
+    "托腮", "合照", "合影", "本人", "自己", "出镜", "入镜", "穿搭", "全身", "半身",
+    "表情", "素颜", "头发", "鬼脸", "嘟嘴", "撇嘴", "翻白眼", "揉眼", "刚睡醒",
     "selfie", "portrait", "mirror", "face",
 )
 _REAR_POV_ONLY_MARKERS = (
@@ -176,6 +124,7 @@ _REAR_POV_ONLY_MARKERS = (
     "拍猫", "拍咖啡", "拍晚饭", "拍食物", "拍街景", "拍手", "手拿", "杯子", "书页",
     "风景", "天空", "雨滴", "梧桐", "地面", "鞋",
 )
+_THIRD_PERSON_OK_MARKERS = ("朋友帮", "室友帮", "路人帮", "周祺帮", "苏汀帮", "许桥帮", "陈嘉禾帮", "他拍", "抓拍")
 
 
 def _scene_includes_character(scene_prompt: str) -> bool:
@@ -184,51 +133,17 @@ def _scene_includes_character(scene_prompt: str) -> bool:
         return True
     if any(m in text for m in _REAR_POV_ONLY_MARKERS):
         return False
-    # Default: if she mentions "拍一张..." without explicit scenery-only cues, treat as candid environmental scene
-    # unless she explicitly refers to herself ("我...").
     return "我" in text and not any(k in text for k in ("眼前", "桌上", "窗外", "路上", "碗", "菜单", "猫"))
 
 
-def _select_photo_framing(
-    scene_prompt: str,
-    *,
-    recent_framing_ids: list[str],
-    seed_token: str,
-) -> tuple[str, str, str, str, bool]:
-    """Choose (framing_id, size, preferred_yaw, framing_directive, includes_character)."""
-    if not _scene_includes_character(scene_prompt):
-        size = "1536x1024" if any(k in scene_prompt for k in ("街", "窗", "天", "桌", "景", "路")) else "1024x1536"
-        return (
-            "rear_pov_scene",
-            size,
-            "none",
-            "Pure first-person rear-camera smartphone snapshot of the scene/object in front of her "
-            "(NO face or portrait of the character in frame; at most a natural edge of a hand/sleeve if holding something).",
-            False,
-        )
-
-    # Honor explicit user/character framing intent first
-    if any(k in scene_prompt for k in ("对镜", "镜子", "mirror")):
-        fid, size, yaw, desc = _SELFIE_FRAMING_ARCHETYPES[2]
-        return fid, size, yaw, desc, True
-    if any(k in scene_prompt for k in ("定时", "靠在", "架在", "桌边", "半身", "全身", "穿搭")):
-        fid, size, yaw, desc = _SELFIE_FRAMING_ARCHETYPES[3]
-        return fid, size, yaw, desc, True
-    if any(k in scene_prompt for k in ("凑近", "近景", "半张脸", "托腮", "大头")):
-        fid, size, yaw, desc = _SELFIE_FRAMING_ARCHETYPES[0]
-        return fid, size, yaw, desc, True
-    if any(k in scene_prompt for k in ("横屏", "广角", "背景", "环境", "远处", "举远")):
-        fid, size, yaw, desc = _SELFIE_FRAMING_ARCHETYPES[1]
-        return fid, size, yaw, desc, True
-
-    # Rotate away from the last 2 used selfie framings so consecutive selfies never repeat angle/face-ratio
-    recent_set = set(recent_framing_ids[-2:])
-    pool = [item for item in _SELFIE_FRAMING_ARCHETYPES if item[0] not in recent_set] or list(
-        _SELFIE_FRAMING_ARCHETYPES
-    )
-    idx = int.from_bytes(hashlib.sha256(seed_token.encode("utf-8")).digest()[:4], "big") % len(pool)
-    fid, size, yaw, desc = pool[idx]
-    return fid, size, yaw, desc, True
+def _infer_photo_size(scene_prompt: str, *, includes_character: bool) -> str:
+    if any(k in scene_prompt for k in ("横屏", "横向", "全景", "宽画幅", "横拍")):
+        return "1536x1024"
+    if not includes_character and any(k in scene_prompt for k in ("街", "窗", "天", "桌", "景", "路")):
+        return "1536x1024"
+    if any(k in scene_prompt for k in ("方图", "1:1", "正方形")):
+        return "1024x1024"
+    return "1024x1536"
 
 
 def _build_m6_mobile_photo_prompt(
@@ -236,24 +151,51 @@ def _build_m6_mobile_photo_prompt(
     *,
     appearance: str,
     weather: str,
-    framing_directive: str = "",
     includes_character: bool = True,
+    co_presence: str = "",
 ) -> str:
-    """Build an authentic M6 smartphone ISP candid photography prompt with explicit angle/scale diversity."""
+    """Build a physically believable M6 smartphone snapshot prompt honoring the character's own composition."""
     clean_scene = " ".join(scene_prompt.split()).strip()
     clean_appearance = " ".join((appearance or "").split()).strip()
     clean_weather = " ".join((weather or "").split()).strip()
     parts = [
         f"Candid everyday smartphone snapshot (iPhone / mobile camera ISP realism): {clean_scene}.",
     ]
-    if framing_directive:
-        parts.append(f"Camera framing, angle & face-to-frame proportion (MUST follow strictly): {framing_directive}")
-    if includes_character:
+    if not includes_character:
+        parts.append(
+            "Pure first-person rear-camera smartphone snapshot of the scene/object in front of her "
+            "(NO face or portrait of the character in frame; at most a natural edge of a hand/sleeve if holding something)."
+        )
+    else:
+        is_mirror = any(k in clean_scene.lower() for k in ("对镜", "镜子", "mirror"))
+        is_helper = any(k in clean_scene for k in _THIRD_PERSON_OK_MARKERS) and bool(
+            (co_presence or "").strip() and "独处" not in (co_presence or "")
+        )
+        if is_mirror:
+            parts.append(
+                "Camera physics: authentic mirror selfie — she is visibly holding her smartphone in one hand "
+                "in the mirror reflection, showing natural room/venue surroundings."
+            )
+        elif is_helper:
+            parts.append(
+                "Camera physics: candid rear-camera photo taken by the friend/companion explicitly present nearby; "
+                "she is not holding the phone."
+            )
+        else:
+            parts.append(
+                "Camera physics (STRICT handheld front-camera selfie): she is taking this photo HERSELF with her "
+                "own smartphone held in ONLY ONE hand at believable arm's reach or closer — ONLY ONE arm reaches "
+                "toward the lens while the other arm stays naturally relaxed, resting on the desk/lap, or out of "
+                "frame (NEVER a floating third-person camera with both hands empty, and NEVER extend BOTH arms "
+                "simultaneously toward the lens!). Follow the exact distance, face-to-frame scale, crop, angle, "
+                "and expression described in the scene (whether extreme close-up/goofy face filling most of the "
+                "screen, half-face crop, off-center close shot, or extended-arm wide selfie)."
+            )
         parts.append(
             "IDENTITY-ONLY REFERENCE RULE: Use the reference images strictly for the young Chinese woman's "
             "facial identity (oval face, clear almond eyes, small mouth, tiny light mole under right eye, "
-            "natural airy black hair). COMPLETELY DISCARD and DO NOT copy the reference photos' camera angle, "
-            "head yaw/tilt, shoulder direction, pose, framing crop, or face-to-frame scale."
+            "natural airy black hair). COMPLETELY IGNORE and DO NOT copy the reference photos' camera angle, "
+            "head tilt, shoulder direction, expression, framing crop, or face-to-frame proportion."
         )
         if clean_appearance:
             parts.append(f"Current outfit & hair (override reference clothing): {clean_appearance}.")
@@ -596,8 +538,9 @@ class MediaPlugin:
         *,
         appearance: str,
         weather: str,
+        co_presence: str = "",
     ) -> Path | None:
-        """Render a candid M6 smartphone photo and persist asset metadata."""
+        """Render a physically authentic M6 smartphone photo honoring the character's own composition."""
         clean_scene = str(scene_prompt or "").strip()
         if not clean_scene:
             return None
@@ -613,24 +556,18 @@ class MediaPlugin:
             return None
 
         now = now_shanghai()
-        recent_framings = self.store.load_kv("recent_photo_framings", [])
-        if not isinstance(recent_framings, list):
-            recent_framings = []
-        recent_ids = [str(x) for x in recent_framings if str(x)]
-        framing_id, target_size, preferred_yaw, framing_directive, includes_character = _select_photo_framing(
-            clean_scene,
-            recent_framing_ids=recent_ids,
-            seed_token=f"{now.isoformat()}:{clean_scene}:{len(recent_ids)}",
-        )
-
+        includes_character = _scene_includes_character(clean_scene)
+        target_size = _infer_photo_size(clean_scene, includes_character=includes_character)
         full_prompt = _build_m6_mobile_photo_prompt(
             clean_scene,
             appearance=appearance,
             weather=weather,
-            framing_directive=framing_directive,
             includes_character=includes_character,
+            co_presence=co_presence,
         )
+
         refs: tuple[Path, ...] = ()
+        ref_order_tag = "none"
         if includes_character:
             cfg = self._get_settings()
             vis_path = getattr(cfg, "visual_identity_path", REPO_ROOT / "configs" / "visual_identity.yaml")
@@ -641,19 +578,20 @@ class MediaPlugin:
             raw_refs = visual_reference_paths(
                 vis_path if vis_path.is_file() else None,
                 profile="everyday_selfie",
-                scene_hint=f"{clean_scene}:{framing_id}",
+                scene_hint=f"{now.isoformat()}:{clean_scene}",
                 max_references=2,
             )
-            # Break 04-night-walk-turn's right-facing pose lock by placing left-facing 05 first for left/mirror shots
-            if preferred_yaw == "left" and len(raw_refs) >= 2:
-                left_ref = REPO_ROOT / "assets" / "reference" / "05-restaurant-seated.png"
-                if left_ref.is_file():
-                    other = next((r for r in raw_refs if r != left_ref), raw_refs[0])
-                    refs = (left_ref, other)
-                else:
-                    refs = tuple(reversed(raw_refs))
+            # Alternate primary reference image order (05 left-yaw vs 04 right-yaw) across consecutive selfies
+            # so image-edit models never lock onto a single head tilt or shoulder angle.
+            photo_seq = int(self.store.load_kv("selfie_ref_seq", 0) or 0)
+            left_ref = REPO_ROOT / "assets" / "reference" / "05-restaurant-seated.png"
+            if len(raw_refs) >= 2 and (photo_seq % 2 == 0) and left_ref.is_file():
+                other = next((r for r in raw_refs if r != left_ref), raw_refs[0])
+                refs = (left_ref, other)
+                ref_order_tag = "05_first"
             else:
                 refs = raw_refs
+                ref_order_tag = "04_first"
 
         digest = hashlib.sha256(f"{now.isoformat()}:{clean_scene}".encode("utf-8")).hexdigest()[:10]
         asset_id = f"photo-{now.strftime('%Y%m%dT%H%M%S')}-{digest}"
@@ -673,7 +611,8 @@ class MediaPlugin:
             return None
 
         if includes_character:
-            self.store.save_kv("recent_photo_framings", (recent_ids + [framing_id])[-6:], at=now)
+            photo_seq = int(self.store.load_kv("selfie_ref_seq", 0) or 0)
+            self.store.save_kv("selfie_ref_seq", photo_seq + 1, at=now)
 
         self.store.record_media_asset(
             asset_id=asset_id,
@@ -681,9 +620,9 @@ class MediaPlugin:
             file_path=str(generated.path),
             caption=clean_scene,
             metadata={
-                "framing_id": framing_id,
                 "size": target_size,
                 "includes_character": includes_character,
+                "ref_order": ref_order_tag,
                 "appearance": appearance,
                 "weather": weather,
                 "prompt_preview": full_prompt[:400],

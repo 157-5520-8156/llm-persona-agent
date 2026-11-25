@@ -742,6 +742,7 @@ class QQChannelPlugin:
                 scene,
                 appearance=emb.appearance,
                 weather=emb.weather,
+                co_presence=emb.co_presence,
             )
             if photo_path is not None and photo_path.is_file():
                 try:

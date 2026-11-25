@@ -514,7 +514,7 @@ async def test_open_causal_fate_arc_survives_ambient_eviction_and_resolves(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_photo_generator_rotates_selfie_angles_and_skips_refs_for_rear_pov(
+async def test_photo_generator_enforces_handheld_physics_alternates_refs_and_skips_rear_pov(
     tmp_path: Path,
 ) -> None:
     from companion_daemon.image_generation import GeneratedImage
@@ -533,7 +533,13 @@ async def test_photo_generator_rotates_selfie_angles_and_skips_refs_for_rear_pov
             reference_images: Any = (),
         ) -> GeneratedImage:
             refs = tuple(reference_images)
-            calls.append({"prompt": prompt, "size": size, "ref_count": len(refs)})
+            calls.append(
+                {
+                    "prompt": prompt,
+                    "size": size,
+                    "ref_names": [p.name for p in refs],
+                }
+            )
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"\x89PNG\r\n\x1a\nfake")
             return GeneratedImage(path=output_path, prompt=prompt, content_type="image/png")
@@ -544,17 +550,22 @@ async def test_photo_generator_rotates_selfie_angles_and_skips_refs_for_rear_pov
     try:
         # 1. Rear-camera POV scene (coffee & desk) -> MUST pass 0 portrait references!
         await mp.render_living_photo("随手拍眼前桌上的热美式和摊开的笔记本", appearance="灰卫衣", weather="阴天")
-        assert calls[-1]["ref_count"] == 0
+        assert calls[-1]["ref_names"] == []
         assert "NO face or portrait" in calls[-1]["prompt"]
 
-        # 2. Three consecutive generic selfies -> MUST pick 3 DIFFERENT framings (never repeating last 2!)
-        for idx in range(3):
-            await mp.render_living_photo(f"在宿舍书桌前随手自拍一张 #{idx}", appearance="米色开衫", weather="上海阴，8°C")
-        recent_framings = store.load_kv("recent_photo_framings", [])
-        assert len(recent_framings) == 3
-        assert len(set(recent_framings)) == 3, f"expected 3 distinct angles, got {recent_framings}"
-        for call in calls[1:]:
-            assert call["ref_count"] >= 1
-            assert "COMPLETELY DISCARD and DO NOT copy the reference photos' camera angle" in call["prompt"]
+        # 2. Consecutive selfies -> STRICT handheld physics (no ghost 3rd-person camera!) AND alternating primary ref 05 vs 04
+        await mp.render_living_photo(
+            "凑超近怼脸自拍，整个脸几乎占满镜头，鼓着嘴吐槽冷死了",
+            appearance="米色开衫",
+            weather="上海阴，8°C",
+        )
+        await mp.render_living_photo(
+            "举远一点手持自拍，带出背后图书馆窗外的雨",
+            appearance="米色开衫",
+            weather="上海阴，8°C",
+        )
+        assert "NEVER a floating third-person camera" in calls[1]["prompt"]
+        assert "COMPLETELY IGNORE and DO NOT copy" in calls[1]["prompt"]
+        assert calls[1]["ref_names"][0] != calls[2]["ref_names"][0]
     finally:
         store.close()
