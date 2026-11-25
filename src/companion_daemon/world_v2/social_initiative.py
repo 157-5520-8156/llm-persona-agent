@@ -2124,6 +2124,58 @@ class SocialInitiativeCompiler:
             key=lambda item: (item.scheduled_for or logical_time, item.consideration_id),
             default=None,
         )
+    def _first_unanswered_proactive_plan(
+        self,
+        projection,
+        *,
+        latest_message_revision: int,
+    ) -> tuple[int | None, str | None, dict[str, object]]:
+        manifest_action_kind_by_plan_id: dict[str, object] = {}
+        plan_id_by_action_id: dict[str, str] = {}
+        for manifest in getattr(projection, "expression_plan_manifests", ()):
+            beats = getattr(manifest, "beats", ())
+            if not beats:
+                continue
+            first_action = getattr(beats[0], "action", None)
+            manifest_action_kind_by_plan_id[manifest.plan_id] = getattr(
+                first_action,
+                "kind",
+                getattr(first_action, "action_type", None),
+            )
+            for beat in beats:
+                act = getattr(beat, "action", None)
+                act_id = getattr(act, "action_id", None)
+                if isinstance(act_id, str) and act_id:
+                    plan_id_by_action_id[act_id] = manifest.plan_id
+        completed_unanswered: list[tuple[int, str | None]] = []
+        for item in getattr(projection, "trigger_processes", ()):
+            if (
+                getattr(item, "process_kind", None) == "proactive_action_deliberation"
+                and getattr(item, "state", None) == "terminal"
+                and str(getattr(item, "trigger_ref", "") or "").startswith(
+                    "proactive-consideration:consideration:social-initiative:"
+                )
+                and str(getattr(item, "runtime_outcome_ref", "") or "").startswith(
+                    "proactive:authorized:"
+                )
+                and getattr(item, "source_evidence_ref", None)
+            ):
+                src_rev = self._source_world_revision(
+                    projection, str(item.source_evidence_ref)
+                )
+                if src_rev > latest_message_revision:
+                    act_id = str(item.runtime_outcome_ref).removeprefix(
+                        "proactive:authorized:"
+                    )
+                    completed_unanswered.append(
+                        (src_rev, plan_id_by_action_id.get(act_id))
+                    )
+        if not completed_unanswered:
+            return None, None, manifest_action_kind_by_plan_id
+        completed_unanswered.sort(key=lambda pair: (pair[0], pair[1] or ""))
+        first_rev, first_plan_id = completed_unanswered[0]
+        return first_rev, first_plan_id, manifest_action_kind_by_plan_id
+
     async def _expired_expectation_contact(
         self,
         projection,
@@ -2137,35 +2189,13 @@ class SocialInitiativeCompiler:
             if getattr(projection, "message_observations", ())
             else 0
         )
-        completed_unanswered_proactive_expectation_revisions = [
-            self._source_world_revision(projection, str(item.source_evidence_ref))
-            for item in getattr(projection, "trigger_processes", ())
-            if getattr(item, "process_kind", None) == "proactive_action_deliberation"
-            and getattr(item, "state", None) == "terminal"
-            and str(getattr(item, "trigger_ref", "") or "").startswith(
-                "proactive-consideration:consideration:social-initiative:"
-            )
-            and str(getattr(item, "runtime_outcome_ref", "") or "").startswith(
-                "proactive:authorized:"
-            )
-            and getattr(item, "source_evidence_ref", None)
-            and self._source_world_revision(projection, str(item.source_evidence_ref))
-            > latest_message_revision
-        ]
-        first_proactive_expectation_revision = (
-            min(completed_unanswered_proactive_expectation_revisions)
-            if completed_unanswered_proactive_expectation_revisions
-            else None
+        (
+            first_proactive_expectation_revision,
+            first_proactive_plan_id,
+            manifest_action_kind_by_plan_id,
+        ) = self._first_unanswered_proactive_plan(
+            projection, latest_message_revision=latest_message_revision
         )
-        manifest_action_kind_by_plan_id = {
-            manifest.plan_id: getattr(
-                getattr(manifest.beats[0], "action", None),
-                "kind",
-                getattr(getattr(manifest.beats[0], "action", None), "action_type", None),
-            )
-            for manifest in getattr(projection, "expression_plan_manifests", ())
-            if getattr(manifest, "beats", ())
-        }
         for expired in unanswered_response_expectations(projection, due_only=not allow_future):
             consideration_id = expired_expectation_consideration_id(expired.plan_id)
             if consideration_id in excluded_consideration_ids:
@@ -2176,6 +2206,7 @@ class SocialInitiativeCompiler:
                 first_proactive_expectation_revision is not None
                 and manifest_action_kind_by_plan_id.get(expired.plan_id)
                 in {"proactive_message", "followup"}
+                and expired.plan_id != first_proactive_plan_id
                 and expired.receipt_world_revision > first_proactive_expectation_revision
             ):
                 continue
@@ -2368,41 +2399,20 @@ class SocialInitiativeCompiler:
             )
             if opportunity is not None:
                 candidates.append((due.opens_at, opportunity))
-        completed_unanswered_proactive_revisions = [
-            self._source_world_revision(projection, str(item.source_evidence_ref))
-            for item in getattr(projection, "trigger_processes", ())
-            if getattr(item, "process_kind", None) == "proactive_action_deliberation"
-            and getattr(item, "state", None) == "terminal"
-            and str(getattr(item, "trigger_ref", "") or "").startswith(
-                "proactive-consideration:consideration:social-initiative:"
-            )
-            and str(getattr(item, "runtime_outcome_ref", "") or "").startswith(
-                "proactive:authorized:"
-            )
-            and getattr(item, "source_evidence_ref", None)
-            and self._source_world_revision(projection, str(item.source_evidence_ref))
-            > latest_message_revision
-        ]
-        first_proactive_revisit_revision = (
-            min(completed_unanswered_proactive_revisions)
-            if completed_unanswered_proactive_revisions
-            else None
+        (
+            first_proactive_revisit_revision,
+            first_proactive_revisit_plan_id,
+            manifest_action_kind_by_plan_id,
+        ) = self._first_unanswered_proactive_plan(
+            projection, latest_message_revision=latest_message_revision
         )
-        manifest_action_kind_by_plan_id = {
-            manifest.plan_id: getattr(
-                getattr(manifest.beats[0], "action", None),
-                "kind",
-                getattr(getattr(manifest.beats[0], "action", None), "action_type", None),
-            )
-            for manifest in getattr(projection, "expression_plan_manifests", ())
-            if getattr(manifest, "beats", ())
-        }
         for leftover in unfinished_revisits(projection, due_only=not allow_future):
             consideration_id = due_revisit_consideration_id(leftover.plan_id)
             if (
                 first_proactive_revisit_revision is not None
                 and manifest_action_kind_by_plan_id.get(leftover.plan_id)
                 in {"proactive_message", "followup"}
+                and leftover.plan_id != first_proactive_revisit_plan_id
                 and leftover.receipt_world_revision > first_proactive_revisit_revision
             ):
                 continue

@@ -1363,6 +1363,7 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
         else:
             result.pop("expression_hard_boundaries", None)
 
+    raw_recent_dialogue_for_gap: object = None
     snapshot = result.get("inner_life_snapshot")
     if isinstance(snapshot, dict):
         snap_copy = {
@@ -1446,6 +1447,7 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
                 and result["current_trigger_message"].get("live_chat_window")
             )
             rd = mats.get("recent_dialogue")
+            raw_recent_dialogue_for_gap = rd
             if isinstance(rd, dict):
                 rd_copy: dict[str, object] = {}
                 if isinstance(rd.get("stable_turns"), list):
@@ -1598,6 +1600,14 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
                 f"注意：对方这条消息是约 {delayed_min} 分钟前发的，并非刚收到；"
                 "请按真实时间差自然承接（如刚看到/刚忙完/刚醒），不要假装秒回。"
             )
+        unanswered_note = _counterpart_unanswered_gap_note(
+            cur_msg_tail,
+            snap_tail if isinstance(snap_tail, Mapping) else None,
+            mats_tail if isinstance(mats_tail, Mapping) else None,
+            raw_recent_dialogue=raw_recent_dialogue_for_gap if isinstance(snap_tail, Mapping) else None,
+        )
+        if unanswered_note:
+            tail_updates["unanswered_gap_note"] = unanswered_note
         if tail_updates:
             result["current_trigger_message"] = {
                 **cur_msg_tail,
@@ -1696,6 +1706,156 @@ def _delayed_trigger_elapsed_minutes(
     if delta_s < 300:
         return None
     return int(round(delta_s / 60.0))
+
+
+_LIVE_WINDOW_COMPANION_AGE_RE = re.compile(
+    r"^我（(\d+)\s*(小时|天)前）[：:]\s*(.*)$"
+)
+_LIVE_WINDOW_AGED_COUNTERPART_RE = re.compile(
+    r"^(?:他|对方)（\d+\s*(?:分钟|小时|天)前）[：:]"
+)
+
+
+def _counterpart_unanswered_gap_note(
+    cur_msg: Mapping[str, object],
+    snap: Mapping[str, object] | None,
+    mats: Mapping[str, object] | None,
+    *,
+    raw_recent_dialogue: object = None,
+) -> str | None:
+    """Detect when the counterpart left her previous message(s) unanswered for >=3h
+    before suddenly reappearing, strictly in volatile tail (zero KV prefix drift)."""
+    cur_raw = (
+        cur_msg.get("observed_at")
+        or (mats.get("logical_time") if isinstance(mats, Mapping) else None)
+        or (snap.get("logical_time") if isinstance(snap, Mapping) else None)
+    )
+    cur_dt: datetime | None = None
+    if isinstance(cur_raw, str) and cur_raw.strip():
+        try:
+            parsed = datetime.fromisoformat(cur_raw.replace("Z", "+00:00"))
+            if parsed.tzinfo is not None:
+                cur_dt = parsed
+        except ValueError:
+            cur_dt = None
+
+    unanswered_texts: list[str] = []
+    gap_hours: float | None = None
+
+    # 1. Prefer structured recent_dialogue timestamps when available
+    rd_source = (
+        raw_recent_dialogue
+        if raw_recent_dialogue is not None
+        else (mats.get("recent_dialogue") if isinstance(mats, Mapping) else None)
+    )
+    if rd_source is not None and cur_dt is not None:
+        rd = rd_source
+        rd_entries: list[Mapping[str, object]] = []
+        if isinstance(rd, list):
+            rd_entries = [e for e in rd if isinstance(e, Mapping)]
+        elif isinstance(rd, Mapping):
+            rd_entries = [e for e in (rd.get("stable_turns") or []) if isinstance(e, Mapping)]
+            if isinstance(rd.get("volatile_last_turn"), Mapping):
+                rd_entries.append(rd["volatile_last_turn"])
+        # Strip current incoming counterpart turn(s) at the tail
+        prior: list[Mapping[str, object]] = list(rd_entries)
+        while prior:
+            last = prior[-1]
+            spk = str(last.get("speaker") or "").strip().lower()
+            reasons = last.get("continuity_reasons") or ()
+            is_cur = isinstance(reasons, (list, tuple, set)) and "current_turn" in reasons
+            if spk == "counterpart" and is_cur:
+                prior.pop()
+                continue
+            if spk == "counterpart":
+                occ_raw = last.get("occurred_at")
+                if isinstance(occ_raw, str):
+                    try:
+                        occ_dt = datetime.fromisoformat(occ_raw.replace("Z", "+00:00"))
+                        if occ_dt.tzinfo is not None and abs((cur_dt - occ_dt).total_seconds()) <= 15.0:
+                            prior.pop()
+                            continue
+                    except ValueError:
+                        pass
+            break
+        trailing_comp: list[tuple[datetime, str]] = []
+        for entry in reversed(prior):
+            spk = str(entry.get("speaker") or "").strip().lower()
+            if spk in {"companion", "assistant", "self", "agent"}:
+                occ_raw = entry.get("occurred_at")
+                txt = str(entry.get("text") or "").strip()
+                occ_dt = None
+                if isinstance(occ_raw, str):
+                    try:
+                        parsed = datetime.fromisoformat(occ_raw.replace("Z", "+00:00"))
+                        if parsed.tzinfo is not None:
+                            occ_dt = parsed
+                    except ValueError:
+                        occ_dt = None
+                if occ_dt is not None:
+                    trailing_comp.append((occ_dt, txt))
+            else:
+                break
+        if trailing_comp:
+            trailing_comp.reverse()
+            newest_comp_dt = trailing_comp[-1][0]
+            delta_h = (cur_dt - newest_comp_dt).total_seconds() / 3600.0
+            if delta_h >= 3.0:
+                gap_hours = delta_h
+                unanswered_texts = [t for _, t in trailing_comp if t]
+
+    # 2. Fallback to live_chat_window age tags (`我（6小时前）：...`) when recent_dialogue was already dropped
+    if gap_hours is None:
+        lw = cur_msg.get("live_chat_window")
+        if isinstance(lw, list) and lw:
+            from .fuzzy_trace_hygiene import _COMPANION_PREFIX_RE
+
+            idx = len(lw) - 1
+            # Skip only current-burst trailing counterpart lines (no prior-age tag)
+            while (
+                idx >= 0
+                and isinstance(lw[idx], str)
+                and not _COMPANION_PREFIX_RE.match(lw[idx])
+                and not _LIVE_WINDOW_AGED_COUNTERPART_RE.match(lw[idx])
+            ):
+                idx -= 1
+            trailing_lines: list[tuple[float, str]] = []
+            while idx >= 0 and isinstance(lw[idx], str) and _COMPANION_PREFIX_RE.match(lw[idx]):
+                m = _LIVE_WINDOW_COMPANION_AGE_RE.match(lw[idx])
+                if m:
+                    num = float(m.group(1))
+                    hrs = num * 24.0 if m.group(2) == "天" else num
+                    trailing_lines.append((hrs, m.group(3).strip()))
+                idx -= 1
+            if trailing_lines:
+                trailing_lines.reverse()
+                newest_hrs = trailing_lines[-1][0]
+                if newest_hrs >= 3.0:
+                    gap_hours = newest_hrs
+                    unanswered_texts = [t for _, t in trailing_lines if t]
+
+    if gap_hours is None or gap_hours < 3.0 or not unanswered_texts:
+        return None
+    combined_unanswered = "\n".join(unanswered_texts)
+    # Normal overnight sleep after she literally said goodnight (<12h) is not ghosting
+    if gap_hours < 12.0 and _SLEEP_GOODBYE_TURN_RE.search(combined_unanswered):
+        return None
+    if gap_hours >= 24.0:
+        days = int(round(gap_hours / 24.0))
+        gap_label = f"约 {days} 天"
+    else:
+        gap_label = f"约 {int(round(gap_hours))} 小时"
+    snippet = next(
+        (t for t in unanswered_texts if t and not _line_has_sticker_marker(t)),
+        unanswered_texts[0],
+    )
+    snippet = " ".join(snippet.split())[:36]
+    return (
+        f"客观对话间隔：你上一轮发出去的消息（{gap_label}前，共 {len(unanswered_texts)} 条，如“{snippet}”）"
+        "对方一直没回，隔了这么久此刻才重新发来消息。请按此刻真实感受自然反应——"
+        "如果真的无所谓就随口接；如果心里有点被晾着的不痛快、冷下来了、想调侃/戳破一句“舍得回来了”或懒得热络少回两句，"
+        "完全允许真实流露并同步如实记录 affect 与 about_us/why_us/us_deltas，不必为了显得懂事大度而自动假装没发生。"
+    )
 
 
 def _line_has_sticker_marker(text: str) -> bool:
