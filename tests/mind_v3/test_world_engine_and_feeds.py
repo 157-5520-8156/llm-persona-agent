@@ -1,0 +1,690 @@
+"""Offline unit tests for Mind v3 Ring 2: ExternalFeedsClient & WorldEngine.
+
+Uses :memory: SQLite, stub LLM, and httpx.MockTransport — ZERO live network calls.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from companion_daemon.mind_v3.config import MindV3Config
+from companion_daemon.mind_v3.external_feeds import (
+    BILIBILI_POPULAR_URL,
+    ExternalFeedsClient,
+    FeedItem,
+    filter_fresh_feed_items,
+    format_shanghai_weather,
+)
+from companion_daemon.mind_v3.models import SHANGHAI_TZ, EmbodiedState, WorldEvent
+from companion_daemon.mind_v3.store import MindV3Store
+from companion_daemon.mind_v3.world_engine import WorldEngine
+
+
+def _make_config() -> MindV3Config:
+    return MindV3Config(
+        primary_provider="deepseek",
+        deepseek_api_key="test-key",
+        deepseek_base_url="https://api.deepseek.com",
+        deepseek_model="deepseek-chat",
+        gemini_api_key="",
+        gemini_base_url="https://generativelanguage.googleapis.com",
+        gemini_model="gemini-3.8-flash",
+        openai_proxy_url="http://127.0.0.1:7890",
+        db_path=Path(":memory:"),
+        prehistory_db_path=Path("/nonexistent/prehistory.sqlite"),
+        character_yaml_path=Path("/nonexistent/character.yaml"),
+        sticker_vault_dir=Path("/nonexistent/stickers"),
+        bge_base_url="http://127.0.0.1:8190/v1",
+        bge_model="bge-m3",
+        onebot_api_url="http://127.0.0.1:3000",
+        onebot_access_token=None,
+        onebot_event_token=None,
+        target_user_id="123456",
+        counterpart_name="丁奥轩",
+        feed_poll_interval_seconds=1800.0,
+    )
+
+
+class _StubLLM:
+    def __init__(self, responses: list[dict[str, Any]]) -> None:
+        self._responses = list(responses)
+        self.calls: list[dict[str, Any]] = []
+
+    async def complete_json(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        purpose: str,
+        temperature: float,
+        max_tokens: int,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        self.calls.append(
+            {
+                "system_prompt": system_prompt,
+                "user_prompt": user_prompt,
+                "purpose": purpose,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+            }
+        )
+        payload = self._responses.pop(0) if self._responses else {}
+        return payload, {"purpose": purpose}
+
+
+class _FakeClock:
+    def __init__(self, start: float = 1000.0) -> None:
+        self.now = start
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+# ---------------------------------------------------------------------------
+# 1. Core NPC seeding & lossless rendering
+# ---------------------------------------------------------------------------
+def test_core_npcs_seeded_and_rendered_without_hiding_parents() -> None:
+    store = MindV3Store(":memory:")
+    cfg = _make_config()
+    WorldEngine(cfg, store)
+
+    npcs = store.all_npcs()
+    ids = {n.npc_id for n in npcs}
+    assert ids == {
+        "npc:mother-shen",
+        "npc:father-shen",
+        "npc:roommate-zhouqi",
+        "npc:friend-xuqiao",
+        "npc:friend-chenjiahe",
+        "npc:friend-linxia",
+        "npc:senior-suting",
+    }
+
+    # Re-initializing on non-empty store must NOT overwrite customized NPC state
+    store.append_npc_note("npc:roommate-zhouqi", "借了吹风机还没还")
+    engine2 = WorldEngine(cfg, store)
+    zhouqi = [n for n in store.all_npcs() if n.npc_id == "npc:roommate-zhouqi"][0]
+    assert "借了吹风机还没还" in zhouqi.open_notes
+
+    rendered = engine2.render_present_world(datetime(2026, 11, 25, 15, 20, tzinfo=SHANGHAI_TZ))
+    assert "沈岚" in rendered and "妈妈" in rendered
+    assert "爸爸" in rendered
+    assert "周祺" in rendered and "室友" in rendered
+    assert "许桥" in rendered
+    assert "陈嘉禾" in rendered
+    assert "(stranger)" not in rendered.lower()
+    store.close()
+
+
+# ---------------------------------------------------------------------------
+# 2. Pure recency filter & active feed polling (zero 2025-04 stale items)
+# ---------------------------------------------------------------------------
+def test_filter_fresh_feed_items_strictly_rejects_stale_2025_04_and_undated() -> None:
+    now = datetime(2026, 11, 25, 14, 0, tzinfo=SHANGHAI_TZ)
+    stale_april_2025_ts = int(datetime(2025, 4, 15, 12, 0, tzinfo=SHANGHAI_TZ).timestamp())
+    just_too_old_ts = int((now - timedelta(days=7, minutes=1)).timestamp())
+    fresh_recent_ts = int((now - timedelta(days=2)).timestamp())
+
+    raw_dicts = [
+        {"bvid": "BV1stale2025", "title": "2025年4月老视频", "pubdate": stale_april_2025_ts},
+        {"bvid": "BV1old8d", "title": "超过7天的视频", "pubdate": just_too_old_ts},
+        {"bvid": "BV1nodate", "title": "没有时间的条目", "pubdate": None},
+        {"bvid": "BV1fresh", "title": "两天前的新鲜视频", "pubdate": fresh_recent_ts},
+    ]
+    kept_dicts = filter_fresh_feed_items(raw_dicts, now=now, max_age_days=7)
+    assert [d["bvid"] for d in kept_dicts] == ["BV1fresh"]
+
+    feed_objs = [
+        FeedItem(
+            source="少数派",
+            title="2025年4月旧文章",
+            published_at=datetime(2025, 4, 10, 9, 0, tzinfo=SHANGHAI_TZ),
+        ),
+        FeedItem(
+            source="少数派",
+            title="今天的文章",
+            published_at=now - timedelta(hours=3),
+        ),
+    ]
+    kept_objs = filter_fresh_feed_items(feed_objs, now=now, max_age_days=7)
+    assert [x.title for x in kept_objs] == ["今天的文章"]
+
+
+@pytest.mark.asyncio
+async def test_poll_fresh_feeds_parses_dedups_filters_stale_and_survives_errors() -> None:
+    now = datetime(2026, 11, 25, 14, 0, tzinfo=SHANGHAI_TZ)
+    fresh_ts = int((now - timedelta(hours=5)).timestamp())
+    stale_ts = int(datetime(2025, 4, 18, 8, 0, tzinfo=SHANGHAI_TZ).timestamp())
+    requested_urls: list[str] = []
+
+    bili_payload = {
+        "code": 0,
+        "data": {
+            "list": [
+                {
+                    "bvid": "BV1freshA",
+                    "title": "秋日上海梧桐街拍指南",
+                    "owner": {"name": "胶片小周"},
+                    "pubdate": fresh_ts,
+                },
+                {
+                    "bvid": "BV1freshA",  # duplicate bvid
+                    "title": "秋日上海梧桐街拍指南",
+                    "owner": {"name": "胶片小周"},
+                    "pubdate": fresh_ts,
+                },
+                {
+                    "bvid": "BV1stale2025",
+                    "title": "2025年4月僵尸榜单视频",
+                    "owner": {"name": "旧榜UP"},
+                    "pubdate": stale_ts,
+                },
+            ]
+        },
+    }
+    sspai_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        "<rss version='2.0'><channel><title>少数派</title>"
+        "<item><title>2026秋冬桌面整理笔记</title>"
+        "<guid>sspai-1</guid>"
+        "<pubDate>Tue, 24 Nov 2026 10:00:00 +0800</pubDate></item>"
+        "<item><title>2025年4月过期评测</title>"
+        "<guid>sspai-old</guid>"
+        "<pubDate>Fri, 18 Apr 2025 10:00:00 +0800</pubDate></item>"
+        "</channel></rss>"
+    ).encode("utf-8")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        requested_urls.append(url)
+        assert "/ranking/v2" not in url  # Never call dead ranking/v2 endpoint!
+        if "api.bilibili.com/x/web-interface/popular" in url:
+            return httpx.Response(200, json=bili_payload)
+        if "sspai.com/feed" in url:
+            return httpx.Response(200, content=sspai_xml)
+        # Simulate another RSS feed failing with HTTP 503 — must fail-open!
+        return httpx.Response(503, text="upstream temporarily down")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        feeds = ExternalFeedsClient(
+            _make_config(),
+            http_client=client,
+            rss_sources=(
+                ("少数派", "https://sspai.com/feed"),
+                ("机核", "https://www.gcores.com/rss"),
+            ),
+        )
+        items = await feeds.poll_fresh_feeds(now=now, asleep=False)
+
+    assert any(BILIBILI_POPULAR_URL == u for u in requested_urls)
+    assert items == [
+        "[B站热门] 秋日上海梧桐街拍指南（胶片小周）",
+        "[少数派] 2026秋冬桌面整理笔记",
+    ]
+
+
+# ---------------------------------------------------------------------------
+# 3. Sleep-gating (zero network calls when asleep=True)
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_poll_fresh_feeds_is_sleep_gated() -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json={"code": 0, "data": {"list": []}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        feeds = ExternalFeedsClient(_make_config(), http_client=client)
+        result = await feeds.poll_fresh_feeds(
+            now=datetime(2026, 11, 25, 2, 30, tzinfo=SHANGHAI_TZ),
+            asleep=True,
+        )
+
+    assert result == []
+    assert calls == 0
+
+
+# ---------------------------------------------------------------------------
+# 4. Weather error negative cache <= 60s & good cache 30 min
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_weather_negative_cache_max_60s_and_retries_cleanly_at_61s() -> None:
+    clock = _FakeClock(start=5000.0)
+    attempts = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return httpx.Response(502, text="bad gateway")
+        return httpx.Response(
+            200,
+            json={
+                "current": {
+                    "temperature_2m": 14.2,
+                    "weather_code": 2,
+                    "wind_speed_10m": 11.0,
+                }
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        # Even if caller passes a huge error TTL, client caps it strictly at <= 60s.
+        feeds = ExternalFeedsClient(
+            _make_config(),
+            http_client=client,
+            clock=clock,
+            weather_error_ttl_seconds=1800.0,
+        )
+
+        # t=0: first call fails -> returns "" and negative-caches
+        r1 = await feeds.fetch_shanghai_weather()
+        assert r1 == ""
+        assert attempts == 1
+
+        # t=30s: still within 60s negative cache -> no HTTP retry
+        clock.advance(30.0)
+        r2 = await feeds.fetch_shanghai_weather()
+        assert r2 == ""
+        assert attempts == 1
+
+        # t=61s: negative cache expired -> retries and succeeds cleanly
+        clock.advance(31.0)
+        r3 = await feeds.fetch_shanghai_weather()
+        assert r3 == "上海多云，14°C，微风"
+        assert attempts == 2
+
+        # Good result is cached for 30 min (1800s)
+        clock.advance(1700.0)
+        r4 = await feeds.fetch_shanghai_weather()
+        assert r4 == "上海多云，14°C，微风"
+        assert attempts == 2
+
+        # After 30 min (total +1801s), refreshes again
+        clock.advance(101.0)
+        r5 = await feeds.fetch_shanghai_weather()
+        assert r5 == "上海多云，14°C，微风"
+        assert attempts == 3
+
+
+def test_format_shanghai_weather_handles_daily_and_invalid_payloads() -> None:
+    assert format_shanghai_weather(None) == ""
+    assert format_shanghai_weather({"current": {"temperature_2m": True}}) == ""
+    formatted = format_shanghai_weather(
+        {
+            "current": {"temperature_2m": 13.8, "weather_code": 61, "wind_speed_10m": 12.5},
+            "daily": {"temperature_2m_min": [10.1], "temperature_2m_max": [17.6]},
+        }
+    )
+    assert formatted == "上海小雨，14°C，微风（今日10~18°C）"
+
+
+# ---------------------------------------------------------------------------
+# 5. WorldEngine tick(): causal event, dynamic NPC (zero >=3 gate), leads,
+#    and NO premature mid-sleep settlement paradox
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_tick_commits_causal_event_dynamic_npc_and_consumes_user_lead() -> None:
+    store = MindV3Store(":memory:")
+    cfg = _make_config()
+    now = datetime(2026, 11, 25, 16, 0, tzinfo=SHANGHAI_TZ)
+
+    stub_llm = _StubLLM(
+        [
+            {
+                "embodied_update": {
+                    "location": "愚园路独立书店",
+                    "current_activity": "在二楼翻新到的散文集",
+                    "physical_friction": "店里很安静，手机静音放包里偶尔瞄一眼",
+                    "appearance": "穿燕麦色针织开衫配牛仔裤，头发松松挽了个低丸子头",
+                    "physical_feel": "逛了一下午脚有点酸但心情很松弛",
+                    "co_presence": "书店里零星几个看书的陌生客人",
+                    "asleep": False,
+                },
+                "event": {
+                    "causal_weight": "causal",
+                    "summary": (
+                        "顺着之前聊天里被安利的愚园路旧书店摸过来逛了一圈，在二楼遇到文学社学姐周栀安也在淘二手诗集。"
+                        "她随口问知栀下周六愿不愿意一起去帮一个独立书展看半天摊，还加了微信发了大致时间表。"
+                        "知栀当时没立刻拍板，只说回去对一下课程安排再答复她。"
+                    ),
+                    "unknown_boundary": "书展具体的排班时段、报酬/志愿形式以及下周六有没有临时调课都还没确认。",
+                    "involved_npcs": ["周栀安"],
+                    "irreversible": True,
+                },
+                "npc_updates": [
+                    {
+                        "name": "周栀安",
+                        "relation": "华东师大文学社大四学姐",
+                        "recent_state": "最近在帮忙筹备上海独立书展的小展位",
+                        "add_note": "约下周六去书展帮忙看摊，等知栀对完课表答复",
+                    },
+                    {
+                        "npc_id": "npc:roommate-lin",
+                        "recent_state": "在宿舍赶文献综述",
+                        "add_note": "晚上回寝室顺路帮她带杯热美式",
+                    },
+                ],
+                "consumed_user_lead": "愚园路那家二楼有旧诗集的独立书店",
+            }
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "open-meteo.com" in str(request.url):
+            return httpx.Response(
+                200,
+                json={"current": {"temperature_2m": 15.0, "weather_code": 2, "wind_speed_10m": 8.0}},
+            )
+        if "bilibili.com" in str(request.url):
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "list": [
+                            {
+                                "bvid": "BV1nov26",
+                                "title": "上海秋末街头散步实录",
+                                "owner": {"name": "散步bot"},
+                                "pubdate": int((now - timedelta(hours=2)).timestamp()),
+                            }
+                        ]
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        feeds = ExternalFeedsClient(cfg, http_client=client, rss_sources=())
+        engine = WorldEngine(cfg, store, llm=stub_llm, feeds=feeds)
+        engine.record_user_lead("愚园路那家二楼有旧诗集的独立书店")
+        engine.record_user_lead("静安寺附近新开的桂花拿铁")
+
+        ev = await engine.tick(now=now)
+        assert ev is not None
+        assert ev.causal_weight == "causal"
+        assert "周栀安" in ev.involved_npcs
+        assert ev.irreversible is True
+        assert "排班时段" in ev.unknown_boundary
+
+        # Verify Cold-Writer call parameters
+        assert len(stub_llm.calls) == 1
+        assert stub_llm.calls[0]["temperature"] == 0.7
+        assert stub_llm.calls[0]["purpose"] == "world_engine_step"
+
+        # Verify embodied updated & weather refreshed
+        emb = engine.load_embodied()
+        assert emb.location == "愚园路独立书店"
+        assert "燕麦色针织开衫" in emb.appearance
+        assert emb.weather == "上海多云，15°C，微风"
+
+        # Verify brand-new NPC added immediately with ZERO >=3 occurrence threshold
+        npc_names = {n.name for n in store.all_npcs()}
+        assert "周栀安" in npc_names
+        assert {"沈岚", "爸爸", "周祺", "许桥", "陈嘉禾", "林夏", "苏汀"}.issubset(npc_names)
+
+        # Verify matched user lead consumed while unrelated lead remains
+        assert engine.get_user_leads() == ["静安寺附近新开的桂花拿铁"]
+
+        # Verify passive feed populated
+        assert engine.get_passive_feed() == ["[B站热门] 上海秋末街头散步实录（散步bot）"]
+
+        # Verify 45-min cadence gate: 20 minutes later should NOT invoke LLM again
+        ev_too_soon = await engine.tick(now=now + timedelta(minutes=20))
+        assert ev_too_soon is None
+        assert len(stub_llm.calls) == 1
+
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_no_premature_mid_sleep_settlement_paradox() -> None:
+    store = MindV3Store(":memory:")
+    cfg = _make_config()
+
+    # Case A: Already asleep at 02:30 -> must NEVER call LLM, poll feeds, or narrate "一夜安稳"
+    paradox_llm = _StubLLM(
+        [
+            {
+                "event": {
+                    "causal_weight": "ambient",
+                    "summary": "昨晚一夜安稳睡到天亮，精神饱满。",
+                }
+            }
+        ]
+    )
+    feed_hits = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal feed_hits
+        if "bilibili.com" in str(request.url) or "sspai.com" in str(request.url):
+            feed_hits += 1
+        return httpx.Response(
+            200,
+            json={"current": {"temperature_2m": 10.0, "weather_code": 0, "wind_speed_10m": 5.0}},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        feeds = ExternalFeedsClient(cfg, http_client=client)
+        engine = WorldEngine(cfg, store, llm=paradox_llm, feeds=feeds)
+        t_sleep = datetime(2026, 11, 25, 1, 15, tzinfo=SHANGHAI_TZ)
+        engine.save_embodied(
+            EmbodiedState(
+                location="华东师大宿舍",
+                current_activity="睡觉中",
+                asleep=True,
+                awake_hours=0.0,
+                updated_at=t_sleep,
+            )
+        )
+
+        # 02:30 AM mid-sleep tick
+        ev_mid = await engine.tick(now=datetime(2026, 11, 25, 2, 30, tzinfo=SHANGHAI_TZ))
+        assert ev_mid is None
+        assert engine.load_embodied().asleep is True
+        assert len(paradox_llm.calls) == 0
+        assert feed_hits == 0
+        assert store.recent_world_events(limit=10) == []
+
+        rendered_asleep = engine.render_present_world(
+            datetime(2026, 11, 25, 2, 30, tzinfo=SHANGHAI_TZ)
+        )
+        assert "睡眠中" in rendered_asleep
+        assert "一夜安稳" not in rendered_asleep
+
+        # Case B: Even if LLM sets asleep=True during an awake night tick while
+        # trying to smuggle "一夜安稳", the engine blocks the paradoxical event.
+        engine.save_embodied(
+            EmbodiedState(
+                location="华东师大宿舍",
+                current_activity="准备熄灯睡觉",
+                asleep=False,
+                awake_hours=15.0,
+                updated_at=datetime(2026, 11, 25, 23, 30, tzinfo=SHANGHAI_TZ),
+            )
+        )
+        smuggle_llm = _StubLLM(
+            [
+                {
+                    "embodied_update": {
+                        "current_activity": "关灯入睡",
+                        "asleep": True,
+                    },
+                    "event": {
+                        "causal_weight": "ambient",
+                        "summary": "关灯后一夜安稳，一觉睡到天亮。",
+                    },
+                }
+            ]
+        )
+        engine_smuggle = WorldEngine(cfg, store, llm=smuggle_llm)
+        ev_blocked = await engine_smuggle.tick(
+            now=datetime(2026, 11, 25, 23, 50, tzinfo=SHANGHAI_TZ)
+        )
+        assert ev_blocked is None
+        assert engine_smuggle.load_embodied().asleep is True
+        assert all("一夜安稳" not in e.summary for e in store.recent_world_events(limit=10))
+
+        # Case C: Morning wake (08:30 next day, offline deterministic mode llm=None)
+        engine_wake = WorldEngine(cfg, store, llm=None)
+        ev_wake = await engine_wake.tick(
+            now=datetime(2026, 11, 26, 8, 30, tzinfo=SHANGHAI_TZ)
+        )
+        assert ev_wake is not None
+        assert engine_wake.load_embodied().asleep is False
+        assert engine_wake.load_embodied().slept_well is True
+        assert "醒来" in ev_wake.summary
+
+    store.close()
+
+
+# ---------------------------------------------------------------------------
+# 6. async_reconcile_from_speech -> NPC open notes & pending_world_checks
+# ---------------------------------------------------------------------------
+def test_async_reconcile_from_speech_updates_npc_and_pending_checks() -> None:
+    store = MindV3Store(":memory:")
+    engine = WorldEngine(_make_config(), store)
+    now = datetime(2026, 11, 25, 19, 0, tzinfo=SHANGHAI_TZ)
+
+    # Exact name match
+    engine.async_reconcile_from_speech(
+        note="答应周末一起去吃宿舍楼下新开的砂锅",
+        npc_name="周祺",
+        at=now,
+    )
+    # Relation alias match ("妈妈" -> npc:mother-shen)
+    engine.async_reconcile_from_speech(
+        note="妈妈说寄了一箱嘉兴粽子还在快递路上",
+        npc_name="妈妈",
+        at=now,
+    )
+    # Unmatched / general open check -> kv "pending_world_checks"
+    engine.async_reconcile_from_speech(
+        note="聊天时顺口说过要去查下周图书馆闭馆时间",
+        npc_name=None,
+        at=now,
+    )
+
+    by_id = {n.npc_id: n for n in store.all_npcs()}
+    assert "答应周末一起去吃宿舍楼下新开的砂锅" in by_id["npc:roommate-zhouqi"].open_notes
+    assert "妈妈说寄了一箱嘉兴粽子还在快递路上" in by_id["npc:mother-shen"].open_notes
+    checks = store.load_kv("pending_world_checks")
+    assert checks == ["聊天时顺口说过要去查下周图书馆闭馆时间"]
+
+    rendered = engine.render_present_world(now)
+    assert "答应周末一起去吃宿舍楼下新开的砂锅" in rendered
+    assert "妈妈说寄了一箱嘉兴粽子还在快递路上" in rendered
+    store.close()
+
+
+# ---------------------------------------------------------------------------
+# 7. Calendar reality (special_date_cues), 7d variety, and pure CST rendering
+# ---------------------------------------------------------------------------
+def test_special_date_cues_variety_and_pure_cst_render() -> None:
+    store = MindV3Store(":memory:")
+    engine = WorldEngine(_make_config(), store)
+
+    # Birthday window strictly 0..2 days before 04-12
+    assert not any("生日" in c for c in engine.special_date_cues(datetime(2026, 4, 9, 10, 0, tzinfo=SHANGHAI_TZ)))
+    assert any("后天" in c and "21 岁生日" in c for c in engine.special_date_cues(datetime(2026, 4, 10, 10, 0, tzinfo=SHANGHAI_TZ)))
+    assert any("明天" in c and "21 岁生日" in c for c in engine.special_date_cues(datetime(2026, 4, 11, 10, 0, tzinfo=SHANGHAI_TZ)))
+    assert any("今天" in c and "21 岁生日" in c for c in engine.special_date_cues(datetime(2026, 4, 12, 10, 0, tzinfo=SHANGHAI_TZ)))
+    assert not any("生日" in c for c in engine.special_date_cues(datetime(2026, 4, 13, 10, 0, tzinfo=SHANGHAI_TZ)))
+
+    # Major Chinese holidays & exam week
+    assert any("国庆" in c for c in engine.special_date_cues(datetime(2026, 10, 1, 9, 0, tzinfo=SHANGHAI_TZ)))
+    assert any("春节" in c for c in engine.special_date_cues(datetime(2026, 2, 17, 9, 0, tzinfo=SHANGHAI_TZ)))
+    assert any("期末周" in c for c in engine.special_date_cues(datetime(2026, 12, 24, 9, 0, tzinfo=SHANGHAI_TZ)))
+
+    # Pure CST conversion even when caller passes a UTC timestamp!
+    # 2026-04-12 06:15 UTC == 2026-04-12 14:15 CST (周日·下午，北京时间)
+    utc_now = datetime(2026, 4, 12, 6, 15, tzinfo=timezone.utc)
+    engine.save_embodied(
+        EmbodiedState(
+            location="华东师大图书馆三楼",
+            current_activity="整理古代文学笔记",
+            physical_friction="图书馆自习区不能发语音",
+            appearance="穿浅杏色薄针织衫和百褶裙，黑发松松披着",
+            physical_feel="精力不错",
+            awake_hours=6.0,
+            asleep=False,
+            weather="上海多云，19°C，微风",
+            co_presence="周围都是埋头看书的同学",
+            updated_at=utc_now.astimezone(SHANGHAI_TZ),
+        )
+    )
+    engine.add_event(
+        WorldEvent(
+            event_id="we:test-causal-1",
+            occurred_at=datetime(2026, 4, 12, 11, 30, tzinfo=SHANGHAI_TZ),
+            causal_weight="causal",
+            summary="上午和周祺在食堂吃饭时，周祺临时说家里有点急事，可能明天要回趟老家两三天。",
+            unknown_boundary="周祺还没买到车票，具体哪天出发、家里是什么事她没细说。",
+            involved_npcs=("周祺",),
+            shared_with_user=True,
+            irreversible=False,
+        )
+    )
+    engine.set_passive_feed(["[少数派] 春日城市步行路线推荐"])
+    engine.record_user_lead("武康路转角那家桂花拿铁")
+
+    rendered = engine.render_present_world(utc_now)
+    assert "2026-04-12 14:15 (周日·下午，北京时间)" in rendered
+    assert "穿浅杏色薄针织衫和百褶裙" in rendered
+    assert "上海多云，19°C，微风" in rendered
+    assert "21 岁生日" in rendered
+    assert "【已聊过】" in rendered
+    assert "客观未知边界：周祺还没买到车票" in rendered
+    assert "仅作非强制背景见闻" in rendered
+    assert "[少数派] 春日城市步行路线推荐" in rendered
+    assert "武康路转角那家桂花拿铁" in rendered
+
+    variety = engine.recent_7d_variety_summary(utc_now)
+    assert "近7天共记录 1 件事" in variety
+    assert "周祺" in variety
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_pending_world_checks_passed_to_llm_and_resolved_on_tick() -> None:
+    store = MindV3Store(":memory:")
+    cfg = _make_config()
+    now = datetime(2026, 11, 25, 15, 0, tzinfo=SHANGHAI_TZ)
+    stub_llm = _StubLLM(
+        [
+            {
+                "embodied_update": {
+                    "location": "华东师大图书馆门口",
+                    "current_activity": "刚查完周末闭馆通知准备回宿舍",
+                },
+                "event": {
+                    "causal_weight": "ambient",
+                    "summary": "顺路看了眼图书馆公告栏，这周日照常开到晚上十点。",
+                    "unknown_boundary": "",
+                },
+                "resolved_pending_checks": ["查下周图书馆闭馆时间"],
+            }
+        ]
+    )
+    engine = WorldEngine(cfg, store, llm=stub_llm)
+    engine.async_reconcile_from_speech(
+        note="聊天时说过要去查下周图书馆闭馆时间",
+        npc_name=None,
+        at=now - timedelta(hours=1),
+    )
+    ev = await engine.tick(now=now)
+    assert ev is not None
+    assert "查下周图书馆闭馆时间" in stub_llm.calls[0]["user_prompt"]
+    assert engine.get_pending_world_checks() == []
+    store.close()
+

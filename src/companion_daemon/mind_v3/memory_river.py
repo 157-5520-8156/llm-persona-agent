@@ -1,0 +1,670 @@
+"""Mind v3 — Ring 1 Memory River (20-Year Autobiographical Atlas, BGE-M3 1024d, Ebbinghaus Fading & ToM).
+
+Key invariants:
+- Mounts the full 20-year autobiographical atlas (`autobiographical_traces.format_autobiographical_trace_block`)
+  for zero-amnesia resident identity inside the static KV-cacheable prefix.
+- Reads prehistory documents & 1024-dim BGE-M3 vectors from `config.prehistory_db_path` STRICTLY
+  read-only (`?mode=ro`). NEVER writes to `data/companion.epoch2.sqlite`.
+- ZERO 8-predicate fact whitelist: every episodic memory / counterpart fact / self detail is stored
+  and recalled freely via hybrid 6D CCRT resonance + 1024d BGE-M3 cosine + CJK morphological bigrams.
+- Exact hour/minute `prospective_countdown_cues(now)` within [-6h, +48h] so models never confuse
+  upcoming events (e.g. 14:10 vs 15:00) with already-occurred events.
+- Pure 3-tier Ebbinghaus presentation fading (`<=7d` clear / `8-30d` gist / `>30d` hazy) on read
+  without mutating underlying records.
+- Pure Theory-of-Mind `detect_prior_knowledge_mismatch()` against memories whose `known_by` lacks `"user"`.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+import sqlite3
+import uuid
+
+import httpx
+
+from companion_daemon.world_v2 import autobiographical_traces as at
+
+from .config import MindV3Config
+from .models import SHANGHAI_TZ, EpisodicMemory, now_shanghai, to_shanghai
+from .store import MindV3Store
+
+# MemR3 low-information filler gate (skips BGE/recall noise on empty acknowledgements)
+_LOW_INFO_RE = re.compile(
+    r"^[\s嗯哦啊哈呀呢嘛嘿哟行好吧okOK好的收到哈哈嘿嘿笑死无语\.,!！?？~～…]+$"
+)
+_CJK_PARTICLES_RE = re.compile(r"[的了着过吧呢嘛呀啊哦嗯哈就都也还又在把被让给和与跟]")
+_CLAUSE_SPLIT_RE = re.compile(r"[，。！？?!；;\n]+")
+
+# Legacy v2 tool-call instruction embedded in autobiographical_traces._HEADER (strip in v3)
+_LEGACY_V2_ATLAS_SENTENCE = (
+    '仅在 my_stance 暗想而未说出口的往事切勿写入 world_claims；'
+    '若要讲出未在本轮 citable_memory_shortcuts 出现的往事，先用 result_kind="recall" 检索以获取 [Sxx] 引用：'
+)
+
+# Chinese prospective time parsing patterns
+_ZH_DIGITS: dict[str, int] = {
+    "零": 0,
+    "〇": 0,
+    "一": 1,
+    "二": 2,
+    "两": 2,
+    "兩": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+}
+
+_PAST_ONLY_RE = re.compile(r"(?:昨天|昨晚|前天|大前天|上周|上礼拜|上个月|去年|那天|刚才|刚刚|之前)")
+_EXPLICIT_DATE_RE = re.compile(r"(?:(?P<year>\d{4})年)?(?P<month>\d{1,2})月(?P<day>\d{1,2})[日号]")
+_REL_DAY_RE = re.compile(
+    r"(?P<day>大后天|后天|后晚|后早|后日|明天|明晚|明早|明日|今天|今晚|今早|今日)"
+)
+_PERIOD_RE = re.compile(
+    r"(?P<period>凌晨|半夜|清晨|早晨|早上|上午|中午|午后|下午|傍晚|晚上|夜里|今晚|明晚|后晚|今早|明早|后早)"
+)
+_COLON_TIME_RE = re.compile(
+    r"(?P<period>凌晨|半夜|清晨|早晨|早上|上午|中午|午后|下午|傍晚|晚上|夜里|今晚|明晚|后晚|今早|明早|后早)?"
+    r"\s*(?P<hour>\d{1,2})[:：](?P<minute>\d{2})"
+)
+_ZH_OR_ARABIC_NUM = r"(?:\d{1,2}|[零〇一二两兩三四五六七八九十]{1,3})"
+_DIAN_TIME_RE = re.compile(
+    r"(?P<period>凌晨|半夜|清晨|早晨|早上|上午|中午|午后|下午|傍晚|晚上|夜里|今晚|明晚|后晚|今早|明早|后早)?"
+    rf"\s*(?P<hour>{_ZH_OR_ARABIC_NUM})点(?:钟)?"
+    rf"(?P<min_part>半|一刻|三刻|(?:{_ZH_OR_ARABIC_NUM})分?)?"
+)
+
+
+def _cjk_bigrams(text: str) -> set[str]:
+    clean = _CJK_PARTICLES_RE.sub("", re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", text.lower()))
+    if len(clean) < 2:
+        return {clean} if clean else set()
+    return {clean[i : i + 2] for i in range(len(clean) - 1)}
+
+
+def _cosine(a: list[float], b: list[float]) -> float:
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(y * y for y in b))
+    return dot / (na * nb) if na > 0.0 and nb > 0.0 else 0.0
+
+
+def _parse_zh_int(token: str) -> int | None:
+    s = (token or "").strip()
+    if not s:
+        return None
+    if s.isdigit():
+        return int(s)
+    if s == "十":
+        return 10
+    if "十" in s:
+        parts = s.split("十", 1)
+        tens_str, ones_str = parts[0], parts[1]
+        if not tens_str:
+            tens = 1
+        elif len(tens_str) == 1 and tens_str in _ZH_DIGITS:
+            tens = _ZH_DIGITS[tens_str]
+        else:
+            return None
+        if not ones_str:
+            ones = 0
+        elif len(ones_str) == 1 and ones_str in _ZH_DIGITS:
+            ones = _ZH_DIGITS[ones_str]
+        else:
+            return None
+        return tens * 10 + ones
+    if len(s) == 2 and s[0] in {"零", "〇"} and s[1] in _ZH_DIGITS:
+        return _ZH_DIGITS[s[1]]
+    if len(s) == 1 and s in _ZH_DIGITS:
+        return _ZH_DIGITS[s]
+    return None
+
+
+def _apply_period_to_hour(hour: int, period: str) -> int | None:
+    if hour < 0 or hour > 23:
+        return None
+    p = (period or "").strip()
+    if p in {"下午", "午后", "傍晚", "晚上", "夜里", "今晚", "明晚", "后晚"}:
+        if 1 <= hour <= 11:
+            return hour + 12
+        return hour
+    if p == "中午":
+        if 1 <= hour <= 4:
+            return hour + 12
+        return hour
+    if p in {"凌晨", "半夜"}:
+        if hour == 12:
+            return 0
+        return hour
+    if p in {"清晨", "早晨", "早上", "上午", "今早", "明早", "后早"}:
+        return hour
+    # No explicit period word: 1..6 in a dated schedule usually means afternoon (13:00-18:00)
+    if 1 <= hour <= 6:
+        return hour + 12
+    return hour
+
+
+def _format_hm_duration(total_minutes: int) -> str:
+    mins = abs(int(total_minutes))
+    h, m = divmod(mins, 60)
+    if h == 0:
+        return f"{m} 分钟"
+    if m == 0:
+        return f"{h} 小时"
+    return f"{h} 小时 {m} 分钟"
+
+
+def extract_prospective_datetime(text: str, now: datetime) -> datetime | None:
+    """Parse Chinese relative/explicit prospective time expressions into exact Asia/Shanghai CST datetime.
+
+    Supports expressions such as:
+    - "今天下午3点半", "今晚八点", "明早9点一刻", "明天下午三点"
+    - "明天（11月26号）下午三点大四开题答辩"
+    - "后天上午10点半", "11月26号下午15:00"
+    Returns None for past-only references ("昨天下午三点") or ambiguous numbers without date/period context.
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return None
+
+    now_cst = to_shanghai(now) or now_shanghai()
+
+    rel_match = _REL_DAY_RE.search(raw)
+    exp_match = _EXPLICIT_DATE_RE.search(raw)
+
+    # Guard against past narratives (e.g. "昨天下午三点...") unless a future/today anchor also exists
+    if _PAST_ONLY_RE.search(raw) and not rel_match and not exp_match:
+        return None
+
+    # Resolve target date
+    target_date = now_cst.date()
+    has_day_anchor = False
+    implicit_period = ""
+
+    if exp_match is not None:
+        try:
+            year = int(exp_match.group("year")) if exp_match.group("year") else now_cst.year
+            month = int(exp_match.group("month"))
+            day = int(exp_match.group("day"))
+            cand_date = datetime(year, month, day, tzinfo=SHANGHAI_TZ).date()
+            # If year was omitted and the date is > 180 days in the past, roll to next year
+            if not exp_match.group("year") and (now_cst.date() - cand_date).days > 180:
+                cand_date = datetime(year + 1, month, day, tzinfo=SHANGHAI_TZ).date()
+            target_date = cand_date
+            has_day_anchor = True
+        except ValueError:
+            pass
+
+    if rel_match is not None:
+        day_word = rel_match.group("day")
+        if day_word in {"今天", "今晚", "今早", "今日"}:
+            offset = 0
+        elif day_word in {"明天", "明晚", "明早", "明日"}:
+            offset = 1
+        elif day_word in {"后天", "后晚", "后早", "后日"}:
+            offset = 2
+        elif day_word == "大后天":
+            offset = 3
+        else:
+            offset = 0
+        if not has_day_anchor:
+            target_date = (now_cst + timedelta(days=offset)).date()
+        has_day_anchor = True
+        if day_word.endswith("晚"):
+            implicit_period = "晚上"
+        elif day_word.endswith("早"):
+            implicit_period = "早上"
+
+    # Extract time-of-day (HH:MM takes priority over X点Y分 if both present, else X点)
+    hour_val: int | None = None
+    minute_val = 0
+    period_word = ""
+
+    colon_m = _COLON_TIME_RE.search(raw)
+    dian_m = _DIAN_TIME_RE.search(raw)
+
+    if colon_m is not None:
+        h_raw = int(colon_m.group("hour"))
+        m_raw = int(colon_m.group("minute"))
+        if 0 <= h_raw <= 23 and 0 <= m_raw <= 59:
+            period_word = colon_m.group("period") or implicit_period
+            if not period_word:
+                pm = _PERIOD_RE.search(raw[: colon_m.start()][-8:])
+                if pm:
+                    period_word = pm.group("period")
+            hour_val = _apply_period_to_hour(h_raw, period_word)
+            minute_val = m_raw
+    elif dian_m is not None:
+        h_parsed = _parse_zh_int(dian_m.group("hour"))
+        period_word = dian_m.group("period") or ""
+        if not period_word:
+            # Look slightly before the match (handles e.g. "明天（11月26号）下午三点" or "今晚八点")
+            prefix_slice = raw[max(0, dian_m.start() - 12) : dian_m.start()]
+            pm = _PERIOD_RE.search(prefix_slice)
+            if pm:
+                period_word = pm.group("period")
+            else:
+                period_word = implicit_period
+        # Require either a day anchor OR a period anchor so phrases like "有3点原因" never match
+        if h_parsed is not None and (has_day_anchor or period_word):
+            hour_val = _apply_period_to_hour(h_parsed, period_word)
+            min_part = (dian_m.group("min_part") or "").strip()
+            if min_part == "半":
+                minute_val = 30
+            elif min_part == "一刻":
+                minute_val = 15
+            elif min_part == "三刻":
+                minute_val = 45
+            elif min_part:
+                m_parsed = _parse_zh_int(min_part.rstrip("分"))
+                if m_parsed is not None and 0 <= m_parsed <= 59:
+                    minute_val = m_parsed
+
+    if hour_val is None:
+        return None
+    if not has_day_anchor and not period_word:
+        return None
+
+    return datetime(
+        target_date.year,
+        target_date.month,
+        target_date.day,
+        hour_val,
+        minute_val,
+        tzinfo=SHANGHAI_TZ,
+    )
+
+
+_LEGACY_RECALL_PREFIX_RE = re.compile(
+    r"^(?:\[(?:记录时段|事件发生时间)[^\]]*\]\s*)+",
+)
+
+
+def _clean_prehistory_text(raw: str) -> str:
+    return _LEGACY_RECALL_PREFIX_RE.sub("", (raw or "").strip()).strip()
+
+
+def _clean_atlas_text(raw: str) -> str:
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    if _LEGACY_V2_ATLAS_SENTENCE in text:
+        text = text.replace(_LEGACY_V2_ATLAS_SENTENCE, "")
+    return text.strip()
+
+
+class MemoryRiver:
+    """20-year read-only autobiographical memory river + SQLite-backed runtime episodic river."""
+
+    def __init__(self, config: MindV3Config, store: MindV3Store) -> None:
+        self.config = config
+        self.store = store
+        self.prehistory: list[EpisodicMemory] = []
+        self.bge_matched_count: int = 0
+
+        try:
+            raw_atlas = at.format_autobiographical_trace_block() or ""
+        except Exception:
+            raw_atlas = ""
+        self.core_life_atlas: str = _clean_atlas_text(raw_atlas)
+
+        self._load_prehistory_readonly(config.prehistory_db_path)
+
+    def _load_prehistory_readonly(self, db_path: Path) -> None:
+        """Load prehistory docs + 1024-dim BGE-M3 vectors from legacy DB strictly read-only."""
+        if not db_path or not Path(db_path).is_file():
+            return
+        conn: sqlite3.Connection | None = None
+        try:
+            conn = sqlite3.connect(f"file:{Path(db_path)}?mode=ro", uri=True)
+            # Load 1024-dim BGE-M3 vectors from world_recall_embedding_cache
+            vec_by_hash: dict[str, list[float]] = {}
+            try:
+                for th, vj in conn.execute(
+                    "SELECT text_hash, vector_json FROM world_recall_embedding_cache"
+                ).fetchall():
+                    try:
+                        v = json.loads(vj)
+                        if isinstance(v, list) and len(v) == 1024:
+                            vec_by_hash[str(th)] = v
+                    except Exception:
+                        continue
+            except sqlite3.OperationalError:
+                pass
+
+            try:
+                rows = conn.execute(
+                    "SELECT document_id, occurred_from, document_json "
+                    "FROM world_v2_recall_documents WHERE document_json LIKE '%\"prehistory\"%'"
+                ).fetchall()
+            except sqlite3.OperationalError:
+                return
+
+            matched_bge = 0
+            for doc_id, occ_raw, doc_json in rows:
+                try:
+                    doc = json.loads(doc_json)
+                    raw_text = str(doc.get("text") or "").strip()
+                    ret_text = str(doc.get("retrieval_text") or raw_text).strip()
+                    text = _clean_prehistory_text(raw_text)
+                    if not text:
+                        continue
+                    occ = to_shanghai(occ_raw) or datetime(2020, 6, 1, tzinfo=SHANGHAI_TZ)
+                    emb: list[float] | None = None
+                    for cand in (ret_text, raw_text, text):
+                        h = hashlib.sha256(cand.encode("utf-8")).hexdigest()
+                        if h in vec_by_hash:
+                            emb = vec_by_hash[h]
+                            matched_bge += 1
+                            break
+                    self.prehistory.append(
+                        EpisodicMemory(
+                            mem_id=str(doc_id),
+                            kind="prehistory",
+                            text=text,
+                            occurred_at=occ,
+                            known_by={"self"},
+                            embedding=emb,
+                        )
+                    )
+                except Exception:
+                    continue
+            self.bge_matched_count = matched_bge
+        except sqlite3.Error:
+            return
+        finally:
+            if conn is not None:
+                conn.close()
+
+    async def embed_text(self, text: str) -> list[float] | None:
+        """Call local BGE-M3 embeddings endpoint with safe 3.5s timeout; returns None if offline."""
+        clean = (text or "").strip()
+        if not clean or not self.config.bge_base_url:
+            return None
+        url = f"{self.config.bge_base_url.rstrip('/')}/embeddings"
+        try:
+            async with httpx.AsyncClient(timeout=3.5) as client:
+                resp = await client.post(
+                    url,
+                    json={"model": self.config.bge_model, "input": clean[:1000]},
+                )
+                if resp.status_code == 200:
+                    data = resp.json().get("data") or []
+                    if data and isinstance(data[0], dict):
+                        emb = data[0].get("embedding")
+                        if isinstance(emb, list) and emb:
+                            return [float(x) for x in emb]
+        except Exception:
+            return None
+        return None
+
+    async def add_episodic(
+        self,
+        *,
+        kind: str,
+        text: str,
+        occurred_at: datetime,
+        known_by: set[str] | None = None,
+        prospective_at: datetime | None = None,
+        embed: bool = True,
+    ) -> EpisodicMemory:
+        """Persist any episodic memory / fact / self-detail with zero predicate whitelist."""
+        clean_text = (text or "").strip()
+        occ_cst = to_shanghai(occurred_at) or now_shanghai()
+        prosp_cst = to_shanghai(prospective_at) if prospective_at is not None else None
+        emb = await self.embed_text(clean_text) if (embed and clean_text) else None
+        mem = EpisodicMemory(
+            mem_id=f"mem:{uuid.uuid4().hex[:12]}",
+            kind=(kind or "episodic_chat").strip(),
+            text=clean_text,
+            occurred_at=occ_cst,
+            known_by=set(known_by) if known_by is not None else {"self"},
+            embedding=emb,
+            prospective_at=prosp_cst,
+            superseded_by=None,
+        )
+        self.store.add_memory(mem)
+        return mem
+
+    def format_with_fading(self, rec: EpisodicMemory, now: datetime) -> str:
+        """3-tier Ebbinghaus presentation fading on read without mutating source records.
+
+        - `<= 7 days`: clear full text
+        - `8..30 days`: gist (~80 chars, labeled 大致印象)
+        - `> 30 days`: hazy (~48 chars, labeled 较久远模糊印象)
+        """
+        now_cst = to_shanghai(now) or now_shanghai()
+        occ_cst = to_shanghai(rec.occurred_at) or now_cst
+        age_days = max(0.0, (now_cst - occ_cst).total_seconds() / 86400.0)
+        who_tag = "" if "user" in rec.known_by else "（私下经历，对方按理不知情）"
+
+        if rec.kind == "prehistory":
+            return f"[过往记忆·{occ_cst.year}年]{who_tag} {rec.text}"
+        if age_days <= 7.0:
+            stamp = occ_cst.strftime("%m-%d %H:%M")
+            return f"[{stamp}]{who_tag} {rec.text}"
+        if age_days <= 30.0:
+            stamp = occ_cst.strftime("%m-%d %H:%M")
+            gist = rec.text[:80] + ("…" if len(rec.text) > 80 else "")
+            return f"[{stamp}·大致印象]{who_tag} {gist}"
+        stamp = occ_cst.strftime("%Y-%m-%d" if age_days > 60.0 else "%m-%d")
+        hazy = rec.text[:48] + ("…" if len(rec.text) > 48 else "")
+        return f"[{stamp}·较久远模糊印象]{who_tag} {hazy}"
+
+    async def spontaneous_recall(
+        self,
+        query: str,
+        *,
+        now: datetime,
+        silence_gap_hours: float = 0.0,
+        unresolved_texts: list[str] | None = None,
+        top_k_prehistory: int = 3,
+        top_k_episodic: int = 4,
+    ) -> list[str]:
+        """Hybrid 6D CCRT resonance + 1024-dim BGE-M3 cosine + CJK morphological bigrams."""
+        q = (query or "").strip()
+        if not q or len(q) < 4 or _LOW_INFO_RE.match(q):
+            return []
+
+        now_cst = to_shanghai(now) or now_shanghai()
+        out: list[str] = []
+
+        # 1. 6D CCRT / psychological resonance against 20y causal arcs
+        try:
+            arcs = at.match_causal_arc_resonance(
+                query_text=q,
+                silence_gap_hours=silence_gap_hours,
+                unresolved_texts=tuple(unresolved_texts or ()),
+            )
+            for arc in arcs[:2]:
+                title = str(arc.get("title") or "").strip()
+                summary = str(
+                    arc.get("choice_cost_aftermath")
+                    or arc.get("summary")
+                    or arc.get("capstone_text")
+                    or ""
+                ).strip()
+                if title:
+                    line = (
+                        f"[20年过往共鸣·{title}] {summary[:140]}"
+                        if summary
+                        else f"[20年过往共鸣] {title}"
+                    )
+                    out.append(line)
+        except Exception:
+            pass
+
+        q_bi = _cjk_bigrams(q)
+        q_emb = await self.embed_text(q)
+
+        # 2. Active episodic memories from MindV3Store (zero predicate whitelist!)
+        episodic_rows = self.store.all_active_memories(limit=500)
+        epi_scored: list[tuple[float, EpisodicMemory]] = []
+        for rec in episodic_rows:
+            has_dense = bool(q_emb and rec.embedding and len(q_emb) == len(rec.embedding))
+            dense = _cosine(q_emb, rec.embedding) if has_dense else 0.0  # type: ignore[arg-type]
+            r_bi = _cjk_bigrams(rec.text)
+            lex = len(q_bi & r_bi) / max(1, min(len(q_bi), 6)) if (q_bi and r_bi) else 0.0
+            base_rel = (0.72 * dense + 0.28 * lex) if has_dense else lex
+            # Gate on genuine relevance so recency alone never drags unrelated memories in
+            passes = (base_rel >= 0.36 or lex >= 0.25) if has_dense else (lex >= 0.16)
+            if not passes:
+                continue
+            age_h = max(0.0, (now_cst - rec.occurred_at).total_seconds() / 3600.0)
+            recency_boost = 0.15 if age_h <= 24.0 else (0.08 if age_h <= 72.0 else 0.0)
+            epi_scored.append((base_rel + recency_boost, rec))
+
+        epi_scored.sort(key=lambda x: -x[0])
+        for _, rec in epi_scored[:top_k_episodic]:
+            out.append(self.format_with_fading(rec, now_cst))
+
+        # 3. Read-only prehistory documents (1024d BGE-M3 dense + CJK bigram lexical fallback)
+        pre_scored: list[tuple[float, EpisodicMemory]] = []
+        for rec in self.prehistory:
+            has_dense = bool(q_emb and rec.embedding and len(q_emb) == len(rec.embedding))
+            dense = _cosine(q_emb, rec.embedding) if has_dense else 0.0  # type: ignore[arg-type]
+            r_bi = _cjk_bigrams(rec.text)
+            lex = len(q_bi & r_bi) / max(1, min(len(q_bi), 8)) if (q_bi and r_bi) else 0.0
+            score = (0.72 * dense + 0.28 * lex) if has_dense else lex
+            threshold = 0.38 if has_dense else 0.14
+            if score >= threshold or (has_dense and lex >= 0.25):
+                pre_scored.append((score, rec))
+
+        pre_scored.sort(key=lambda x: -x[0])
+        for _, rec in pre_scored[:top_k_prehistory]:
+            out.append(self.format_with_fading(rec, now_cst))
+
+        # Deduplicate while preserving order
+        return list(dict.fromkeys(out))
+
+    def recent_memories_lines(self, now: datetime, *, hours: float = 48.0) -> list[str]:
+        """Unfiltered recent episodic memories from MindV3Store within the last `hours`."""
+        now_cst = to_shanghai(now) or now_shanghai()
+        cutoff = now_cst - timedelta(hours=hours)
+        items = self.store.recent_memories(since=cutoff, limit=20)
+        return [self.format_with_fading(rec, now_cst) for rec in items]
+
+    def prospective_countdown_cues(self, now: datetime) -> list[str]:
+        """Exact hour/minute countdown cues for prospective memories within [-6h, +48h] of `now`."""
+        now_cst = to_shanghai(now) or now_shanghai()
+        cues: list[str] = []
+        for rec in self.store.prospective_memories():
+            target = to_shanghai(rec.prospective_at)
+            if target is None:
+                continue
+            delta_sec = (target - now_cst).total_seconds()
+            if delta_sec < -6.0 * 3600.0 or delta_sec > 48.0 * 3600.0:
+                continue
+
+            day_diff = (target.date() - now_cst.date()).days
+            hm_str = target.strftime("%H:%M")
+            if day_diff == 0:
+                time_lbl = hm_str
+            elif day_diff == 1:
+                time_lbl = f"明天 {hm_str}"
+            elif day_diff == 2:
+                time_lbl = f"后天 {hm_str}"
+            elif day_diff == -1:
+                time_lbl = f"昨天 {hm_str}"
+            else:
+                time_lbl = target.strftime("%m-%d %H:%M")
+
+            delta_min = int(round(delta_sec / 60.0))
+            if delta_min > 0:
+                cues.append(
+                    f"[还没开始！距 {time_lbl} 还有 {_format_hm_duration(delta_min)}] {rec.text}"
+                )
+            elif delta_min == 0:
+                cues.append(f"[就是现在！（原定 {time_lbl}）] {rec.text}")
+            else:
+                cues.append(
+                    f"[已到/刚过约 {_format_hm_duration(-delta_min)}（原定 {time_lbl}）] {rec.text}"
+                )
+        return cues
+
+    def detect_prior_knowledge_mismatch(self, user_text: str) -> str | None:
+        """Pure Theory-of-Mind check: detect when user brings up an undisclosed private memory."""
+        raw = (user_text or "").strip()
+        if not raw:
+            return None
+        full_bi = _cjk_bigrams(raw)
+        if len(full_bi) < 4:
+            return None
+        clauses = [c.strip() for c in _CLAUSE_SPLIT_RE.split(raw) if len(c.strip()) >= 5]
+        clause_bis = [_cjk_bigrams(c) for c in clauses]
+
+        active = self.store.all_active_memories(limit=300)
+        for rec in reversed(active):
+            if "user" in rec.known_by:
+                continue
+            r_bi = _cjk_bigrams(rec.text)
+            if len(r_bi) < 4:
+                continue
+            # Check whole message AND individual clauses (handles multi-topic messages cleanly)
+            full_overlap = len(full_bi & r_bi)
+            full_ratio = full_overlap / max(1, min(len(full_bi), len(r_bi)))
+            matched = (full_overlap >= 4 and full_ratio >= 0.35) or (
+                full_overlap >= 5 and full_ratio >= 0.18
+            )
+            if not matched:
+                for c_bi in clause_bis:
+                    if len(c_bi) < 4:
+                        continue
+                    ov = len(c_bi & r_bi)
+                    ratio = ov / max(1, min(len(c_bi), len(r_bi)))
+                    if ov >= 4 and ratio >= 0.35:
+                        matched = True
+                        break
+            if matched:
+                return f"客观核对：你从未向对方提过这件事（“{rec.text[:48]}”），但对方刚才直接提到了。"
+        return None
+
+    def correct_fact(
+        self,
+        old_keyword: str,
+        new_text: str,
+        *,
+        now: datetime,
+        known_by: set[str] | None = None,
+    ) -> EpisodicMemory:
+        """Supersede matching active old memories via `store.supersede_memory` and write corrected memory."""
+        kw = (old_keyword or "").strip()
+        clean_new = (new_text or "").strip()
+        now_cst = to_shanghai(now) or now_shanghai()
+
+        active = self.store.all_active_memories(limit=500)
+        matched_olds = [m for m in active if kw and kw in m.text]
+        inherited_kind = matched_olds[-1].kind if matched_olds else "counterpart_fact"
+        resolved_known_by = (
+            set(known_by)
+            if known_by is not None
+            else (set(matched_olds[-1].known_by) if matched_olds else {"self", "user"})
+        )
+        prospective_dt = extract_prospective_datetime(clean_new, now_cst)
+
+        new_mem = EpisodicMemory(
+            mem_id=f"mem:{uuid.uuid4().hex[:12]}",
+            kind=inherited_kind,
+            text=clean_new,
+            occurred_at=now_cst,
+            known_by=resolved_known_by,
+            embedding=None,
+            prospective_at=prospective_dt,
+            superseded_by=None,
+        )
+        self.store.add_memory(new_mem)
+        for old in matched_olds:
+            self.store.supersede_memory(old.mem_id, new_mem.mem_id)
+        return new_mem
+
+
+__all__ = ["MemoryRiver", "extract_prospective_datetime"]

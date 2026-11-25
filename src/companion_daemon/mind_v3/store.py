@@ -1,0 +1,621 @@
+"""Mind v3 — Lightweight 8-Table SQLite WAL Persistence Store.
+
+Zero Merkle MMR trees, zero CAS proposal leases, zero 58KB affect events,
+zero 396MB head_state_items leaks. Target steady growth < 5 MB/month.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+import json
+from pathlib import Path
+import sqlite3
+import threading
+from typing import Any
+
+from .models import (
+    SHANGHAI_TZ,
+    CallTelemetry,
+    ChatMessage,
+    EpisodicMemory,
+    LivingNotebook,
+    NPCProfile,
+    ScheduledWake,
+    WorldEvent,
+    now_shanghai,
+    to_shanghai,
+)
+
+_SCHEMA_SQL = """
+PRAGMA journal_mode=WAL;
+PRAGMA synchronous=NORMAL;
+PRAGMA busy_timeout=5000;
+
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    speaker TEXT NOT NULL,
+    text TEXT NOT NULL,
+    at TEXT NOT NULL,
+    modality TEXT NOT NULL DEFAULT 'text',
+    platform_msg_id TEXT NOT NULL DEFAULT '',
+    recalled INTEGER NOT NULL DEFAULT 0,
+    seen_before_recall INTEGER NOT NULL DEFAULT 1,
+    attachments_json TEXT NOT NULL DEFAULT '[]',
+    reply_to_msg_id TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_messages_at ON messages(at);
+CREATE INDEX IF NOT EXISTS idx_messages_platform_id ON messages(platform_msg_id);
+
+CREATE TABLE IF NOT EXISTS world_events (
+    event_id TEXT PRIMARY KEY,
+    occurred_at TEXT NOT NULL,
+    causal_weight TEXT NOT NULL DEFAULT 'ambient',
+    summary TEXT NOT NULL,
+    unknown_boundary TEXT NOT NULL DEFAULT '',
+    involved_npcs_json TEXT NOT NULL DEFAULT '[]',
+    shared_with_user INTEGER NOT NULL DEFAULT 0,
+    irreversible INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_world_events_at ON world_events(occurred_at);
+
+CREATE TABLE IF NOT EXISTS episodic_memories (
+    mem_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    text TEXT NOT NULL,
+    occurred_at TEXT NOT NULL,
+    known_by_json TEXT NOT NULL DEFAULT '["self"]',
+    embedding_json TEXT,
+    prospective_at TEXT,
+    superseded_by TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_memories_at ON episodic_memories(occurred_at);
+CREATE INDEX IF NOT EXISTS idx_memories_prospective ON episodic_memories(prospective_at);
+
+CREATE TABLE IF NOT EXISTS npcs (
+    npc_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    relation TEXT NOT NULL,
+    recent_state TEXT NOT NULL,
+    open_notes_json TEXT NOT NULL DEFAULT '[]',
+    last_updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS living_notebook (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    updated_at TEXT NOT NULL,
+    notebook_json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS scheduled_wakes (
+    wake_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    due_at TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    messages_json TEXT NOT NULL DEFAULT '[]',
+    created_after_msg_id INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending'
+);
+CREATE INDEX IF NOT EXISTS idx_wakes_status_due ON scheduled_wakes(status, due_at);
+
+CREATE TABLE IF NOT EXISTS media_assets (
+    asset_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    file_path TEXT NOT NULL DEFAULT '',
+    caption TEXT NOT NULL DEFAULT '',
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS model_usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    recorded_at TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_hit_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_cny REAL NOT NULL DEFAULT 0.0,
+    error TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_usage_recorded_at ON model_usage(recorded_at);
+
+CREATE TABLE IF NOT EXISTS kv_state (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+"""
+
+
+class MindV3Store:
+    """Thread-safe SQLite WAL store for Mind v3."""
+
+    def __init__(self, db_path: Path | str) -> None:
+        self.db_path = Path(db_path)
+        if str(db_path) != ":memory:":
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(
+            str(db_path),
+            check_same_thread=False,
+            isolation_level=None,
+        )
+        self._conn.row_factory = sqlite3.Row
+        with self._lock:
+            self._conn.executescript(_SCHEMA_SQL)
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    # -------------------- Messages --------------------
+    def add_message(self, msg: ChatMessage) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                INSERT INTO messages (
+                    speaker, text, at, modality, platform_msg_id,
+                    recalled, seen_before_recall, attachments_json, reply_to_msg_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    msg.speaker,
+                    msg.text,
+                    msg.at.astimezone(SHANGHAI_TZ).isoformat(),
+                    msg.modality,
+                    msg.platform_msg_id,
+                    1 if msg.recalled else 0,
+                    1 if msg.seen_before_recall else 0,
+                    json.dumps(msg.attachments, ensure_ascii=False),
+                    msg.reply_to_msg_id,
+                ),
+            )
+            msg_id = int(cur.lastrowid or 0)
+            msg.id = msg_id
+            return msg_id
+
+    def recent_messages(self, limit: int = 30) -> list[ChatMessage]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM messages ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        out = [self._row_to_msg(r) for r in reversed(rows)]
+        return out
+
+    def recent_own_messages(self, limit: int = 8) -> list[ChatMessage]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM messages WHERE speaker='self' ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [self._row_to_msg(r) for r in reversed(rows)]
+
+    def latest_message_id(self) -> int:
+        with self._lock:
+            r = self._conn.execute("SELECT MAX(id) FROM messages").fetchone()
+            return int(r[0] or 0) if r else 0
+
+    def message_exists_by_platform_id(self, platform_msg_id: str) -> bool:
+        if not platform_msg_id:
+            return False
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT 1 FROM messages WHERE platform_msg_id=? LIMIT 1",
+                (platform_msg_id,),
+            ).fetchone()
+            return r is not None
+
+    def mark_message_recalled(
+        self, platform_msg_id: str, *, seen_before_recall: bool = True
+    ) -> bool:
+        if not platform_msg_id:
+            return False
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE messages SET recalled=1, seen_before_recall=? WHERE platform_msg_id=?",
+                (1 if seen_before_recall else 0, platform_msg_id),
+            )
+            return cur.rowcount > 0
+
+    def update_message_text(self, msg_id: int, text: str) -> bool:
+        if not msg_id:
+            return False
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE messages SET text=? WHERE id=?",
+                (text, int(msg_id)),
+            )
+            return cur.rowcount > 0
+
+    @staticmethod
+    def _row_to_msg(r: sqlite3.Row) -> ChatMessage:
+        return ChatMessage(
+            id=int(r["id"]),
+            speaker=str(r["speaker"]),
+            text=str(r["text"]),
+            at=to_shanghai(r["at"]) or now_shanghai(),
+            modality=str(r["modality"]),
+            platform_msg_id=str(r["platform_msg_id"]),
+            recalled=bool(r["recalled"]),
+            seen_before_recall=bool(r["seen_before_recall"]),
+            attachments=json.loads(r["attachments_json"] or "[]"),
+            reply_to_msg_id=str(r["reply_to_msg_id"]),
+        )
+
+    # -------------------- World Events --------------------
+    def add_world_event(self, ev: WorldEvent) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO world_events (
+                    event_id, occurred_at, causal_weight, summary, unknown_boundary,
+                    involved_npcs_json, shared_with_user, irreversible
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ev.event_id,
+                    ev.occurred_at.astimezone(SHANGHAI_TZ).isoformat(),
+                    ev.causal_weight,
+                    ev.summary,
+                    ev.unknown_boundary,
+                    json.dumps(list(ev.involved_npcs), ensure_ascii=False),
+                    1 if ev.shared_with_user else 0,
+                    1 if ev.irreversible else 0,
+                ),
+            )
+
+    def recent_world_events(self, limit: int = 12, *, since: datetime | None = None) -> list[WorldEvent]:
+        with self._lock:
+            if since is not None:
+                rows = self._conn.execute(
+                    "SELECT * FROM world_events WHERE occurred_at >= ? ORDER BY occurred_at DESC LIMIT ?",
+                    (since.astimezone(SHANGHAI_TZ).isoformat(), limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM world_events ORDER BY occurred_at DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+        return [
+            WorldEvent(
+                event_id=str(r["event_id"]),
+                occurred_at=to_shanghai(r["occurred_at"]) or now_shanghai(),
+                causal_weight=str(r["causal_weight"]),
+                summary=str(r["summary"]),
+                unknown_boundary=str(r["unknown_boundary"]),
+                involved_npcs=tuple(json.loads(r["involved_npcs_json"] or "[]")),
+                shared_with_user=bool(r["shared_with_user"]),
+                irreversible=bool(r["irreversible"]),
+            )
+            for r in reversed(rows)
+        ]
+
+    def mark_world_event_shared(self, event_id: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE world_events SET shared_with_user=1 WHERE event_id=?",
+                (event_id,),
+            )
+
+    # -------------------- Episodic Memories --------------------
+    def add_memory(self, mem: EpisodicMemory) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO episodic_memories (
+                    mem_id, kind, text, occurred_at, known_by_json,
+                    embedding_json, prospective_at, superseded_by
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    mem.mem_id,
+                    mem.kind,
+                    mem.text,
+                    mem.occurred_at.astimezone(SHANGHAI_TZ).isoformat(),
+                    json.dumps(sorted(mem.known_by), ensure_ascii=False),
+                    json.dumps(mem.embedding) if mem.embedding is not None else None,
+                    mem.prospective_at.astimezone(SHANGHAI_TZ).isoformat()
+                    if mem.prospective_at is not None
+                    else None,
+                    mem.superseded_by,
+                ),
+            )
+
+    def all_active_memories(self, limit: int = 500) -> list[EpisodicMemory]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM episodic_memories WHERE superseded_by IS NULL ORDER BY occurred_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [self._row_to_mem(r) for r in reversed(rows)]
+
+    def recent_memories(self, *, since: datetime, limit: int = 20) -> list[EpisodicMemory]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM episodic_memories WHERE superseded_by IS NULL AND occurred_at >= ? "
+                "ORDER BY occurred_at DESC LIMIT ?",
+                (since.astimezone(SHANGHAI_TZ).isoformat(), limit),
+            ).fetchall()
+        return [self._row_to_mem(r) for r in reversed(rows)]
+
+    def prospective_memories(self) -> list[EpisodicMemory]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM episodic_memories WHERE superseded_by IS NULL AND prospective_at IS NOT NULL "
+                "ORDER BY prospective_at ASC"
+            ).fetchall()
+        return [self._row_to_mem(r) for r in rows]
+
+    def supersede_memory(self, old_mem_id: str, new_mem_id: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE episodic_memories SET superseded_by=? WHERE mem_id=?",
+                (new_mem_id, old_mem_id),
+            )
+
+    @staticmethod
+    def _row_to_mem(r: sqlite3.Row) -> EpisodicMemory:
+        emb_raw = r["embedding_json"]
+        emb = json.loads(emb_raw) if emb_raw else None
+        return EpisodicMemory(
+            mem_id=str(r["mem_id"]),
+            kind=str(r["kind"]),
+            text=str(r["text"]),
+            occurred_at=to_shanghai(r["occurred_at"]) or now_shanghai(),
+            known_by=set(json.loads(r["known_by_json"] or '["self"]')),
+            embedding=emb if isinstance(emb, list) else None,
+            prospective_at=to_shanghai(r["prospective_at"]),
+            superseded_by=r["superseded_by"],
+        )
+
+    # -------------------- NPCs --------------------
+    def upsert_npc(self, npc: NPCProfile) -> None:
+        ts = (npc.last_updated_at or now_shanghai()).astimezone(SHANGHAI_TZ).isoformat()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO npcs (
+                    npc_id, name, relation, recent_state, open_notes_json, last_updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    npc.npc_id,
+                    npc.name,
+                    npc.relation,
+                    npc.recent_state,
+                    json.dumps(npc.open_notes[-8:], ensure_ascii=False),
+                    ts,
+                ),
+            )
+
+    def all_npcs(self) -> list[NPCProfile]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM npcs ORDER BY npc_id ASC").fetchall()
+        return [
+            NPCProfile(
+                npc_id=str(r["npc_id"]),
+                name=str(r["name"]),
+                relation=str(r["relation"]),
+                recent_state=str(r["recent_state"]),
+                open_notes=list(json.loads(r["open_notes_json"] or "[]")),
+                last_updated_at=to_shanghai(r["last_updated_at"]),
+            )
+            for r in rows
+        ]
+
+    def append_npc_note(self, npc_id_or_name: str, note: str, *, at: datetime | None = None) -> bool:
+        clean = note.strip()
+        if not clean:
+            return False
+        for npc in self.all_npcs():
+            if npc.npc_id == npc_id_or_name or npc.name == npc_id_or_name:
+                if clean not in npc.open_notes:
+                    npc.open_notes.append(clean)
+                    npc.open_notes = npc.open_notes[-8:]
+                npc.last_updated_at = at or now_shanghai()
+                self.upsert_npc(npc)
+                return True
+        return False
+
+    # -------------------- Living Notebook --------------------
+    def load_notebook(self) -> LivingNotebook:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT notebook_json FROM living_notebook ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        if not row:
+            return LivingNotebook()
+        return LivingNotebook.from_dict(json.loads(row["notebook_json"]))
+
+    def save_notebook(self, nb: LivingNotebook, *, at: datetime | None = None) -> None:
+        ts = (at or now_shanghai()).astimezone(SHANGHAI_TZ)
+        nb.updated_at = ts
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO living_notebook (updated_at, notebook_json) VALUES (?, ?)",
+                (ts.isoformat(), json.dumps(nb.to_dict(), ensure_ascii=False)),
+            )
+            # Keep last 200 notebook snapshots to bound storage forever
+            self._conn.execute(
+                "DELETE FROM living_notebook WHERE id NOT IN "
+                "(SELECT id FROM living_notebook ORDER BY id DESC LIMIT 200)"
+            )
+
+    # -------------------- Scheduled Wakes (come_back / micro_followup) --------------------
+    def schedule_wake(self, wake: ScheduledWake) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO scheduled_wakes (
+                    wake_id, kind, due_at, note, messages_json, created_after_msg_id, status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    wake.wake_id,
+                    wake.kind,
+                    wake.due_at.astimezone(SHANGHAI_TZ).isoformat(),
+                    wake.note,
+                    json.dumps(wake.messages, ensure_ascii=False),
+                    wake.created_after_msg_id,
+                    wake.status,
+                ),
+            )
+
+    def due_wakes(self, now: datetime) -> list[ScheduledWake]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM scheduled_wakes WHERE status='pending' AND due_at <= ? ORDER BY due_at ASC",
+                (now.astimezone(SHANGHAI_TZ).isoformat(),),
+            ).fetchall()
+        return [
+            ScheduledWake(
+                wake_id=str(r["wake_id"]),
+                kind=str(r["kind"]),
+                due_at=to_shanghai(r["due_at"]) or now,
+                note=str(r["note"]),
+                messages=list(json.loads(r["messages_json"] or "[]")),
+                created_after_msg_id=int(r["created_after_msg_id"]),
+                status=str(r["status"]),
+            )
+            for r in rows
+        ]
+
+    def pending_wakes(self) -> list[ScheduledWake]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM scheduled_wakes WHERE status='pending' ORDER BY due_at ASC"
+            ).fetchall()
+        return [
+            ScheduledWake(
+                wake_id=str(r["wake_id"]),
+                kind=str(r["kind"]),
+                due_at=to_shanghai(r["due_at"]) or now_shanghai(),
+                note=str(r["note"]),
+                messages=list(json.loads(r["messages_json"] or "[]")),
+                created_after_msg_id=int(r["created_after_msg_id"]),
+                status=str(r["status"]),
+            )
+            for r in rows
+        ]
+
+    def mark_wake_status(self, wake_id: str, status: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE scheduled_wakes SET status=? WHERE wake_id=?",
+                (status, wake_id),
+            )
+
+    def cancel_pending_micro_followups(self) -> int:
+        """Deterministic cancellation of pending 10-45s afterthoughts when counterpart interjects."""
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE scheduled_wakes SET status='cancelled' WHERE status='pending' AND kind='micro_followup'"
+            )
+            return int(cur.rowcount or 0)
+
+    # -------------------- Media Assets --------------------
+    def record_media_asset(
+        self,
+        *,
+        asset_id: str,
+        kind: str,
+        file_path: str = "",
+        caption: str = "",
+        metadata: dict[str, Any] | None = None,
+        at: datetime | None = None,
+    ) -> None:
+        ts = (at or now_shanghai()).astimezone(SHANGHAI_TZ).isoformat()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO media_assets (
+                    asset_id, kind, file_path, caption, metadata_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    asset_id,
+                    kind,
+                    file_path,
+                    caption,
+                    json.dumps(metadata or {}, ensure_ascii=False),
+                    ts,
+                ),
+            )
+
+    def recent_media_assets(self, limit: int = 10) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM media_assets ORDER BY created_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
+    # -------------------- Model Usage --------------------
+    def record_usage(self, tel: CallTelemetry) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO model_usage (
+                    recorded_at, provider, model, purpose, latency_ms,
+                    prompt_tokens, cache_hit_tokens, completion_tokens, cost_cny, error
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    tel.recorded_at.astimezone(SHANGHAI_TZ).isoformat(),
+                    tel.provider,
+                    tel.model,
+                    tel.purpose,
+                    tel.latency_ms,
+                    tel.prompt_tokens,
+                    tel.cache_hit_tokens,
+                    tel.completion_tokens,
+                    tel.cost_cny,
+                    tel.error,
+                ),
+            )
+
+    def usage_summary(self, *, hours: float = 24.0) -> dict[str, Any]:
+        cutoff = (now_shanghai() - timedelta(hours=hours)).isoformat()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM model_usage WHERE recorded_at >= ?", (cutoff,)
+            ).fetchall()
+        total_calls = len(rows)
+        errors = sum(1 for r in rows if str(r["error"] or "").strip())
+        pt = sum(int(r["prompt_tokens"] or 0) for r in rows)
+        hit = sum(int(r["cache_hit_tokens"] or 0) for r in rows)
+        ct = sum(int(r["completion_tokens"] or 0) for r in rows)
+        cost = sum(float(r["cost_cny"] or 0.0) for r in rows)
+        lats = [int(r["latency_ms"] or 0) for r in rows if int(r["latency_ms"] or 0) > 0]
+        return {
+            "window_hours": hours,
+            "calls": total_calls,
+            "errors": errors,
+            "prompt_tokens": pt,
+            "cache_hit_tokens": hit,
+            "cache_hit_pct": round(100.0 * hit / max(1, pt), 1) if pt else 0.0,
+            "completion_tokens": ct,
+            "avg_latency_ms": round(sum(lats) / len(lats), 1) if lats else 0.0,
+            "cost_cny": round(cost, 4),
+        }
+
+    # -------------------- KV State --------------------
+    def save_kv(self, key: str, value: Any, *, at: datetime | None = None) -> None:
+        ts = (at or now_shanghai()).astimezone(SHANGHAI_TZ).isoformat()
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?)",
+                (key, json.dumps(value, ensure_ascii=False), ts),
+            )
+
+    def load_kv(self, key: str, default: Any = None) -> Any:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value_json FROM kv_state WHERE key=?", (key,)
+            ).fetchone()
+        if not row:
+            return default
+        try:
+            return json.loads(row["value_json"])
+        except Exception:
+            return default

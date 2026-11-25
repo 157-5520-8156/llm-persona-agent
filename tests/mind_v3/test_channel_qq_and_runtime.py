@@ -1,0 +1,865 @@
+"""Offline deterministic unit tests for Mind v3 Ring 3 (MediaPlugin, QQChannelPlugin, Runtime, FastAPI App & CLI)."""
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta
+import io
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+from fastapi.testclient import TestClient
+from PIL import Image
+import pytest
+
+from companion_daemon.image_generation import GeneratedImage
+from companion_daemon.mind_v3.app import create_mind_v3_app
+from companion_daemon.mind_v3.channel_qq import QQChannelPlugin
+from companion_daemon.mind_v3.cli import build_parser
+from companion_daemon.mind_v3.config import MindV3Config
+from companion_daemon.mind_v3.media_plugin import MAX_WEB_SEARCH_CHARS, MediaPlugin
+from companion_daemon.mind_v3.models import (
+    SHANGHAI_TZ,
+    CallTelemetry,
+    ChatMessage,
+    EmbodiedState,
+    MindAction,
+    NPCProfile,
+    ScheduledWake,
+    WorldEvent,
+)
+from companion_daemon.mind_v3.runtime import MindV3Runtime
+from companion_daemon.mind_v3.store import MindV3Store
+from companion_daemon.world_v2.qq_voice import SynthesizedVoiceNote
+from companion_daemon.world_v2.web_search_executor import WebSearchBundle, WebSearchResultItem
+
+
+# -------------------- Deterministic Test Doubles --------------------
+def _make_config(tmp_path: Path, *, event_token: str | None = None) -> MindV3Config:
+    return MindV3Config(
+        primary_provider="deepseek",
+        deepseek_api_key="test-key",
+        deepseek_base_url="https://api.deepseek.com",
+        deepseek_model="deepseek-chat",
+        gemini_api_key="",
+        gemini_base_url="https://generativelanguage.googleapis.com",
+        gemini_model="gemini-3.8-flash",
+        openai_proxy_url=None,
+        db_path=tmp_path / "mind_v3.sqlite",
+        prehistory_db_path=tmp_path / "nonexistent_prehistory.sqlite",
+        character_yaml_path=tmp_path / "character.yaml",
+        sticker_vault_dir=tmp_path / "sticker_vault",
+        bge_base_url="http://127.0.0.1:8190/v1",
+        bge_model="bge-m3",
+        onebot_api_url="http://127.0.0.1:3000",
+        onebot_access_token="access-secret",
+        onebot_event_token=event_token,
+        target_user_id="123456789",
+        counterpart_name="丁奥轩",
+        ingress_coalesce_seconds=0.05,
+    )
+
+
+def _sample_png_bytes(color: tuple[int, int, int] = (230, 180, 120)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (32, 32), color=color).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+class StubOneBotReplyTarget:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, Any]] = []
+        self._msg_seq = 9000
+
+    def _next_id(self) -> str:
+        self._msg_seq += 1
+        return str(self._msg_seq)
+
+    async def reply(self, **kwargs: object) -> dict[str, Any]:
+        mid = self._next_id()
+        self.calls.append(("reply", str(kwargs.get("content") or "")))
+        return {"status": "ok", "retcode": 0, "data": {"message_id": mid}}
+
+    async def send_image(self, image_path: Path) -> dict[str, Any]:
+        mid = self._next_id()
+        self.calls.append(("send_image", str(image_path)))
+        return {"status": "ok", "retcode": 0, "data": {"message_id": mid}}
+
+    async def send_face(self, face_id: str) -> dict[str, Any]:
+        mid = self._next_id()
+        self.calls.append(("send_face", face_id))
+        return {"status": "ok", "retcode": 0, "data": {"message_id": mid}}
+
+    async def send_voice(self, audio_bytes: bytes) -> dict[str, Any]:
+        mid = self._next_id()
+        self.calls.append(("send_voice", len(audio_bytes)))
+        return {"status": "ok", "retcode": 0, "data": {"message_id": mid}}
+
+    async def react_with_emoji(self, message_id: str, emoji_id: str) -> dict[str, Any]:
+        self.calls.append(("react_with_emoji", (message_id, emoji_id)))
+        return {"status": "ok", "retcode": 0, "data": {}}
+
+    async def delete_msg(self, message_id: str) -> dict[str, Any]:
+        self.calls.append(("delete_msg", message_id))
+        return {"status": "ok", "retcode": 0, "data": {}}
+
+    async def send_poke(self) -> dict[str, Any]:
+        self.calls.append(("send_poke", True))
+        return {"status": "ok", "retcode": 0, "data": {}}
+
+
+class StubImageGenerator:
+    def __init__(self) -> None:
+        self.prompts: list[str] = []
+
+    async def generate(
+        self,
+        prompt: str,
+        *,
+        output_path: Path,
+        size: str = "1024x1536",
+        quality: str = "medium",
+        reference_images: Any = (),
+    ) -> GeneratedImage:
+        self.prompts.append(prompt)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(_sample_png_bytes((120, 180, 220)))
+        return GeneratedImage(path=output_path, prompt=prompt, content_type="image/png")
+
+
+class StubMemoryRiver:
+    def __init__(self) -> None:
+        self.core_life_atlas = "stub-atlas"
+        self.bge_matched_count = 42
+
+
+class StubLLMClient:
+    def __init__(self) -> None:
+        self.provider = "deepseek"
+        self.model = "deepseek-chat"
+        self.closed = False
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+class StubWorldEngine:
+    def __init__(self, embodied: EmbodiedState | None = None) -> None:
+        self._embodied = embodied or EmbodiedState(
+            location="华东师大丽娃河边",
+            current_activity="饭后散步吹风",
+            appearance="米白针织开衫配牛仔裤",
+            weather="上海多云，17°C",
+            asleep=False,
+        )
+        self.user_leads: list[str] = []
+        self.reconciled: list[tuple[str, str]] = []
+        self.tick_count = 0
+
+    def load_embodied(self) -> EmbodiedState:
+        return self._embodied
+
+    def save_embodied(self, state: EmbodiedState) -> None:
+        self._embodied = state
+
+    def record_user_lead(self, lead: str) -> None:
+        self.user_leads.append(lead)
+
+    def async_reconcile_from_speech(
+        self,
+        *,
+        note: str,
+        npc_name: str = "",
+        at: datetime | None = None,
+    ) -> None:
+        self.reconciled.append((note, npc_name))
+
+    async def tick(self, *, now: datetime) -> WorldEvent | None:
+        self.tick_count += 1
+        return None
+
+    def render_present_world(self, now: datetime) -> str:
+        return f"此刻地点：{self._embodied.location}；天气：{self._embodied.weather}"
+
+
+class StubMindCore:
+    def __init__(self, actions: list[MindAction]) -> None:
+        self.static_prefix = "stub-prefix"
+        self._actions = list(actions)
+        self.calls: list[dict[str, Any]] = []
+
+    async def think(
+        self,
+        *,
+        now: datetime,
+        wakeup_kind: str,
+        world_block: str,
+        qq_feed_block: str,
+        query_hint: str,
+        recent_own_block: str = "",
+        image_data_urls: list[str] | None = None,
+        web_search_result: str = "",
+    ) -> tuple[MindAction, CallTelemetry]:
+        self.calls.append(
+            {
+                "now": now,
+                "wakeup_kind": wakeup_kind,
+                "world_block": world_block,
+                "qq_feed_block": qq_feed_block,
+                "query_hint": query_hint,
+                "recent_own_block": recent_own_block,
+                "image_data_urls": image_data_urls,
+                "web_search_result": web_search_result,
+            }
+        )
+        action = self._actions.pop(0) if self._actions else MindAction()
+        tel = CallTelemetry(
+            recorded_at=now,
+            provider="deepseek",
+            model="deepseek-chat",
+            purpose=wakeup_kind,
+            latency_ms=42,
+            prompt_tokens=100,
+            cache_hit_tokens=80,
+            completion_tokens=30,
+            cost_cny=0.001,
+        )
+        return action, tel
+
+
+# -------------------- 1. OneBot Parsing & Honest Recall --------------------
+def test_onebot_event_parsing_and_group_filtering(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    store = MindV3Store(":memory:")
+    media = MediaPlugin(cfg, store)
+    qq = QQChannelPlugin(cfg, store, media, pacing_enabled=False)
+
+    # Heartbeat ignored
+    assert qq.parse_onebot_event({"post_type": "meta_event", "meta_event_type": "heartbeat"}) is None
+    # Group message ignored
+    assert (
+        qq.parse_onebot_event(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 88888,
+                "user_id": 123456789,
+                "message_id": 1,
+                "message": [{"type": "text", "data": {"text": "群里说话"}}],
+            }
+        )
+        is None
+    )
+    # Wrong private user ignored
+    assert (
+        qq.parse_onebot_event(
+            {
+                "post_type": "message",
+                "message_type": "private",
+                "user_id": 999999999,
+                "message_id": 2,
+                "message": [{"type": "text", "data": {"text": "陌生人"}}],
+            }
+        )
+        is None
+    )
+
+    # Rich private C2C message (reply + text + face + Bilibili BV + image)
+    ts = int(datetime(2026, 11, 25, 14, 30, tzinfo=SHANGHAI_TZ).timestamp())
+    parsed = qq.parse_onebot_event(
+        {
+            "post_type": "message",
+            "message_type": "private",
+            "self_id": 55555,
+            "user_id": 123456789,
+            "message_id": "m-100",
+            "time": ts,
+            "message": [
+                {"type": "reply", "data": {"id": "m-99"}},
+                {"type": "text", "data": {"text": "快看这个视频 https://www.bilibili.com/video/BV1xx411c7mD"}},
+                {"type": "face", "data": {"id": "179"}},
+                {"type": "image", "data": {"file": "abc.png", "url": "https://img.example/a.png"}},
+            ],
+        }
+    )
+    assert parsed is not None
+    assert parsed["kind"] == "message"
+    assert parsed["reply_to_msg_id"] == "m-99"
+    assert parsed["bilibili_bvids"] == ["BV1xx411c7mD"]
+    assert len(parsed["attachments"]) == 1
+    assert parsed["attachments"][0]["kind"] == "image"
+    assert "[doge]" in parsed["message"].text
+    assert parsed["message"].platform_msg_id == "m-100"
+
+    # Private poke notice
+    poke = qq.parse_onebot_event(
+        {
+            "post_type": "notice",
+            "notice_type": "notify",
+            "sub_type": "poke",
+            "self_id": 55555,
+            "user_id": 123456789,
+            "target_id": 55555,
+            "time": ts + 5,
+            "raw_info": [{"txt": "戳了戳知栀的丸子头"}],
+        }
+    )
+    assert poke is not None
+    assert poke["kind"] == "poke"
+    assert poke["message"].modality == "poke"
+    assert "戳了戳知栀的丸子头" in poke["message"].text
+    store.close()
+
+
+def test_friend_recall_honesty_seen_vs_unseen_and_sensory_feed(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    store = MindV3Store(":memory:")
+    media = MediaPlugin(cfg, store)
+    qq = QQChannelPlugin(cfg, store, media, pacing_enabled=False)
+
+    t0 = datetime(2026, 11, 25, 10, 0, tzinfo=SHANGHAI_TZ)
+    # Message 1: seen & replied to -> seen_before_recall must be True
+    m1 = ChatMessage(id=None, speaker="user", text="刚才想说我其实挺紧张的", at=t0, platform_msg_id="u-1")
+    store.add_message(m1)
+    store.save_kv("last_processed_user_msg_id", m1.id)
+    store.add_message(ChatMessage(id=None, speaker="self", text="别紧张啦慢慢来", at=t0 + timedelta(minutes=1), platform_msg_id="s-1"))
+
+    # Recall M1 after we processed it
+    r1 = qq.parse_onebot_event(
+        {
+            "post_type": "notice",
+            "notice_type": "friend_recall",
+            "self_id": 55555,
+            "user_id": 123456789,
+            "message_id": "u-1",
+            "time": int((t0 + timedelta(minutes=2)).timestamp()),
+        }
+    )
+    assert r1 is not None
+    assert r1["kind"] == "friend_recall"
+    assert r1["seen_before_recall"] is True
+
+    # Message 2: 3 hours later, NOT processed yet -> seen_before_recall must be False!
+    t1 = t0 + timedelta(hours=3)
+    m2 = ChatMessage(id=None, speaker="user", text="绝对不该泄露的未读秘密", at=t1, platform_msg_id="u-2")
+    store.add_message(m2)
+    r2 = qq.parse_onebot_event(
+        {
+            "post_type": "notice",
+            "notice_type": "friend_recall",
+            "self_id": 55555,
+            "user_id": 123456789,
+            "message_id": "u-2",
+            "time": int((t1 + timedelta(seconds=8)).timestamp()),
+        }
+    )
+    assert r2 is not None
+    assert r2["seen_before_recall"] is False
+
+    # Add a pending come_back wake and shared copresence
+    qq.set_shared_copresence("B站视频 BV1xx411c7mD")
+    store.schedule_wake(
+        ScheduledWake(
+            wake_id="cb-1",
+            kind="come_back",
+            due_at=t1 + timedelta(minutes=40),
+            note="下课后聊聊那本书",
+        )
+    )
+
+    feed = qq.render_sensory_feed(t1 + timedelta(hours=2), is_inbound=False)
+    assert "—— 间隔约 3 小时 ——" in feed
+    assert "撤回前我刚瞥见是：“刚才想说我其实挺紧张的”" in feed
+    assert "撤回了一条消息，我没来得及看清内容" in feed
+    assert "绝对不该泄露的未读秘密" not in feed  # Strictly never leak unread recall!
+    assert "当前共同看着的内容：B站视频 BV1xx411c7mD" in feed
+    assert "下课后聊聊那本书" in feed
+    assert "截至此刻" in feed
+    # Zero hardcoded bossy *_note directives
+    assert "gap_note" not in feed
+    assert "rhythm_note" not in feed
+
+    own_summary = qq.render_recent_outbound_summary()
+    assert "别紧张啦慢慢来" in own_summary
+    store.close()
+
+
+# -------------------- 2. MediaPlugin (Voice Guard, Stickers, Web Search, Photos, Image Prep) --------------------
+def test_media_plugin_doubao_only_voice_no_dashscope_misroute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _make_config(tmp_path)
+    store = MindV3Store(":memory:")
+
+    # Even if qwen_api_key IS set, missing DOUBAO_SPEECH_API_KEY must NEVER call DashScope!
+    settings_no_doubao = SimpleNamespace(
+        voice_enabled=True,
+        doubao_speech_api_key="",
+        doubao_speech_voice="S_jvguO05k2",
+        doubao_speech_resource_id="seed-icl-2.0",
+        qwen_api_key="sk-dashscope-should-never-be-called",
+        qwen_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+    )
+    called = False
+
+    async def _fail_if_called(*args: Any, **kwargs: Any) -> Any:
+        nonlocal called
+        called = True
+        raise AssertionError("Should not invoke synthesis when Doubao credentials are missing")
+
+    monkeypatch.setattr(
+        "companion_daemon.mind_v3.media_plugin.synthesize_companion_voice_note",
+        _fail_if_called,
+    )
+    media = MediaPlugin(cfg, store, settings=settings_no_doubao)  # type: ignore[arg-type]
+    assert asyncio.run(media.synthesize_voice("晚上好呀")) is None
+    assert called is False
+
+    # When Doubao IS configured, qwen_api_key is forced empty so qq_voice can NEVER fall through to DashScope.
+    captured_settings: list[Any] = []
+
+    async def _stub_synth(text: str, *, settings: Any = None, **kwargs: Any) -> SynthesizedVoiceNote:
+        captured_settings.append(settings)
+        return SynthesizedVoiceNote(
+            voice_id="voice-20261125T120000Z-abcdef1234",
+            spoken_text=text,
+            voice_name="沈知栀·豆包声音复刻2.0原声",
+            model_name="seed-icl-2.0",
+            audio_bytes=b"RIFF....WAVEfmt ",
+            duration_seconds=1.8,
+        )
+
+    monkeypatch.setattr(
+        "companion_daemon.mind_v3.media_plugin.synthesize_companion_voice_note",
+        _stub_synth,
+    )
+    settings_with_doubao = SimpleNamespace(
+        voice_enabled=True,
+        doubao_speech_api_key="doubao-live-key",
+        doubao_speech_app_id="app-123",
+        doubao_speech_voice="S_jvguO05k2",
+        doubao_speech_resource_id="seed-icl-2.0",
+        qwen_api_key="sk-dashscope-must-be-cleared",
+    )
+    media2 = MediaPlugin(cfg, store, settings=settings_with_doubao)  # type: ignore[arg-type]
+    audio = asyncio.run(media2.synthesize_voice("刚下晚自习"))
+    assert audio == b"RIFF....WAVEfmt "
+    assert len(captured_settings) == 1
+    assert captured_settings[0].qwen_api_key == ""
+    assert captured_settings[0].doubao_speech_voice == "S_jvguO05k2"
+    assert len(store.recent_media_assets(5)) == 1
+    store.close()
+
+
+def test_media_plugin_stickers_photo_and_image_data_url(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    store = MindV3Store(":memory:")
+    stub_gen = StubImageGenerator()
+    media = MediaPlugin(cfg, store, image_generator=stub_gen, photo_dir=tmp_path / "photos")
+
+    # Stickers list + resolve + collect
+    stickers = media.list_available_stickers(max_total=6)
+    assert len(stickers) == 6
+    assert media.resolve_sticker_path("无语猫") is not None
+    assert media.resolve_sticker_path("meme:cat_eyeroll") is not None
+
+    meme_file = tmp_path / "user_meme.png"
+    meme_file.write_bytes(_sample_png_bytes((200, 100, 150)))
+    data_url = asyncio.run(media.load_image_as_data_url(str(meme_file)))
+    assert data_url is not None and data_url.startswith("data:image/png;base64,")
+
+    collected = media.collect_user_sticker(source_ref="att:user_meme", note="哈哈偷了这张猫猫图", data_url=data_url)
+    assert collected is not None
+    assert collected.option_id.startswith("meme:user_")
+    assert media.resolve_sticker_path(collected.option_id) is not None
+
+    # Living photo rendering with M6 mobile camera realism + API compliance guard
+    photo_path = asyncio.run(
+        media.render_living_photo(
+            "傍晚在丽娃河边拍到的橘色晚霞和湖面反光",
+            appearance="米白针织衫",
+            weather="上海多云，17°C",
+        )
+    )
+    assert photo_path is not None and photo_path.is_file()
+    assert len(stub_gen.prompts) == 1
+    assert "smartphone" in stub_gen.prompts[0].lower()
+    assert "zero studio strobe lighting" in stub_gen.prompts[0].lower()
+
+    # Non-compliant prompt blocked strictly at image render API check
+    blocked = asyncio.run(
+        media.render_living_photo("explicit sex nsfw nude body", appearance="", weather="")
+    )
+    assert blocked is None
+    assert len(stub_gen.prompts) == 1
+    store.close()
+
+
+# -------------------- 3. Multi-Bubble Delivery, Recall 120s Window & Wakes --------------------
+def test_deliver_action_and_recall_120s_window(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    store = MindV3Store(":memory:")
+    stub_gen = StubImageGenerator()
+    media = MediaPlugin(cfg, store, image_generator=stub_gen, photo_dir=tmp_path / "photos")
+    stub_target = StubOneBotReplyTarget()
+    qq = QQChannelPlugin(
+        cfg,
+        store,
+        media,
+        reply_target_factory=lambda: stub_target,
+        pacing_enabled=False,
+    )
+
+    now = datetime(2026, 11, 25, 15, 0, tzinfo=SHANGHAI_TZ)
+    # Seed own message sent 40 seconds ago (within 120s recall window)
+    store.add_message(
+        ChatMessage(
+            id=None,
+            speaker="self",
+            text="打错字了",
+            at=now - timedelta(seconds=40),
+            platform_msg_id="self-recent-1",
+        )
+    )
+
+    action = MindAction(
+        inner_thought="撤回错字再补两句",
+        messages=["啊刚刚打错字了", "我是想说今晚去食堂吃面"],
+        react_emoji="赞",
+        poke=True,
+        recall_own_last=True,
+        sticker="qq-face:179",
+        come_back_minutes=30,
+        come_back_note="吃完饭再聊",
+        micro_followup="对了记得带伞",
+        micro_followup_seconds=5,  # should clamp to 10s!
+    )
+    delivered = asyncio.run(qq.deliver_action(action, now=now, reply_to_platform_id="u-55"))
+    assert any(d.startswith("react:128077") for d in delivered)
+    assert "recall:self-recent-1" in delivered
+    assert "poke" in delivered
+    assert "sticker:qq-face:179" in delivered
+    assert "come_back:30m" in delivered
+    assert "micro_followup:10s" in delivered
+
+    methods = [c[0] for c in stub_target.calls]
+    assert "react_with_emoji" in methods
+    assert "delete_msg" in methods
+    assert "send_poke" in methods
+    assert methods.count("reply") == 2
+    assert "send_face" in methods
+
+    # Now test recall past QQ's 120s physical window (must NOT call delete_msg)
+    old_target = StubOneBotReplyTarget()
+    qq_old = QQChannelPlugin(
+        cfg,
+        store,
+        media,
+        reply_target_factory=lambda: old_target,
+        pacing_enabled=False,
+    )
+    later = now + timedelta(seconds=180)
+    asyncio.run(qq_old.deliver_action(MindAction(recall_own_last=True), now=later))
+    assert not any(c[0] == "delete_msg" for c in old_target.calls)
+    store.close()
+
+
+# -------------------- 4. Runtime: Web Search (>500 chars!), Native Vision, Wakes & Sleep Skip --------------------
+def test_runtime_web_search_two_step_no_196_truncation_and_world_reconcile(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    store = MindV3Store(":memory:")
+
+    long_summary_a = (
+        "华东师范大学闵行校区樱桃河畔本周举办秋季银杏诗歌市集，周六下午两点到六点开放，现场有中文系同学手工印制的诗签、"
+        "旧书交换摊位和桂花热饮，校外朋友刷身份证可预约入校；现场还设有一处露天读诗麦和古籍修复体验角，凭集章卡片可以领一枚限定银杏书签。"
+    ) * 3
+    long_summary_b = (
+        "上海气象台发布本周后半段天气趋势：周六白天多云转晴，最高气温19度，傍晚微风转凉到12度，体感清爽舒适，"
+        "很适合带一件轻薄针织开衫或风衣出门散步；周日午后可能转为阴天并伴随零星小雨，外出建议备一把折叠伞。"
+    ) * 3
+
+    async def _stub_search(query: str) -> WebSearchBundle:
+        return WebSearchBundle(
+            query=query,
+            provider="override",
+            ok=True,
+            results=(
+                WebSearchResultItem("W1", "华师大秋季银杏诗歌市集公告", "华师大青年", "2026-11-24", "", long_summary_a),
+                WebSearchResultItem("W2", "上海周末天气预报", "上海天气", "2026-11-25", "", long_summary_b),
+            ),
+        )
+
+    media = MediaPlugin(cfg, store, web_search_fn=_stub_search)
+    stub_target = StubOneBotReplyTarget()
+    stub_world = StubWorldEngine()
+    stub_mind = StubMindCore(
+        actions=[
+            MindAction(inner_thought="我刚不太确定开放时间，查一下", web_search_query="华师大银杏诗歌市集时间"),
+            MindAction(
+                inner_thought="查到了，顺口告诉他",
+                messages=["我刚用手机搜了下", "说是周六下午两点到六点，还有诗签和热饮诶"],
+                notebook_update={
+                    "world_lead_from_user": "去愚园路那家旧书店逛逛",
+                    "external_unknown_check": {"note": "问问妈妈书店新书摆好了没", "npc_name": "沈岚"},
+                },
+            ),
+        ]
+    )
+    runtime = MindV3Runtime(
+        cfg,
+        store=store,
+        memory=StubMemoryRiver(),
+        llm=StubLLMClient(),
+        feeds=SimpleNamespace(),
+        world=stub_world,
+        media=media,
+        mind=stub_mind,
+        reply_target_factory=lambda: stub_target,
+        pacing_enabled=False,
+    )
+
+    img_file = tmp_path / "inbound_cat.png"
+    img_file.write_bytes(_sample_png_bytes((50, 90, 140)))
+    now = datetime(2026, 11, 25, 16, 0, tzinfo=SHANGHAI_TZ)
+    inbound = ChatMessage(
+        id=None,
+        speaker="user",
+        text="你们学校银杏市集几点开始呀？顺便看我拍的猫",
+        at=now,
+        platform_msg_id="u-200",
+        attachments=[{"kind": "image", "path": str(img_file)}],
+    )
+    action = asyncio.run(runtime.handle_inbound_burst([inbound], now=now))
+    assert len(action.messages) == 2
+    assert len(stub_mind.calls) == 2
+
+    # Native multimodal vision passthrough (NO 17K-token vision detour!)
+    assert stub_mind.calls[0]["image_data_urls"] is not None
+    assert stub_mind.calls[0]["image_data_urls"][0].startswith("data:image/png;base64,")
+
+    # Search result in Pass 2 preserves > 500 chars and <= 1600 chars (NEVER truncated to 196!)
+    search_passed = stub_mind.calls[1]["web_search_result"]
+    assert search_passed.startswith("【刚用手机联网搜到的结果")
+    assert len(search_passed) > 500
+    assert len(search_passed) <= MAX_WEB_SEARCH_CHARS
+    assert "桂花热饮" in search_passed
+    assert "最高气温19度" in search_passed
+
+    # World lead & external unknown check forwarded cleanly
+    assert stub_world.user_leads == ["去愚园路那家旧书店逛逛"]
+    assert stub_world.reconciled == [("问问妈妈书店新书摆好了没", "沈岚")]
+    store.close()
+
+
+def test_runtime_micro_followup_cancellation_come_back_and_sleep_skip(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    store = MindV3Store(":memory:")
+    stub_target = StubOneBotReplyTarget()
+    stub_world = StubWorldEngine()
+    stub_mind = StubMindCore(
+        actions=[
+            MindAction(
+                inner_thought="先回一句，等下补一句",
+                messages=["好呀我先去拿快递"],
+                micro_followup="对了楼下便利店关东煮今天打折",
+                micro_followup_seconds=20,
+            ),
+            MindAction(
+                inner_thought="忙完了回来找他聊",
+                messages=["拿完快递回来啦"],
+            ),
+        ]
+    )
+    runtime = MindV3Runtime(
+        cfg,
+        store=store,
+        memory=StubMemoryRiver(),
+        llm=StubLLMClient(),
+        feeds=SimpleNamespace(),
+        world=stub_world,
+        mind=stub_mind,
+        reply_target_factory=lambda: stub_target,
+        pacing_enabled=False,
+    )
+
+    t0 = datetime(2026, 11, 25, 17, 0, tzinfo=SHANGHAI_TZ)
+    asyncio.run(
+        runtime.handle_inbound_burst(
+            [ChatMessage(id=None, speaker="user", text="你现在忙吗", at=t0, platform_msg_id="u-301")],
+            now=t0,
+        )
+    )
+    assert len(store.pending_wakes()) == 1
+    assert store.pending_wakes()[0].kind == "micro_followup"
+
+    # Case A: User interjects BEFORE micro_followup fires -> deterministically cancelled!
+    store.add_message(
+        ChatMessage(id=None, speaker="user", text="哈哈别忘了拿门禁卡", at=t0 + timedelta(seconds=5), platform_msg_id="u-302")
+    )
+    fired = asyncio.run(runtime.process_due_wakes(now=t0 + timedelta(seconds=30)))
+    assert fired == 0
+    assert store.pending_wakes() == []
+    assert not any("关东煮" in str(c[1]) for c in stub_target.calls)
+
+    # Case B: Uninterrupted micro_followup fires cleanly!
+    latest_id = store.latest_message_id()
+    store.schedule_wake(
+        ScheduledWake(
+            wake_id="mf-clean",
+            kind="micro_followup",
+            due_at=t0 + timedelta(seconds=50),
+            note="micro_followup",
+            messages=["差点忘了说晚安前把窗户关上"],
+            created_after_msg_id=latest_id,
+        )
+    )
+    fired2 = asyncio.run(runtime.process_due_wakes(now=t0 + timedelta(seconds=55)))
+    assert fired2 == 1
+    assert any("差点忘了说晚安前把窗户关上" in str(c[1]) for c in stub_target.calls)
+
+    # Case C: Living check-in silently skips when asleep
+    stub_world.save_embodied(EmbodiedState(asleep=True))
+    asleep_action = asyncio.run(runtime.run_living_checkin(now=t0 + timedelta(hours=6)))
+    assert asleep_action is None
+
+    # Case D: Awake come_back wake triggers run_living_checkin with wake.note hint
+    stub_world.save_embodied(EmbodiedState(asleep=False))
+    store.schedule_wake(
+        ScheduledWake(
+            wake_id="cb-wake",
+            kind="come_back",
+            due_at=t0 + timedelta(hours=1),
+            note="拿完快递回来续聊",
+        )
+    )
+    fired3 = asyncio.run(runtime.process_due_wakes(now=t0 + timedelta(hours=1, minutes=1)))
+    assert fired3 == 1
+    assert stub_mind.calls[-1]["wakeup_kind"] == "living_checkin"
+    assert stub_mind.calls[-1]["query_hint"] == "拿完快递回来续聊"
+    assert any("拿完快递回来啦" in str(c[1]) for c in stub_target.calls)
+    store.close()
+
+
+# -------------------- 5. FastAPI Endpoints & CLI --------------------
+def test_fastapi_app_onebot_event_health_and_snapshot(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path, event_token="secret-webhook-token")
+    store = MindV3Store(":memory:")
+    store.upsert_npc(
+        NPCProfile(
+            npc_id="npc:linwan",
+            name="林晚",
+            relation="室友",
+            recent_state="在图书馆写论文",
+        )
+    )
+    store.add_world_event(
+        WorldEvent(
+            event_id="ev-1",
+            occurred_at=datetime(2026, 11, 25, 13, 0, tzinfo=SHANGHAI_TZ),
+            causal_weight="ambient",
+            summary="丽娃河边起了点风，银杏叶落了一地",
+        )
+    )
+
+    stub_target = StubOneBotReplyTarget()
+    stub_mind = StubMindCore(
+        actions=[MindAction(inner_thought="打招呼", messages=["我在呢，刚刷手机"])]
+    )
+    runtime = MindV3Runtime(
+        cfg,
+        store=store,
+        memory=StubMemoryRiver(),
+        llm=StubLLMClient(),
+        feeds=SimpleNamespace(),
+        world=StubWorldEngine(),
+        mind=stub_mind,
+        reply_target_factory=lambda: stub_target,
+        pacing_enabled=False,
+    )
+    app = create_mind_v3_app(runtime=runtime, start_scheduler=False)
+
+    with TestClient(app) as client:
+        # 1. GET /health
+        h = client.get("/health")
+        assert h.status_code == 200
+        h_json = h.json()
+        assert h_json["status"] == "ok"
+        assert h_json["engine"] == "mind_v3"
+        assert h_json["provider"] == "deepseek"
+        assert h_json["model"] == "deepseek-chat"
+        assert h_json["bge_prehistory_matched"] == 42
+        assert h_json["writable"] is True
+        assert "scheduler" in h_json
+        assert "usage_24h" in h_json
+        assert "embodied" in h_json
+        assert "notebook_mood" in h_json
+
+        # 2. POST /onebot/event rejects bad token
+        bad = client.post(
+            "/onebot/event",
+            json={"post_type": "meta_event"},
+            headers={"Authorization": "Bearer wrong-token"},
+        )
+        assert bad.status_code == 401
+
+        # 3. POST /onebot/event accepts valid token & ignores heartbeat / group fast
+        hb = client.post(
+            "/onebot/event",
+            json={"post_type": "meta_event", "meta_event_type": "heartbeat"},
+            headers={"Authorization": "Bearer secret-webhook-token"},
+        )
+        assert hb.status_code == 200
+        assert hb.json() == {"status": "ok"}
+
+        grp = client.post(
+            "/onebot/event",
+            json={
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 10001,
+                "user_id": 123456789,
+                "message_id": "g-1",
+                "message": [{"type": "text", "data": {"text": "群消息"}}],
+            },
+            headers={"X-Signature": "secret-webhook-token"},
+        )
+        assert grp.status_code == 200
+        assert store.recent_messages(10) == []
+
+        # 4. POST /onebot/event enqueues private C2C message non-blockingly
+        priv = client.post(
+            "/onebot/event",
+            json={
+                "post_type": "message",
+                "message_type": "private",
+                "self_id": 55555,
+                "user_id": 123456789,
+                "message_id": "p-900",
+                "time": int(datetime(2026, 11, 25, 18, 0, tzinfo=SHANGHAI_TZ).timestamp()),
+                "message": [{"type": "text", "data": {"text": "晚饭吃了吗"}}],
+            },
+            headers={"Authorization": "Bearer secret-webhook-token"},
+        )
+        assert priv.status_code == 200
+        assert priv.json() == {"status": "ok"}
+        assert any(m.platform_msg_id == "p-900" for m in store.recent_messages(10))
+
+        # 5. GET /mind-v3/snapshot returns loopback read-only snapshot
+        snap = client.get("/mind-v3/snapshot")
+        assert snap.status_code == 200
+        s_json = snap.json()
+        assert "notebook" in s_json
+        assert "recent_messages" in s_json
+        assert "world_events" in s_json
+        assert "npcs" in s_json
+        assert "pending_wakes" in s_json
+        assert "usage_24h" in s_json
+        assert len(s_json["npcs"]) == 1
+        assert len(s_json["world_events"]) == 1
+
+    # 6. CLI arg parser sanity check
+    args = build_parser().parse_args(["--host", "127.0.0.1", "--port", "8787", "--provider", "gemini"])
+    assert args.host == "127.0.0.1"
+    assert args.port == 8787
+    assert args.provider == "gemini"
+    store.close()

@@ -1,0 +1,645 @@
+"""Mind v3 — Ring 3 Media Plugin (Stickers, Doubao Seed-ICL 2.0 Voice, Web Search, Living Photos & Vision Prep)."""
+from __future__ import annotations
+
+import base64
+from collections.abc import Awaitable, Callable, Sequence
+import hashlib
+import inspect
+import logging
+import mimetypes
+from pathlib import Path
+import re
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+
+from companion_daemon.config import Settings, get_settings
+from companion_daemon.image_generation import (
+    ArkSeedreamImageGenerator,
+    ImageGenerator,
+    OpenAIImageGenerator,
+    visual_reference_paths,
+)
+from companion_daemon.onebot_adapter import get_onebot_image
+from companion_daemon.world_v2.qq_attachment_archive import sniff_image_media_type
+from companion_daemon.world_v2.qq_voice import (
+    _extract_acting_cue_and_spoken_text,
+    _fetch_record_audio_bytes,
+    synthesize_companion_voice_note,
+    transcribe_and_understand_voice_bytes,
+)
+from companion_daemon.world_v2.sticker_vault import (
+    StickerVaultEntry,
+    collect_sticker_from_attachment,
+    ensure_sticker_vault_ready,
+    format_sticker_palette_entry,
+    record_sticker_usage,
+    resolve_sticker_vault_image_path,
+    select_bounded_sticker_palette,
+)
+from companion_daemon.world_v2.web_search_executor import (
+    WebSearchBundle,
+    execute_character_web_search,
+)
+
+from .config import REPO_ROOT, MindV3Config
+from .models import now_shanghai
+from .store import MindV3Store
+
+logger = logging.getLogger(__name__)
+
+MAX_WEB_SEARCH_CHARS = 1600
+_MAX_INBOUND_IMAGE_BYTES = 8 * 1024 * 1024
+
+# Common Chinese nickname aliases mapped to built-in sticker vault option IDs.
+_STICKER_ALIASES: dict[str, str] = {
+    "探头": "meme:cat_peek",
+    "猫猫探头": "meme:cat_peek",
+    "暗中观察": "meme:cat_peek",
+    "无语": "meme:cat_eyeroll",
+    "无语猫": "meme:cat_eyeroll",
+    "翻白眼": "meme:cat_eyeroll",
+    "沉默": "meme:cat_eyeroll",
+    "摊会儿": "meme:cat_slump",
+    "摆烂": "meme:cat_slump",
+    "躺平": "meme:cat_slump",
+    "叹气": "meme:cat_sigh",
+    "沮丧": "meme:cat_sigh",
+    "得意": "meme:cat_smug",
+    "偷笑": "meme:cat_smug",
+    "坏笑": "meme:cat_smug",
+    "委屈": "meme:cat_wronged",
+    "忍住不哭": "meme:cat_wronged",
+    "问号": "meme:cat_question",
+    "猫猫问号": "meme:cat_question",
+    "啊？": "meme:cat_question",
+    "敲打": "meme:cat_bonk",
+    "举锤": "meme:cat_bonk",
+    "困": "meme:sleepy_goodnight",
+    "晚安": "meme:sleepy_goodnight",
+    "震惊": "meme:shocked",
+    "小猫震惊": "meme:shocked",
+    "好耶": "meme:happy_yay",
+    "撒花": "meme:happy_yay",
+    "行叭": "meme:ok_sure",
+    "行吧": "meme:ok_sure",
+    "ok": "meme:ok_sure",
+    "哼": "meme:sulk_humph",
+    "送花": "meme:flower_heart",
+    "送你花花": "meme:flower_heart",
+    "花花": "meme:flower_heart",
+}
+
+# Platform API compliance guard ONLY for image generation render calls
+# (prevents non-compliant explicit/illegal image-API prompts; zero behavioral gating).
+_IMAGE_API_COMPLIANCE_BLOCK_RE = re.compile(
+    r"(?:explicit\s+sex|pornograph|visible\s+genital|nude\s+body|naked\s+body|nsfw|"
+    r"裸体|全裸|露点|色情|性交|生殖器|未成年裸|暴力血腥|gore|dismember)",
+    re.IGNORECASE,
+)
+
+
+def _check_image_render_api_compliance(scene_prompt: str) -> tuple[bool, str]:
+    """Check strictly for image-generation API compliance before dispatching a render call."""
+    if _IMAGE_API_COMPLIANCE_BLOCK_RE.search(scene_prompt):
+        return False, "platform_image_api_safety_policy"
+    return True, ""
+
+
+def _build_m6_mobile_photo_prompt(
+    scene_prompt: str,
+    *,
+    appearance: str,
+    weather: str,
+) -> str:
+    """Build an authentic M6 smartphone ISP candid photography prompt (not a studio AI portrait)."""
+    clean_scene = " ".join(scene_prompt.split()).strip()
+    clean_appearance = " ".join((appearance or "").split()).strip()
+    clean_weather = " ".join((weather or "").split()).strip()
+    parts = [
+        f"Candid everyday smartphone snapshot (iPhone / mobile camera ISP realism): {clean_scene}.",
+    ]
+    if clean_appearance:
+        parts.append(f"Subject appearance & outfit consistency: {clean_appearance}.")
+    if clean_weather:
+        parts.append(f"Ambient weather & lighting context: {clean_weather}.")
+    parts.append(
+        "Optical look: genuine handheld smartphone camera sensor grain, natural ambient light falloff, "
+        "ordinary slightly imperfect candid framing, realistic young skin texture with zero beauty filter, "
+        "zero studio strobe lighting, zero editorial fashion pose, zero CGI/plastic rendering, no watermark or text."
+    )
+    return " ".join(parts)
+
+
+class MediaPlugin:
+    """Unified Ring 3 media capabilities for Mind v3."""
+
+    def __init__(
+        self,
+        config: MindV3Config,
+        store: MindV3Store,
+        *,
+        settings: Settings | None = None,
+        image_generator: ImageGenerator | None = None,
+        web_search_fn: Callable[[str], Awaitable[WebSearchBundle | str] | WebSearchBundle | str] | None = None,
+        photo_dir: Path | None = None,
+        voice_dir: Path | None = None,
+    ) -> None:
+        self.config = config
+        self.store = store
+        self._settings = settings
+        self._image_generator = image_generator
+        self._web_search_fn = web_search_fn
+        self._photo_dir = photo_dir or (REPO_ROOT / "output" / "mind_v3_photos")
+        self._voice_dir = voice_dir or (REPO_ROOT / "output" / "voice-delivered")
+
+    def _get_settings(self) -> Settings:
+        return self._settings if self._settings is not None else get_settings()
+
+    # -------------------- Stickers --------------------
+    def list_available_stickers(
+        self,
+        *,
+        max_total: int = 12,
+        rotation_seed: str = "",
+        recent_used_ids: Sequence[str] = (),
+    ) -> list[dict[str, str]]:
+        """List bounded available meme stickers from the sticker vault."""
+        entries = ensure_sticker_vault_ready(self.config.sticker_vault_dir)
+        selected = select_bounded_sticker_palette(
+            entries,
+            vault_dir=self.config.sticker_vault_dir,
+            rotation_seed=rotation_seed or now_shanghai().strftime("%Y-%m-%d-%H"),
+            recent_used_ids=recent_used_ids,
+            max_total=max_total,
+        )
+        return [
+            {
+                "option_id": item.option_id,
+                "label": item.label,
+                "formatted": format_sticker_palette_entry(item),
+                "source": item.source,
+            }
+            for item in selected
+        ]
+
+    def resolve_sticker_entry(self, sticker: str) -> tuple[str, Path] | None:
+        """Resolve a sticker option_id or natural Chinese alias to (option_id, image_path)."""
+        raw = str(sticker or "").strip()
+        if not raw:
+            return None
+        vault_dir = self.config.sticker_vault_dir
+
+        # 1. Exact meme:* ID
+        if raw.startswith("meme:"):
+            path = resolve_sticker_vault_image_path(raw, vault_dir=vault_dir)
+            if path is not None:
+                return raw, path
+
+        # 2. Known Chinese/English alias
+        alias_id = _STICKER_ALIASES.get(raw) or _STICKER_ALIASES.get(raw.lower())
+        if alias_id:
+            path = resolve_sticker_vault_image_path(alias_id, vault_dir=vault_dir)
+            if path is not None:
+                return alias_id, path
+
+        # 3. Substring match against vault entries (label, note, mood_tag, option_id)
+        entries = ensure_sticker_vault_ready(vault_dir)
+        lowered = raw.lower()
+        for item in entries:
+            haystack = f"{item.option_id} {item.label} {item.sticker_note} {item.mood_tag}".lower()
+            if lowered in haystack:
+                path = resolve_sticker_vault_image_path(item.option_id, vault_dir=vault_dir)
+                if path is not None:
+                    return item.option_id, path
+        return None
+
+    def resolve_sticker_path(self, sticker: str) -> Path | None:
+        """Resolve a sticker name/ID directly to a local image file path."""
+        resolved = self.resolve_sticker_entry(sticker)
+        return resolved[1] if resolved is not None else None
+
+    def mark_sticker_used(self, option_id: str) -> bool:
+        return record_sticker_usage(option_id, vault_dir=self.config.sticker_vault_dir)
+
+    def collect_user_sticker(
+        self,
+        *,
+        source_ref: str,
+        note: str,
+        data_url: str | None = None,
+        mood_tag: str = "",
+        vl_description: str = "",
+    ) -> StickerVaultEntry | None:
+        """Save a user-sent meme image into her sticker vault with her personal note."""
+        clean_note = str(note or "").strip()
+        clean_ref = str(source_ref or "").strip()
+        resolved_data_url = data_url
+
+        if not resolved_data_url and clean_ref.startswith("data:image/"):
+            resolved_data_url = clean_ref
+            clean_ref = f"inline:{hashlib.sha256(clean_ref.encode('utf-8')).hexdigest()[:12]}"
+        elif not resolved_data_url and clean_ref:
+            candidate_path = Path(clean_ref.removeprefix("file://"))
+            if candidate_path.is_file():
+                raw_bytes = candidate_path.read_bytes()
+                mime = sniff_image_media_type(raw_bytes) or mimetypes.guess_type(candidate_path.name)[0] or "image/png"
+                if mime.startswith("image/"):
+                    resolved_data_url = f"data:{mime};base64,{base64.b64encode(raw_bytes).decode('ascii')}"
+
+        if not clean_ref or not clean_note:
+            return None
+
+        entry = collect_sticker_from_attachment(
+            source_image_ref=clean_ref,
+            sticker_note=clean_note,
+            mood_tag=mood_tag,
+            vl_description=vl_description,
+            data_url=resolved_data_url,
+            vault_dir=self.config.sticker_vault_dir,
+            collected_at=now_shanghai().isoformat(),
+        )
+        if entry is not None:
+            file_path = str(self.config.sticker_vault_dir / "images" / entry.filename)
+            self.store.record_media_asset(
+                asset_id=entry.option_id,
+                kind="sticker_collected",
+                file_path=file_path,
+                caption=clean_note,
+                metadata={
+                    "option_id": entry.option_id,
+                    "label": entry.label,
+                    "source_ref": clean_ref[:160],
+                },
+            )
+        return entry
+
+    # -------------------- Voice (Doubao Seed-ICL 2.0 ONLY) --------------------
+    async def synthesize_voice(
+        self,
+        text: str,
+        *,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> bytes | None:
+        """Synthesize voice strictly via Doubao Seed-ICL 2.0 when configured.
+
+        NEVER falls through or misroutes Doubao IDs (`seed-icl-2.0` / `S_jvguO05k2`)
+        to DashScope Qwen TTS; logs a clear warning and returns None on failure.
+        """
+        raw_text = str(text or "").strip()
+        if not raw_text:
+            return None
+
+        _, spoken = _extract_acting_cue_and_spoken_text(raw_text)
+        if not spoken:
+            return None
+
+        cfg = self._get_settings()
+        if not getattr(cfg, "voice_enabled", True):
+            logger.warning("Mind v3 voice synthesis skipped: VOICE_ENABLED is false")
+            return None
+
+        doubao_key = (getattr(cfg, "doubao_speech_api_key", None) or "").strip()
+        if not doubao_key:
+            logger.warning(
+                "Mind v3 voice synthesis unavailable: DOUBAO_SPEECH_API_KEY not configured "
+                "(refusing DashScope Qwen TTS misrouting)"
+            )
+            return None
+
+        doubao_voice = (getattr(cfg, "doubao_speech_voice", None) or "S_jvguO05k2").strip() or "S_jvguO05k2"
+        doubao_res = (
+            getattr(cfg, "doubao_speech_resource_id", None)
+            or ("seed-icl-2.0" if doubao_voice.startswith("S_") else "seed-tts-2.0")
+        ).strip()
+        doubao_app_id = (getattr(cfg, "doubao_speech_app_id", None) or "").strip() or None
+
+        # Isolate Doubao-only settings with qwen_api_key="" so qq_voice CANNOT fall back to DashScope.
+        doubao_only_settings = SimpleNamespace(
+            voice_enabled=True,
+            doubao_speech_api_key=doubao_key,
+            doubao_speech_app_id=doubao_app_id,
+            doubao_speech_resource_id=doubao_res,
+            doubao_speech_voice=doubao_voice,
+            voice_tts_model=doubao_res,
+            voice_tts_voice=doubao_voice,
+            qwen_api_key="",
+            qwen_base_url="",
+            voice_phone_mic_realism=False,
+        )
+
+        try:
+            note = await synthesize_companion_voice_note(
+                raw_text,
+                settings=doubao_only_settings,  # type: ignore[arg-type]
+                http_client=http_client,
+                delivered_dir=self._voice_dir,
+            )
+        except Exception as exc:
+            logger.warning("Doubao Seed-ICL 2.0 voice synthesis raised %s: %s", type(exc).__name__, exc)
+            return None
+
+        if note is None or not note.audio_bytes:
+            logger.warning(
+                "Doubao Seed-ICL 2.0 voice synthesis returned no audio (voice=%s, resource=%s)",
+                doubao_voice,
+                doubao_res,
+            )
+            return None
+
+        self.store.record_media_asset(
+            asset_id=note.voice_id,
+            kind="voice",
+            file_path=str(note.audio_path or ""),
+            caption=note.spoken_text,
+            metadata={
+                "model": note.model_name,
+                "voice": note.voice_name,
+                "duration_seconds": note.duration_seconds,
+                "byte_length": len(note.audio_bytes),
+            },
+        )
+        return note.audio_bytes
+
+    # -------------------- Web Search (Up to 1,600 chars, NO 196-char truncation!) --------------------
+    async def search_web(self, query: str) -> str:
+        """Search the web and return up to 1,600 chars framed honestly as freshly searched."""
+        clean_query = " ".join(str(query or "").split()).strip()
+        if not clean_query:
+            return ""
+
+        bundle: WebSearchBundle | None = None
+        if self._web_search_fn is not None:
+            try:
+                res = self._web_search_fn(clean_query)
+                if inspect.isawaitable(res):
+                    res = await res
+                if isinstance(res, str):
+                    return self._frame_raw_search_text(clean_query, res)
+                if isinstance(res, WebSearchBundle):
+                    bundle = res
+            except Exception as exc:
+                logger.warning("Injected web search failed for query=%r: %s", clean_query, exc)
+                bundle = WebSearchBundle(
+                    query=clean_query,
+                    results=(),
+                    provider="override",
+                    ok=False,
+                    error_note=type(exc).__name__,
+                )
+        else:
+            bundle = await execute_character_web_search(
+                clean_query,
+                limit=5,
+                api_key=self.config.deepseek_api_key or None,
+                base_url=self.config.deepseek_base_url or None,
+            )
+
+        assert bundle is not None
+        return self._format_search_bundle(bundle)
+
+    @staticmethod
+    def _frame_raw_search_text(query: str, raw_text: str) -> str:
+        cleaned = raw_text.strip()
+        if not cleaned.startswith("【刚用手机联网搜到的结果"):
+            cleaned = (
+                f"【刚用手机联网搜到的结果｜关键词：{query}】\n"
+                "（以下内容是你刚才现用手机搜到的，不是原本就知道的；没搜到的细节不要硬编）\n"
+                f"{cleaned}"
+            )
+        if len(cleaned) <= MAX_WEB_SEARCH_CHARS:
+            return cleaned
+        return cleaned[: MAX_WEB_SEARCH_CHARS - 1].rstrip() + "…"
+
+    @staticmethod
+    def _format_search_bundle(bundle: WebSearchBundle) -> str:
+        header = (
+            f"【刚用手机联网搜到的结果｜关键词：{bundle.query}】\n"
+            "（以下内容是你刚才现用手机搜到的，不是原本就知道的；没搜到的细节不要硬编）"
+        )
+        if not bundle.ok or not bundle.results:
+            reason = bundle.error_note or "未搜到明确信息"
+            return f"{header}\n刚才用手机搜了一下，但没有刷出明确靠谱的结果（{reason}）。"
+
+        lines: list[str] = [header]
+        for item in bundle.results[:5]:
+            meta_bits = [b for b in (item.site_name, item.date) if b]
+            meta = f"（{' / '.join(meta_bits)}）" if meta_bits else ""
+            if item.summary:
+                lines.append(f"- [{item.ref_id}] {item.title}{meta}：{item.summary}")
+            else:
+                lines.append(f"- [{item.ref_id}] {item.title}{meta}")
+        rendered = "\n".join(lines)
+        if len(rendered) <= MAX_WEB_SEARCH_CHARS:
+            return rendered
+        return rendered[: MAX_WEB_SEARCH_CHARS - 1].rstrip() + "…"
+
+    # -------------------- Living Photo Rendering --------------------
+    def _resolve_image_generator(self) -> ImageGenerator | None:
+        if self._image_generator is not None:
+            return self._image_generator
+        cfg = self._get_settings()
+        if not getattr(cfg, "allow_auto_image_generation", True):
+            return None
+        ark_key = (getattr(cfg, "ark_api_key", None) or "").strip()
+        openai_key = (getattr(cfg, "openai_api_key", None) or "").strip()
+        backend = str(getattr(cfg, "image_backend", "auto") or "auto").strip().lower()
+
+        if ark_key and (backend == "ark" or not openai_key):
+            return ArkSeedreamImageGenerator(
+                ark_key,
+                base_url=getattr(cfg, "ark_base_url", "https://ark.cn-beijing.volces.com/api/v3"),
+                model=getattr(cfg, "ark_image_model", "doubao-seedream-4-0-250828"),
+                default_size=getattr(cfg, "ark_image_size", "2K"),
+            )
+        if openai_key:
+            return OpenAIImageGenerator(
+                openai_key,
+                base_url=getattr(cfg, "openai_base_url", "https://api.openai.com/v1"),
+                model=getattr(cfg, "image_model", "gpt-image-2"),
+                proxy_url=self.config.openai_proxy_url or getattr(cfg, "openai_proxy_url", None),
+            )
+        return None
+
+    async def render_living_photo(
+        self,
+        scene_prompt: str,
+        *,
+        appearance: str,
+        weather: str,
+    ) -> Path | None:
+        """Render a candid M6 smartphone photo and persist asset metadata."""
+        clean_scene = str(scene_prompt or "").strip()
+        if not clean_scene:
+            return None
+
+        compliant, reason = _check_image_render_api_compliance(clean_scene)
+        if not compliant:
+            logger.warning("Living photo render blocked by image API compliance (%s)", reason)
+            return None
+
+        generator = self._resolve_image_generator()
+        if generator is None:
+            logger.warning("Living photo render skipped: no image generation backend configured")
+            return None
+
+        full_prompt = _build_m6_mobile_photo_prompt(
+            clean_scene,
+            appearance=appearance,
+            weather=weather,
+        )
+        cfg = self._get_settings()
+        vis_path = getattr(cfg, "visual_identity_path", REPO_ROOT / "configs" / "visual_identity.yaml")
+        if not isinstance(vis_path, Path):
+            vis_path = Path(str(vis_path))
+        if not vis_path.is_absolute():
+            vis_path = REPO_ROOT / vis_path
+        refs = visual_reference_paths(
+            vis_path if vis_path.is_file() else None,
+            profile="everyday_selfie",
+            scene_hint=clean_scene,
+            max_references=2,
+        )
+
+        now = now_shanghai()
+        digest = hashlib.sha256(f"{now.isoformat()}:{clean_scene}".encode("utf-8")).hexdigest()[:10]
+        asset_id = f"photo-{now.strftime('%Y%m%dT%H%M%S')}-{digest}"
+        self._photo_dir.mkdir(parents=True, exist_ok=True)
+        out_path = self._photo_dir / f"{asset_id}.png"
+
+        try:
+            generated = await generator.generate(
+                full_prompt,
+                output_path=out_path,
+                size="1024x1536",
+                quality="medium",
+                reference_images=refs,
+            )
+        except Exception as exc:
+            logger.warning("Living photo render failed (%s): %s", type(exc).__name__, exc)
+            return None
+
+        self.store.record_media_asset(
+            asset_id=asset_id,
+            kind="living_photo",
+            file_path=str(generated.path),
+            caption=clean_scene,
+            metadata={
+                "appearance": appearance,
+                "weather": weather,
+                "prompt_preview": full_prompt[:400],
+                "content_type": generated.content_type,
+                "reference_count": len(refs),
+            },
+            at=now,
+        )
+        return generated.path
+
+    # -------------------- Inbound Image Prep (Native Multimodal Vision) --------------------
+    async def load_image_as_data_url(
+        self,
+        file_or_url: str,
+        *,
+        onebot_api_url: str = "",
+        access_token: str | None = None,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> str | None:
+        """Fetch an inbound image via OneBot get_image / HTTP / local path and return a data URL."""
+        target = str(file_or_url or "").strip()
+        if not target:
+            return None
+
+        if target.startswith("data:image/") and ";base64," in target:
+            return target
+
+        raw_bytes: bytes | None = None
+
+        # 1. Direct local file path
+        local_candidate = target.removeprefix("file://")
+        if not target.startswith(("http://", "https://")) and Path(local_candidate).is_file():
+            try:
+                raw_bytes = Path(local_candidate).read_bytes()
+            except OSError as exc:
+                logger.warning("Failed reading local image %s: %s", local_candidate, exc)
+
+        # 2. Direct HTTP/HTTPS URL
+        if raw_bytes is None and target.startswith(("http://", "https://")):
+            raw_bytes = await self._download_bytes(target, http_client=http_client)
+
+        # 3. OneBot get_image lookup
+        api_url = (onebot_api_url or self.config.onebot_api_url or "").strip()
+        token = access_token if access_token is not None else self.config.onebot_access_token
+        if raw_bytes is None and api_url and not target.startswith(("http://", "https://")):
+            try:
+                resolved = await get_onebot_image(api_url, file=target, access_token=token)
+                b64_val = resolved.get("base64")
+                if isinstance(b64_val, str) and b64_val.strip():
+                    raw_bytes = base64.b64decode(b64_val.strip(), validate=False)
+                if raw_bytes is None:
+                    local_res = str(resolved.get("file") or resolved.get("path") or "").strip().removeprefix("file://")
+                    if local_res and Path(local_res).is_file():
+                        raw_bytes = Path(local_res).read_bytes()
+                if raw_bytes is None:
+                    resolved_url = str(resolved.get("url") or "").strip()
+                    if resolved_url.startswith(("http://", "https://")):
+                        raw_bytes = await self._download_bytes(resolved_url, http_client=http_client)
+            except Exception as exc:
+                logger.warning("OneBot get_image failed for file=%r: %s", target[:80], exc)
+
+        if not raw_bytes or len(raw_bytes) > _MAX_INBOUND_IMAGE_BYTES:
+            return None
+
+        mime = sniff_image_media_type(raw_bytes)
+        if not mime:
+            guessed = mimetypes.guess_type(target)[0]
+            mime = guessed if (guessed and guessed.startswith("image/")) else "image/jpeg"
+        encoded = base64.b64encode(raw_bytes).decode("ascii")
+        return f"data:{mime};base64,{encoded}"
+
+    async def _download_bytes(
+        self,
+        url: str,
+        *,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> bytes | None:
+        try:
+            if http_client is not None:
+                resp = await http_client.get(url, timeout=15.0)
+            else:
+                async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+                    resp = await client.get(url)
+            if resp.status_code == 200 and resp.content:
+                return resp.content[: _MAX_INBOUND_IMAGE_BYTES + 1]
+        except Exception as exc:
+            logger.warning("Failed downloading image URL %s: %s", url[:120], exc)
+        return None
+
+    # -------------------- Optional Inbound Voice Understanding --------------------
+    async def transcribe_inbound_voice(
+        self,
+        record_data: dict[str, Any],
+        *,
+        onebot_api_url: str = "",
+        access_token: str | None = None,
+    ) -> str | None:
+        """Best-effort transcription of an inbound QQ voice record."""
+        api_url = (onebot_api_url or self.config.onebot_api_url or "").strip()
+        token = access_token if access_token is not None else self.config.onebot_access_token
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                audio_bytes = await _fetch_record_audio_bytes(
+                    record_data,
+                    api_url=api_url,
+                    access_token=token,
+                    client=client,
+                )
+            if not audio_bytes:
+                return None
+            return await transcribe_and_understand_voice_bytes(
+                audio_bytes,
+                settings=self._get_settings(),
+            )
+        except Exception as exc:
+            logger.warning("Inbound voice transcription failed: %s", exc)
+            return None

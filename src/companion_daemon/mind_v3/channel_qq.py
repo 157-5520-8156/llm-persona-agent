@@ -1,0 +1,801 @@
+"""Mind v3 — Ring 3 QQ Embodiment / Channel Plugin.
+
+Cleanly separates OneBot/NapCat QQ transport & sensory rendering from the Mind Core:
+- Parses private C2C messages, images, voice records, Bilibili links, pokes, and friend recalls.
+- Renders lossless CST sensory feed with natural gap markers, Fuzzy-Trace old own-bubble
+  folding, and honest recall visibility (ZERO bossy `*_gap_note` / `*_rhythm_note` scripts!).
+- Delivers QQ-native affordances with human thumb-typing inter-bubble pacing.
+"""
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from datetime import datetime, timedelta
+import inspect
+import json
+import logging
+import re
+from typing import Any
+from uuid import uuid4
+
+from companion_daemon.emotion_reactions import qq_emoji_id
+from companion_daemon.onebot_adapter import OneBotReplyTarget
+from companion_daemon.world_v2.beat_composition_pacing import burst_composition_schedule
+
+from .config import MindV3Config
+from .media_plugin import MediaPlugin
+from .models import (
+    SHANGHAI_TZ,
+    ChatMessage,
+    EmbodiedState,
+    MindAction,
+    ScheduledWake,
+    now_shanghai,
+)
+from .store import MindV3Store
+
+logger = logging.getLogger(__name__)
+
+_QQ_RECALL_WINDOW_SECONDS = 120.0
+_BILIBILI_BV_RE = re.compile(r"(?<![A-Za-z0-9])(BV1[A-Za-z0-9]{9})(?![A-Za-z0-9])")
+
+_QQ_FACE_ID_TO_NAME: dict[str, str] = {
+    "5": "撇嘴",
+    "6": "害羞",
+    "13": "偷笑",
+    "14": "微笑",
+    "21": "可爱",
+    "32": "疑问",
+    "66": "爱心",
+    "76": "赞",
+    "179": "doge",
+}
+
+_REACTION_NAME_TO_EMOJI_ID: dict[str, str] = {
+    "赞": "128077",
+    "点赞": "128077",
+    "👍": "128077",
+    "like": "128077",
+    "爱心": "10084",
+    "红心": "10084",
+    "比心": "10084",
+    "❤": "10084",
+    "❤️": "10084",
+    "heart": "10084",
+    "笑哭": "128514",
+    "哈哈": "128514",
+    "😂": "128514",
+    "haha": "128514",
+    "惊讶": "128558",
+    "哇": "128558",
+    "😮": "128558",
+    "wow": "128558",
+    "流泪": "128546",
+    "哭": "128546",
+    "😢": "128546",
+    "sad": "128546",
+    "火": "128293",
+    "🔥": "128293",
+    "fire": "128293",
+    "星星": "11088",
+    "⭐": "11088",
+    "star": "11088",
+    "闪电": "9889",
+    "⚡": "9889",
+    "bolt": "9889",
+}
+
+
+def _resolve_reaction_emoji_id(raw_reaction: str | None) -> str | None:
+    if not raw_reaction:
+        return None
+    cleaned = str(raw_reaction).strip()
+    if not cleaned:
+        return None
+    if cleaned.isdigit():
+        return cleaned
+    mapped = qq_emoji_id(cleaned.lower()) or _REACTION_NAME_TO_EMOJI_ID.get(cleaned) or _REACTION_NAME_TO_EMOJI_ID.get(cleaned.lower())
+    if mapped:
+        return mapped
+    for key, val in _REACTION_NAME_TO_EMOJI_ID.items():
+        if key in cleaned:
+            return val
+    return None
+
+
+def _onebot_resp_ok(resp: Any) -> bool:
+    if not isinstance(resp, dict):
+        return False
+    status = str(resp.get("status") or "").strip().lower()
+    retcode = resp.get("retcode")
+    if status == "failed":
+        return False
+    if retcode is not None:
+        try:
+            return int(str(retcode)) == 0
+        except ValueError:
+            return status == "ok"
+    return status == "ok" or not status
+
+
+def _extract_platform_msg_id(resp: Any) -> str:
+    if not isinstance(resp, dict):
+        return ""
+    data = resp.get("data")
+    if isinstance(data, dict) and data.get("message_id") is not None:
+        return str(data["message_id"]).strip()
+    if resp.get("message_id") is not None:
+        return str(resp["message_id"]).strip()
+    return ""
+
+
+def _parse_event_timestamp(payload: dict[str, Any]) -> datetime:
+    raw_ts = payload.get("time")
+    if isinstance(raw_ts, (int, float)) and raw_ts > 0:
+        return datetime.fromtimestamp(float(raw_ts), tz=SHANGHAI_TZ)
+    if isinstance(raw_ts, str) and raw_ts.strip():
+        try:
+            val = float(raw_ts.strip())
+            if val > 0:
+                return datetime.fromtimestamp(val, tz=SHANGHAI_TZ)
+        except ValueError:
+            pass
+    return now_shanghai()
+
+
+def _extract_json_card_summary(raw_data: Any) -> str:
+    if isinstance(raw_data, dict):
+        raw_str = raw_data.get("data")
+        if isinstance(raw_str, str):
+            raw_data = raw_str
+        else:
+            raw_data = json.dumps(raw_data, ensure_ascii=False)
+    if not isinstance(raw_data, str) or not raw_data.strip():
+        return ""
+    try:
+        card = json.loads(raw_data)
+    except Exception:
+        return ""
+    if not isinstance(card, dict):
+        return ""
+    bits: list[str] = []
+    prompt_text = str(card.get("prompt") or "").strip()
+    if prompt_text:
+        bits.append(prompt_text)
+    meta = card.get("meta")
+    if isinstance(meta, dict):
+        for val in meta.values():
+            if not isinstance(val, dict):
+                continue
+            for key in ("title", "desc", "qqdocurl", "jumpUrl", "preview"):
+                field_val = str(val.get(key) or "").strip()
+                if field_val and field_val not in bits:
+                    bits.append(field_val)
+    return " ".join(bits)[:320]
+
+
+class QQChannelPlugin:
+    """Affordance + Sensory Feed plugin for QQ private C2C chat."""
+
+    def __init__(
+        self,
+        config: MindV3Config,
+        store: MindV3Store,
+        media: MediaPlugin,
+        *,
+        reply_target_factory: Callable[..., Any] | None = None,
+        pacing_enabled: bool = True,
+    ) -> None:
+        self.config = config
+        self.store = store
+        self.media = media
+        self._reply_target_factory = reply_target_factory
+        self.pacing_enabled = pacing_enabled
+        self.shared_copresence: str = str(self.store.load_kv("shared_copresence", "") or "")
+
+    def set_shared_copresence(self, description: str) -> None:
+        clean = str(description or "").strip()
+        self.shared_copresence = clean
+        self.store.save_kv("shared_copresence", clean)
+
+    def _build_reply_target(self) -> Any:
+        uid = int(self.config.target_user_id) if self.config.target_user_id.isdigit() else None
+        if self._reply_target_factory is not None:
+            sig = inspect.signature(self._reply_target_factory)
+            params = sig.parameters
+            if not params:
+                return self._reply_target_factory()
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            kwargs: dict[str, Any] = {}
+            all_args = {
+                "api_url": self.config.onebot_api_url,
+                "user_id": uid,
+                "access_token": self.config.onebot_access_token,
+            }
+            for k, v in all_args.items():
+                if has_var_kw or k in params:
+                    kwargs[k] = v
+            return self._reply_target_factory(**kwargs)
+        return OneBotReplyTarget(
+            api_url=self.config.onebot_api_url,
+            user_id=uid,
+            access_token=self.config.onebot_access_token,
+        )
+
+    # -------------------- OneBot 11 Ingress Parsing --------------------
+    def parse_onebot_event(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        """Parse OneBot 11 private C2C message / recall / poke events; ignore groups & heartbeats."""
+        if not isinstance(payload, dict):
+            return None
+
+        post_type = str(payload.get("post_type") or "").strip()
+        if post_type == "meta_event":
+            return None
+        if payload.get("group_id") not in (None, "", 0, "0"):
+            return None
+
+        self_id = str(payload.get("self_id") or "").strip()
+        target_uid = (self.config.target_user_id or "").strip()
+        observed_at = _parse_event_timestamp(payload)
+
+        # ---- Private Message ----
+        if post_type == "message":
+            if str(payload.get("message_type") or "").strip() != "private":
+                return None
+            user_id = str(payload.get("user_id") or "").strip()
+            if not user_id or (self_id and user_id == self_id):
+                return None
+            if target_uid and user_id != target_uid:
+                return None
+
+            platform_msg_id = str(payload.get("message_id") or "").strip()
+            raw_segments = payload.get("message")
+            text_parts: list[str] = []
+            attachments: list[dict[str, Any]] = []
+            reply_to_msg_id = ""
+            has_sticker_image = False
+
+            if isinstance(raw_segments, list):
+                for seg in raw_segments:
+                    if not isinstance(seg, dict):
+                        continue
+                    seg_type = str(seg.get("type") or "").strip()
+                    data = seg.get("data")
+                    data = data if isinstance(data, dict) else {}
+
+                    if seg_type == "text":
+                        chunk = str(data.get("text") or "")
+                        if chunk.strip():
+                            text_parts.append(chunk.strip())
+                    elif seg_type == "face":
+                        fid = str(data.get("id") or "").strip()
+                        if fid:
+                            face_label = _QQ_FACE_ID_TO_NAME.get(fid)
+                            text_parts.append(f"[{face_label}]" if face_label else f"[qq-face:{fid}]")
+                    elif seg_type in {"mface", "market_face"}:
+                        summary = str(data.get("summary") or "表情包").strip()
+                        text_parts.append(f"[表情包:{summary}]")
+                        url = str(data.get("url") or "").strip()
+                        if url:
+                            attachments.append({"kind": "image", "url": url, "file": "", "summary": summary, "is_sticker": True})
+                            has_sticker_image = True
+                    elif seg_type == "reply":
+                        rid = str(data.get("id") or "").strip()
+                        if rid:
+                            reply_to_msg_id = rid
+                    elif seg_type == "image":
+                        summary = str(data.get("summary") or "").strip()
+                        sub_type = data.get("sub_type")
+                        is_meme = str(sub_type) == "1" or "动画表情" in summary or "表情" in summary
+                        if is_meme:
+                            has_sticker_image = True
+                        attachments.append(
+                            {
+                                "kind": "image",
+                                "file": str(data.get("file") or "").strip(),
+                                "url": str(data.get("url") or "").strip(),
+                                "path": str(data.get("path") or "").strip(),
+                                "summary": summary,
+                                "is_sticker": is_meme,
+                            }
+                        )
+                    elif seg_type == "record":
+                        attachments.append(
+                            {
+                                "kind": "record",
+                                "file": str(data.get("file") or "").strip(),
+                                "url": str(data.get("url") or "").strip(),
+                                "path": str(data.get("path") or "").strip(),
+                            }
+                        )
+                    elif seg_type == "json":
+                        card_text = _extract_json_card_summary(data)
+                        if card_text:
+                            text_parts.append(card_text)
+            elif isinstance(raw_segments, str) and raw_segments.strip():
+                text_parts.append(raw_segments.strip())
+            elif isinstance(payload.get("raw_message"), str) and str(payload["raw_message"]).strip():
+                text_parts.append(str(payload["raw_message"]).strip())
+
+            combined_text = " ".join(text_parts).strip()
+            bvids = list(dict.fromkeys(_BILIBILI_BV_RE.findall(combined_text)))
+
+            has_images = any(a.get("kind") == "image" for a in attachments)
+            has_records = any(a.get("kind") == "record" for a in attachments)
+
+            if combined_text:
+                modality = "text"
+            elif has_images:
+                modality = "sticker" if has_sticker_image else "image"
+                combined_text = "[发来一个表情包]" if has_sticker_image else "[发来一张图片]"
+            elif has_records:
+                modality = "voice"
+                combined_text = "[发来一条语音]"
+            else:
+                return None
+
+            chat_msg = ChatMessage(
+                id=None,
+                speaker="user",
+                text=combined_text,
+                at=observed_at,
+                modality=modality,
+                platform_msg_id=platform_msg_id,
+                recalled=False,
+                seen_before_recall=True,
+                attachments=attachments,
+                reply_to_msg_id=reply_to_msg_id,
+            )
+            return {
+                "kind": "message",
+                "user_id": user_id,
+                "message": chat_msg,
+                "reply_to_msg_id": reply_to_msg_id,
+                "attachments": attachments,
+                "bilibili_bvids": bvids,
+                "at": observed_at,
+            }
+
+        # ---- Notices (friend_recall & private poke) ----
+        if post_type == "notice":
+            notice_type = str(payload.get("notice_type") or "").strip()
+            sub_type = str(payload.get("sub_type") or "").strip()
+
+            if notice_type == "friend_recall":
+                user_id = str(payload.get("user_id") or "").strip()
+                operator_id = str(payload.get("operator_id") or "").strip()
+                if not user_id or (self_id and user_id == self_id):
+                    return None
+                if self_id and operator_id and operator_id == self_id:
+                    return None
+                if target_uid and user_id != target_uid:
+                    return None
+                recalled_msg_id = str(payload.get("message_id") or "").strip()
+                if not recalled_msg_id:
+                    return None
+
+                seen_before_recall = self._was_message_seen_before_recall(recalled_msg_id)
+                marked = self.store.mark_message_recalled(
+                    recalled_msg_id,
+                    seen_before_recall=seen_before_recall,
+                )
+                return {
+                    "kind": "friend_recall",
+                    "user_id": user_id,
+                    "platform_msg_id": recalled_msg_id,
+                    "seen_before_recall": seen_before_recall,
+                    "marked": marked,
+                    "at": observed_at,
+                }
+
+            if (notice_type == "notify" and sub_type == "poke") or sub_type == "poke" or notice_type == "poke":
+                user_id = str(payload.get("user_id") or payload.get("sender_id") or "").strip()
+                target_id = str(payload.get("target_id") or "").strip()
+                if not user_id or (self_id and user_id == self_id):
+                    return None
+                if self_id and target_id and target_id != self_id:
+                    return None
+                if target_uid and user_id != target_uid:
+                    return None
+
+                suffix = ""
+                raw_info = payload.get("raw_info")
+                if isinstance(raw_info, list):
+                    txt_chunks = [
+                        str(item.get("txt") or item.get("tx") or "").strip()
+                        for item in raw_info
+                        if isinstance(item, dict)
+                    ]
+                    joined = "".join(c for c in txt_chunks if c).strip()
+                    if joined and joined not in {"戳了戳", "戳了戳你"} and len(joined) <= 48:
+                        suffix = f"（{joined}）"
+
+                raw_id = str(payload.get("message_id") or payload.get("notice_id") or "").strip()
+                poke_id = f"poke:{user_id}:{raw_id}" if raw_id else f"poke:{user_id}:{int(observed_at.timestamp())}"
+                poke_msg = ChatMessage(
+                    id=None,
+                    speaker="user",
+                    text=f"[在QQ戳了戳你]{suffix}",
+                    at=observed_at,
+                    modality="poke",
+                    platform_msg_id=poke_id,
+                )
+                return {
+                    "kind": "poke",
+                    "user_id": user_id,
+                    "message": poke_msg,
+                    "at": observed_at,
+                }
+
+        return None
+
+    def _was_message_seen_before_recall(self, platform_msg_id: str) -> bool:
+        """Honestly determine whether we had already processed a turn after this message."""
+        recent = self.store.recent_messages(limit=60)
+        target_msg = next((m for m in reversed(recent) if m.platform_msg_id == platform_msg_id), None)
+        if target_msg is None or target_msg.id is None:
+            return False
+        last_processed = int(self.store.load_kv("last_processed_user_msg_id", 0) or 0)
+        if target_msg.id <= last_processed:
+            return True
+        return any(m.speaker == "self" and (m.id or 0) > target_msg.id for m in recent)
+
+    # -------------------- Sensory Feed Rendering --------------------
+    @staticmethod
+    def _format_gap(prev_dt: datetime, cur_dt: datetime) -> str | None:
+        delta_s = (cur_dt - prev_dt).total_seconds()
+        if delta_s < 1800:  # < 30 min: continuous flow
+            return None
+        if delta_s < 3600:
+            return f"—— 间隔约 {int(round(delta_s / 60))} 分钟 ——"
+        hours = delta_s / 3600.0
+        if hours < 24.0:
+            return f"—— 间隔约 {hours:.0f} 小时 ——"
+        days = hours / 24.0
+        return f"—— 间隔约 {days:.1f} 天 ——"
+
+    def render_sensory_feed(self, now: datetime, *, is_inbound: bool) -> str:
+        """Render exact CST chat timeline with natural gap markers, Fuzzy-Trace folding & honest recall."""
+        recent = self.store.recent_messages(24)
+        now_local = now.astimezone(SHANGHAI_TZ)
+        if not recent:
+            base = "QQ 私聊窗口：暂无历史记录。"
+        else:
+            lines: list[str] = ["QQ 私聊近期真实记录（北京时间）："]
+            prev_dt: datetime | None = None
+            total = len(recent)
+            for idx, m in enumerate(recent):
+                local = m.at.astimezone(SHANGHAI_TZ)
+                if prev_dt is not None:
+                    gap = self._format_gap(prev_dt, local)
+                    if gap:
+                        lines.append(gap)
+                prev_dt = local
+                stamp = local.strftime("%m-%d %H:%M")
+                who = "我" if m.speaker == "self" else self.config.counterpart_name
+                body = m.text
+                # Fuzzy-Trace hygiene: gently fold very old own bubbles to prevent self-echo
+                if m.speaker == "self" and (total - idx) > 10 and len(body) > 48:
+                    body = body[:44] + "…"
+                if m.recalled:
+                    body = (
+                        f"[撤回了一条消息，撤回前我刚瞥见是：“{m.text}”]"
+                        if m.seen_before_recall
+                        else "[撤回了一条消息，我没来得及看清内容]"
+                    )
+                reply_hint = f"(回复#{m.reply_to_msg_id}) " if m.reply_to_msg_id and not m.recalled else ""
+                lines.append(f"[{stamp}] {who}：{reply_hint}{body}")
+
+            last_msg = recent[-1]
+            tail_gap = self._format_gap(last_msg.at.astimezone(SHANGHAI_TZ), now_local)
+            if tail_gap and not is_inbound:
+                who_last = "我" if last_msg.speaker == "self" else self.config.counterpart_name
+                lines.append(
+                    f"{tail_gap}（截至此刻 {now_local.strftime('%H:%M')}，上一条是{who_last}发的，之后无新消息）"
+                )
+            base = "\n".join(lines)
+
+        extras: list[str] = []
+        copresence = self.shared_copresence or str(self.store.load_kv("shared_copresence", "") or "")
+        if copresence:
+            extras.append(f"当前共同看着的内容：{copresence}")
+
+        pending_cb = [w for w in self.store.pending_wakes() if w.kind == "come_back"]
+        if pending_cb:
+            cb_parts = [
+                f"{w.due_at.astimezone(SHANGHAI_TZ).strftime('%H:%M')}（{w.note}）"
+                for w in pending_cb[:3]
+            ]
+            extras.append("此前记着待会儿补聊的念头：" + "；".join(cb_parts))
+
+        user_msgs = [m for m in recent if m.speaker == "user" and not m.recalled]
+        if is_inbound and len(user_msgs) >= 4:
+            prev_avg = sum(len(m.text) for m in user_msgs[-4:-1]) / 3.0
+            cur_len = len(user_msgs[-1].text)
+            if prev_avg >= 18 and cur_len <= 4:
+                extras.append("（客观节奏变化：对方前几条话都挺多，刚这条突然变很短。）")
+
+        if extras:
+            return base + "\n\n" + "\n".join(extras)
+        return base
+
+    def render_recent_outbound_summary(self) -> str:
+        """Render the last 6 own messages with CST timestamps."""
+        own = self.store.recent_own_messages(6)
+        if not own:
+            return ""
+        parts = [
+            f"- [{m.at.astimezone(SHANGHAI_TZ).strftime('%m-%d %H:%M')}] {m.text[:80]}"
+            for m in own
+        ]
+        return "我最近几次发给他的内容回顾：\n" + "\n".join(parts)
+
+    # -------------------- Action Delivery --------------------
+    async def deliver_action(
+        self,
+        action: MindAction,
+        *,
+        now: datetime,
+        reply_to_platform_id: str = "",
+        latest_user_attachment: str = "",
+        embodied: EmbodiedState | None = None,
+    ) -> list[str]:
+        """Deliver a MindAction via OneBot/NapCat, persisting outbound state cleanly."""
+        delivered: list[str] = []
+        now_local = now.astimezone(SHANGHAI_TZ)
+        target = self._build_reply_target()
+
+        # 1. Collect user sticker if she chose to save it
+        if action.collect_sticker_note and action.collect_sticker_note.strip() and latest_user_attachment:
+            try:
+                entry = self.media.collect_user_sticker(
+                    source_ref=latest_user_attachment,
+                    note=action.collect_sticker_note.strip(),
+                    data_url=latest_user_attachment if latest_user_attachment.startswith("data:image/") else None,
+                )
+                if entry is not None:
+                    delivered.append(f"collect_sticker:{entry.option_id}")
+            except Exception as exc:
+                logger.warning("Failed collecting user sticker: %s", exc)
+
+        # 2. Emoji reaction (non-blocking; retcode==0 / status=="ok" counts as delivered)
+        if action.react_emoji and reply_to_platform_id:
+            emoji_id = _resolve_reaction_emoji_id(action.react_emoji)
+            if emoji_id:
+                try:
+                    resp = await target.react_with_emoji(reply_to_platform_id, emoji_id)
+                    if _onebot_resp_ok(resp):
+                        delivered.append(f"react:{emoji_id}")
+                except Exception as exc:
+                    logger.warning("Emoji reaction failed (non-blocking): %s", exc)
+
+        # 3. Recall own last message (strictly honoring QQ's real physical 120s platform window)
+        if action.recall_own_last:
+            own_recent = self.store.recent_own_messages(3)
+            candidate = next(
+                (m for m in reversed(own_recent) if not m.recalled and m.platform_msg_id),
+                None,
+            )
+            if candidate is not None:
+                elapsed = (now_local - candidate.at.astimezone(SHANGHAI_TZ)).total_seconds()
+                if 0.0 <= elapsed <= _QQ_RECALL_WINDOW_SECONDS:
+                    try:
+                        resp = await target.delete_msg(candidate.platform_msg_id)
+                        if _onebot_resp_ok(resp):
+                            self.store.mark_message_recalled(
+                                candidate.platform_msg_id,
+                                seen_before_recall=True,
+                            )
+                            delivered.append(f"recall:{candidate.platform_msg_id}")
+                    except Exception as exc:
+                        logger.warning("Recall own last message failed: %s", exc)
+                else:
+                    logger.info(
+                        "Skipping recall_own_last for msg %s: elapsed %.1fs exceeds QQ 120s window",
+                        candidate.platform_msg_id,
+                        elapsed,
+                    )
+
+        # 4. Private poke
+        if action.poke:
+            try:
+                resp = await target.send_poke()
+                if _onebot_resp_ok(resp):
+                    self.store.add_message(
+                        ChatMessage(
+                            id=None,
+                            speaker="self",
+                            text="[戳了戳对方]",
+                            at=now_local,
+                            modality="poke",
+                        )
+                    )
+                    delivered.append("poke")
+            except Exception as exc:
+                logger.warning("send_poke failed: %s", exc)
+
+        # 5. Text bubbles with realistic thumb-typing inter-bubble pacing
+        clean_messages = [str(m).strip() for m in (action.messages or []) if str(m).strip()]
+        if clean_messages:
+            if self.pacing_enabled and len(clean_messages) > 1:
+                raw_schedule = burst_composition_schedule(
+                    [len(m) for m in clean_messages],
+                    plan_id=f"{now_local.isoformat()}:{len(clean_messages)}",
+                )
+                delays = [0.0, *(min(2.2, max(0.6, d)) for d in raw_schedule[1:])]
+            else:
+                delays = [0.0] * len(clean_messages)
+
+            cumulative_delay = 0.0
+            for idx, bubble in enumerate(clean_messages):
+                delay = delays[idx]
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                    cumulative_delay += delay
+                try:
+                    resp = await target.reply(content=bubble)
+                    platform_id = _extract_platform_msg_id(resp)
+                    msg_at = now_local + timedelta(seconds=cumulative_delay)
+                    self.store.add_message(
+                        ChatMessage(
+                            id=None,
+                            speaker="self",
+                            text=bubble,
+                            at=msg_at,
+                            modality="text",
+                            platform_msg_id=platform_id,
+                        )
+                    )
+                    delivered.append(f"message:{platform_id or idx}:{bubble[:32]}")
+                except Exception as exc:
+                    logger.warning("Failed sending QQ bubble #%d: %s", idx, exc)
+
+        # 6. Sticker (meme vault image or qq-face:N)
+        if action.sticker and str(action.sticker).strip():
+            raw_sticker = str(action.sticker).strip()
+            if raw_sticker.lower().startswith("qq-face:"):
+                face_id = raw_sticker.split(":", 1)[1].strip()
+                if face_id.isdigit():
+                    try:
+                        resp = await target.send_face(face_id)
+                        if _onebot_resp_ok(resp):
+                            platform_id = _extract_platform_msg_id(resp)
+                            self.store.add_message(
+                                ChatMessage(
+                                    id=None,
+                                    speaker="self",
+                                    text=f"[QQ表情:qq-face:{face_id}]",
+                                    at=now_local,
+                                    modality="sticker",
+                                    platform_msg_id=platform_id,
+                                )
+                            )
+                            delivered.append(f"sticker:qq-face:{face_id}")
+                    except Exception as exc:
+                        logger.warning("send_face failed for %s: %s", raw_sticker, exc)
+            else:
+                resolved = self.media.resolve_sticker_entry(raw_sticker)
+                if resolved is not None:
+                    option_id, sticker_path = resolved
+                    try:
+                        resp = await target.send_image(sticker_path)
+                        if _onebot_resp_ok(resp):
+                            self.media.mark_sticker_used(option_id)
+                            platform_id = _extract_platform_msg_id(resp)
+                            self.store.add_message(
+                                ChatMessage(
+                                    id=None,
+                                    speaker="self",
+                                    text=f"[表情包:{option_id}]",
+                                    at=now_local,
+                                    modality="sticker",
+                                    platform_msg_id=platform_id,
+                                )
+                            )
+                            delivered.append(f"sticker:{option_id}")
+                    except Exception as exc:
+                        logger.warning("send_image failed for sticker %s: %s", option_id, exc)
+                else:
+                    logger.warning("Sticker %r could not be resolved in sticker vault", raw_sticker)
+
+        # 7. Voice note (Doubao Seed-ICL 2.0 via MediaPlugin; never silent corruption)
+        if action.voice_text and str(action.voice_text).strip():
+            spoken = str(action.voice_text).strip()
+            audio_bytes = await self.media.synthesize_voice(spoken)
+            if audio_bytes:
+                try:
+                    resp = await target.send_voice(audio_bytes)
+                    if _onebot_resp_ok(resp):
+                        platform_id = _extract_platform_msg_id(resp)
+                        self.store.add_message(
+                            ChatMessage(
+                                id=None,
+                                speaker="self",
+                                text=f"[语音] {spoken}",
+                                at=now_local,
+                                modality="voice",
+                                platform_msg_id=platform_id,
+                            )
+                        )
+                        delivered.append(f"voice:{platform_id or 'ok'}")
+                    else:
+                        logger.warning("OneBot send_voice returned failure: %s", resp)
+                except Exception as exc:
+                    logger.warning("OneBot send_voice raised error: %s", exc)
+            else:
+                logger.warning("Voice delivery skipped cleanly because Doubao TTS failed for %r", spoken[:40])
+
+        # 8. Living photo rendering -> send_image
+        if action.photo_scene and str(action.photo_scene).strip():
+            scene = str(action.photo_scene).strip()
+            emb = embodied
+            if emb is None:
+                raw_emb = self.store.load_kv("embodied_state")
+                emb = EmbodiedState.from_dict(raw_emb) if isinstance(raw_emb, dict) else EmbodiedState()
+            photo_path = await self.media.render_living_photo(
+                scene,
+                appearance=emb.appearance,
+                weather=emb.weather,
+            )
+            if photo_path is not None and photo_path.is_file():
+                try:
+                    resp = await target.send_image(photo_path)
+                    if _onebot_resp_ok(resp):
+                        platform_id = _extract_platform_msg_id(resp)
+                        self.store.add_message(
+                            ChatMessage(
+                                id=None,
+                                speaker="self",
+                                text=f"[发来一张随手拍：{scene}]",
+                                at=now_local,
+                                modality="photo",
+                                platform_msg_id=platform_id,
+                                attachments=[{"kind": "photo", "path": str(photo_path)}],
+                            )
+                        )
+                        delivered.append(f"photo:{photo_path.name}")
+                except Exception as exc:
+                    logger.warning("OneBot send_image failed for living photo %s: %s", photo_path, exc)
+
+        # 9. Deferred come_back wake
+        if action.come_back_minutes is not None:
+            try:
+                mins = int(action.come_back_minutes)
+            except (TypeError, ValueError):
+                mins = 0
+            if mins > 0:
+                clamped_mins = max(1, min(1440, mins))
+                note = (action.come_back_note or action.inner_thought[:120] or "待会儿回来接着聊").strip()
+                wake = ScheduledWake(
+                    wake_id=f"cb-{uuid4().hex[:10]}",
+                    kind="come_back",
+                    due_at=now_local + timedelta(minutes=clamped_mins),
+                    note=note,
+                    messages=[],
+                    created_after_msg_id=self.store.latest_message_id(),
+                    status="pending",
+                )
+                self.store.schedule_wake(wake)
+                delivered.append(f"come_back:{clamped_mins}m")
+
+        # 10. Short 10-45s micro_followup wake
+        if action.micro_followup and str(action.micro_followup).strip():
+            followup_text = str(action.micro_followup).strip()
+            raw_secs = action.micro_followup_seconds if action.micro_followup_seconds is not None else 22
+            try:
+                clamped_secs = max(10, min(45, int(raw_secs)))
+            except (TypeError, ValueError):
+                clamped_secs = 22
+            wake = ScheduledWake(
+                wake_id=f"mf-{uuid4().hex[:10]}",
+                kind="micro_followup",
+                due_at=now_local + timedelta(seconds=clamped_secs),
+                note="micro_followup",
+                messages=[followup_text],
+                created_after_msg_id=self.store.latest_message_id(),
+                status="pending",
+            )
+            self.store.schedule_wake(wake)
+            delivered.append(f"micro_followup:{clamped_secs}s")
+
+        return delivered

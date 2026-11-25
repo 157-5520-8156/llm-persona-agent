@@ -1,0 +1,384 @@
+"""Mind v3 — Unified Multimodal LLM Client (DeepSeek-V4.1-Flash primary + 1-line Gemini 3.8 Flash switch).
+
+Features:
+- Defaults to `config.primary_provider` (`"deepseek"` or `"gemini"`), with optional `provider_override`.
+- Native multimodal `image_data_urls` support for BOTH DeepSeek OpenAI-compatible payloads
+  (`[{"type": "text", ...}, {"type": "image_url", "image_url": {"url": ...}}]`) AND Gemini native
+  `/v1beta` `inlineData` parts (while text-only Gemini calls leverage `GeminiNativeCharacterChatModel`
+  for double-layer explicit Context Caching).
+- Enforces `top_p=0.78` when `temperature > 1.05` (falsified redline D11); supports Cold-Writer `<= 0.7`.
+- Records exact `CallTelemetry` (tokens, KV cache hits, latency, CNY cost, errors) into `MindV3Store`.
+- Never logs or leaks API keys.
+"""
+from __future__ import annotations
+
+import json
+import re
+import time
+from typing import Any
+
+import httpx
+
+from companion_daemon.llm import GeminiNativeCharacterChatModel, ModelCallUsage
+
+from .config import MindV3Config
+from .models import CallTelemetry, now_shanghai
+from .store import MindV3Store
+
+_JSON_OBJ_RE = re.compile(r"\{.*\}", re.S)
+_DATA_URL_RE = re.compile(r"^data:([^;,]+);base64,(.+)$", re.S | re.IGNORECASE)
+
+
+def estimate_cost_cny(
+    model: str,
+    *,
+    prompt_tokens: int = 0,
+    cache_hit_tokens: int = 0,
+    completion_tokens: int = 0,
+) -> float:
+    """Published CNY cost accounting for DeepSeek and Gemini Flash models."""
+    pt = max(0, int(prompt_tokens))
+    hit = max(0, min(pt, int(cache_hit_tokens)))
+    miss = max(0, pt - hit)
+    ct = max(0, int(completion_tokens))
+    m = (model or "").lower()
+    if "deepseek" in m:
+        # DeepSeek official: cache hit ¥0.2/M, cache miss ¥2.0/M, output ¥3.0/M
+        return (hit * 0.2 + miss * 2.0 + ct * 3.0) / 1_000_000.0
+    # Gemini Flash estimate (~$0.15/M input, ~$0.0375/M cached, ~$0.60/M output @ 7.2 CNY/USD)
+    return (hit * 0.27 + miss * 1.08 + ct * 4.32) / 1_000_000.0
+
+
+def _resolve_top_p(temperature: float) -> float:
+    """Falsified redline D11: clamp top_p=0.78 whenever temperature > 1.05."""
+    if temperature > 1.05:
+        return 0.78
+    if temperature <= 0.7:
+        return 0.85
+    return 0.92
+
+
+def build_openai_user_content(
+    user_prompt: str,
+    image_data_urls: list[str] | None = None,
+) -> str | list[dict[str, Any]]:
+    """Build OpenAI-compatible user content (plain str when text-only; multimodal parts when images present)."""
+    urls = [str(u).strip() for u in (image_data_urls or []) if isinstance(u, str) and u.strip()]
+    if not urls:
+        return user_prompt
+    parts: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
+    for url in urls:
+        parts.append({"type": "image_url", "image_url": {"url": url}})
+    return parts
+
+
+def build_deepseek_payload(
+    *,
+    model: str,
+    system_prompt: str,
+    user_prompt: str,
+    temperature: float,
+    image_data_urls: list[str] | None = None,
+    max_tokens: int = 1500,
+) -> dict[str, Any]:
+    """Build DeepSeek OpenAI-compatible JSON-object request payload with D11 top_p guard."""
+    eff_temp = max(0.0, float(temperature))
+    return {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {
+                "role": "user",
+                "content": build_openai_user_content(user_prompt, image_data_urls),
+            },
+        ],
+        "temperature": eff_temp,
+        "top_p": _resolve_top_p(eff_temp),
+        "max_tokens": max(64, int(max_tokens)),
+        "response_format": {"type": "json_object"},
+    }
+
+
+def build_gemini_multimodal_payload(
+    *,
+    system_prompt: str,
+    user_prompt: str,
+    temperature: float,
+    image_data_urls: list[str] | None = None,
+    max_tokens: int = 1500,
+) -> dict[str, Any]:
+    """Build Gemini native `/v1beta` generateContent payload with native `inlineData` image parts."""
+    eff_temp = max(0.0, min(float(temperature), 1.25))
+    parts: list[dict[str, Any]] = [{"text": user_prompt}]
+    for raw_url in image_data_urls or []:
+        url = str(raw_url or "").strip()
+        if not url:
+            continue
+        m = _DATA_URL_RE.match(url)
+        if m:
+            parts.append(
+                {
+                    "inlineData": {
+                        "mimeType": m.group(1).strip(),
+                        "data": m.group(2).strip(),
+                    }
+                }
+            )
+        else:
+            parts.append({"fileData": {"fileUri": url}})
+
+    gen_cfg: dict[str, Any] = {
+        "temperature": eff_temp,
+        "maxOutputTokens": max(64, int(max_tokens)),
+        "responseMimeType": "application/json",
+        "thinkingConfig": {"thinkingBudget": 0},
+    }
+    if eff_temp > 1.05:
+        gen_cfg["topP"] = 0.78
+
+    payload: dict[str, Any] = {
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": gen_cfg,
+    }
+    if system_prompt:
+        payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
+    return payload
+
+
+class UnifiedLLMClient:
+    """Unified multimodal JSON LLM client supporting DeepSeek-V4.1-Flash and Gemini 3.8 Flash."""
+
+    def __init__(
+        self,
+        config: MindV3Config,
+        store: MindV3Store | None = None,
+        *,
+        provider_override: str | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self.config = config
+        self.store = store
+        self.provider = (provider_override or config.primary_provider or "deepseek").strip().lower()
+        self.telemetry: list[CallTelemetry] = []
+        self._gemini: GeminiNativeCharacterChatModel | None = None
+        self._http: httpx.AsyncClient | None = None
+        self._last_gemini_usage: ModelCallUsage | None = None
+        self._deepseek_endpoint: str = "/v1/chat/completions"
+
+        if self.provider == "deepseek":
+            self.model = config.deepseek_model or "deepseek-chat"
+            base = (config.deepseek_base_url or "https://api.deepseek.com").rstrip("/")
+            if base.endswith("/v1"):
+                self._deepseek_endpoint = "/chat/completions"
+            else:
+                self._deepseek_endpoint = "/v1/chat/completions"
+            self._http = httpx.AsyncClient(
+                base_url=base,
+                timeout=45.0,
+                headers={"Authorization": f"Bearer {config.deepseek_api_key or ''}"},
+                transport=transport,
+            )
+        elif self.provider == "gemini":
+            self.model = config.gemini_model or "gemini-3.8-flash"
+            self._gemini = GeminiNativeCharacterChatModel(
+                api_key=config.gemini_api_key or "",
+                base_url=config.gemini_base_url,
+                model=self.model,
+                tool_result_carrier="json_object",
+                reasoning_effort="none",
+                max_completion_tokens=1600,
+                proxy_url=config.openai_proxy_url,
+                transport=transport,
+                usage_observer=self._on_gemini_usage,
+            )
+        else:
+            raise ValueError(f"Unsupported Mind v3 LLM provider: {self.provider!r}")
+
+    def __repr__(self) -> str:
+        return f"UnifiedLLMClient(provider={self.provider!r}, model={self.model!r})"
+
+    def _on_gemini_usage(self, usage: ModelCallUsage) -> None:
+        self._last_gemini_usage = usage
+
+    def _sanitize_error(self, exc: Exception) -> str:
+        msg = f"{type(exc).__name__}: {exc}"
+        for secret in (self.config.deepseek_api_key, self.config.gemini_api_key):
+            if secret and secret in msg:
+                msg = msg.replace(secret, "[REDACTED]")
+        return msg[:240]
+
+    def _record_telemetry(self, tel: CallTelemetry) -> None:
+        self.telemetry.append(tel)
+        if self.store is not None:
+            self.store.record_usage(tel)
+
+    async def complete_json(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        purpose: str,
+        temperature: float = 0.95,
+        image_data_urls: list[str] | None = None,
+        max_tokens: int = 1500,
+    ) -> tuple[dict[str, Any], CallTelemetry]:
+        """Complete a JSON-object LLM call with multimodal image support and exact telemetry."""
+        t0 = time.perf_counter()
+        cleaned_images = [
+            str(u).strip() for u in (image_data_urls or []) if isinstance(u, str) and u.strip()
+        ]
+        pt = 0
+        hit = 0
+        ct = 0
+        err = ""
+        raw = ""
+
+        try:
+            if self.provider == "deepseek":
+                assert self._http is not None
+                payload = build_deepseek_payload(
+                    model=self.model,
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    temperature=temperature,
+                    image_data_urls=cleaned_images or None,
+                    max_tokens=max_tokens,
+                )
+                resp = await self._http.post(self._deepseek_endpoint, json=payload)
+                resp.raise_for_status()
+                data = resp.json()
+                raw = str(data["choices"][0]["message"]["content"] or "")
+                usage = data.get("usage") or {}
+                pt = int(usage.get("prompt_tokens") or 0)
+                hit = int(
+                    usage.get("prompt_cache_hit_tokens")
+                    or (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+                    or 0
+                )
+                ct = int(usage.get("completion_tokens") or 0)
+            else:
+                assert self._gemini is not None
+                if cleaned_images:
+                    # GeminiNativeCharacterChatModel._split_system_and_contents is text-only;
+                    # use native /v1beta generateContent with inlineData parts for multimodal vision.
+                    payload = build_gemini_multimodal_payload(
+                        system_prompt=system_prompt,
+                        user_prompt=user_prompt,
+                        temperature=temperature,
+                        image_data_urls=cleaned_images,
+                        max_tokens=max_tokens,
+                    )
+                    resp = await self._gemini.client.post(
+                        self._gemini._completion_url(),
+                        headers=self._gemini._completion_headers(),
+                        json=payload,
+                    )
+                    resp.raise_for_status()
+                    data = resp.json()
+                    msg_obj = self._gemini._response_message(data)
+                    raw = str(msg_obj.get("content") or "")
+                    usage = self._gemini._response_usage(data)
+                    pt = int(usage.get("prompt_tokens") or 0)
+                    hit = int(
+                        (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
+                    )
+                    ct = int(usage.get("completion_tokens") or 0)
+                else:
+                    self._last_gemini_usage = None
+                    prev_max = self._gemini.max_completion_tokens
+                    self._gemini.max_completion_tokens = max(64, int(max_tokens))
+                    try:
+                        raw, _ = await self._gemini.complete_json_with_usage(
+                            [
+                                {"role": "system", "content": system_prompt},
+                                {"role": "user", "content": user_prompt},
+                            ],
+                            temperature=temperature,
+                        )
+                    finally:
+                        self._gemini.max_completion_tokens = prev_max
+                    u = self._last_gemini_usage
+                    pt = int(u.prompt_tokens or 0) if u else 0
+                    hit = int(u.cache_hit_tokens or 0) if u else 0
+                    ct = int(u.completion_tokens or 0) if u else 0
+                    err = str(u.error or "") if u else ""
+        except Exception as exc:
+            ms = int((time.perf_counter() - t0) * 1000)
+            tel = CallTelemetry(
+                recorded_at=now_shanghai(),
+                provider=self.provider,
+                model=self.model,
+                purpose=purpose,
+                latency_ms=ms,
+                prompt_tokens=pt,
+                cache_hit_tokens=hit,
+                completion_tokens=ct,
+                cost_cny=estimate_cost_cny(
+                    self.model,
+                    prompt_tokens=pt,
+                    cache_hit_tokens=hit,
+                    completion_tokens=ct,
+                ),
+                error=self._sanitize_error(exc),
+            )
+            self._record_telemetry(tel)
+            raise
+
+        ms = int((time.perf_counter() - t0) * 1000)
+        tel = CallTelemetry(
+            recorded_at=now_shanghai(),
+            provider=self.provider,
+            model=self.model,
+            purpose=purpose,
+            latency_ms=ms,
+            prompt_tokens=pt,
+            cache_hit_tokens=hit,
+            completion_tokens=ct,
+            cost_cny=estimate_cost_cny(
+                self.model,
+                prompt_tokens=pt,
+                cache_hit_tokens=hit,
+                completion_tokens=ct,
+            ),
+            error=err,
+        )
+        self._record_telemetry(tel)
+        parsed = self._parse_json(raw)
+        return parsed, tel
+
+    @staticmethod
+    def _parse_json(raw: str) -> dict[str, Any]:
+        txt = (raw or "").strip()
+        if txt.startswith("```"):
+            txt = re.sub(r"^```(?:json)?\s*", "", txt, flags=re.IGNORECASE)
+            txt = re.sub(r"\s*```$", "", txt).strip()
+        try:
+            obj = json.loads(txt)
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            pass
+        m = _JSON_OBJ_RE.search(txt)
+        if m:
+            try:
+                obj = json.loads(m.group(0))
+                if isinstance(obj, dict):
+                    return obj
+            except json.JSONDecodeError:
+                pass
+        return {"parse_error": txt[:200], "messages": []}
+
+    async def aclose(self) -> None:
+        if self._gemini is not None:
+            await self._gemini.aclose()
+        if self._http is not None:
+            await self._http.aclose()
+
+
+__all__ = [
+    "UnifiedLLMClient",
+    "build_deepseek_payload",
+    "build_gemini_multimodal_payload",
+    "build_openai_user_content",
+    "estimate_cost_cny",
+]

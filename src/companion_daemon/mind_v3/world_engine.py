@@ -1,0 +1,897 @@
+"""Mind v3 (Ring 2) — Independent External World Engine.
+
+Provides uncontrollable external reality, independent named NPCs, real physical
+friction, circadian rhythm, weather, calendar reality, and passive background
+feeds using **general causal-weight resolution** (ZERO domain-specific templates
+like quarrel schemas, ZERO fixed outfit TTLs, ZERO >=3 NPC promotion gates,
+ZERO premature mid-sleep settlement paradoxes):
+
+- `ambient`: 1-line objective daily texture anchor.
+- `causal`: 2-4 sentence objective factual account of any event that alters an
+  external entity, relationship, object, schedule, health, or open arc, paired
+  with an explicit `unknown_boundary` stating what is NOT yet known or decided.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta
+import json
+import logging
+import uuid
+from typing import Any
+
+from .config import MindV3Config
+from .external_feeds import ExternalFeedsClient
+from .models import (
+    SHANGHAI_TZ,
+    EmbodiedState,
+    NPCProfile,
+    WorldEvent,
+    now_shanghai,
+    to_shanghai,
+)
+from .store import MindV3Store
+
+_LOG = logging.getLogger(__name__)
+
+_WEEKDAYS_ZH = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+# Core named NPCs seeded once when the store has no NPCs yet — 100% canonical from 20y autobiographical atlas.
+# Parents are NEVER hidden; roommate 周祺 is NEVER mislabeled as "(stranger)".
+_CORE_NPCS: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "npc:mother-shen",
+        "沈岚",
+        "妈妈（在嘉兴老街经营小书店，平时爱跳社区舞）",
+        "最近书店里新书陆续到货、晚上照常和朋友约练舞，平时偶尔会给知栀发微信或寄点吃的",
+    ),
+    (
+        "npc:father-shen",
+        "爸爸",
+        "爸爸（和妈妈沈岚一起打理嘉兴老街小书店）",
+        "平时话不多但很护着女儿，最近在书店里理书架、进货搬书",
+    ),
+    (
+        "npc:roommate-zhouqi",
+        "周祺",
+        "大学同寝室友（大一报到在贩卖机前拼冰可乐认识，一起办过校园闲置交换摊）",
+        "最近也在忙各自课程和生活，在宿舍平时会互相照应或顺嘴吐槽",
+    ),
+    (
+        "npc:friend-xuqiao",
+        "许桥",
+        "高中同学兼老友（磕磕绊绊走过六年，如今跨城和解，偶有联系或在上海碰面）",
+        "平时各自忙学业生活，偶尔发消息或约着散步闲聊",
+    ),
+    (
+        "npc:friend-chenjiahe",
+        "陈嘉禾",
+        "高中前桌铁杆损友（也在上海，平时常在四人小群连麦或约吃黄鱼面互损）",
+        "照常爱发吐槽和互损消息",
+    ),
+    (
+        "npc:friend-linxia",
+        "林夏",
+        "从初中到高中的死党女伴（校园吃瓜雷达，平时在老友小群里活跃）",
+        "偶尔在群里丢点新鲜八卦或近况",
+    ),
+    (
+        "npc:senior-suting",
+        "苏汀",
+        "大学文学社兼摄影社学姐（曾借老式胶片相机、约喝冰美式聊毕业焦虑）",
+        "大四忙着投简历和实习，偶尔约出来喝杯咖啡聊近况",
+    ),
+)
+
+_NPC_RELATION_ALIASES: dict[str, str] = {
+    "妈妈": "npc:mother-shen",
+    "妈": "npc:mother-shen",
+    "母亲": "npc:mother-shen",
+    "我妈": "npc:mother-shen",
+    "爸爸": "npc:father-shen",
+    "爸": "npc:father-shen",
+    "父亲": "npc:father-shen",
+    "我爸": "npc:father-shen",
+    "室友": "npc:roommate-zhouqi",
+}
+
+# Exact Gregorian dates for major Chinese lunar holidays (2025-2029).
+_LUNAR_HOLIDAYS: dict[int, tuple[tuple[date, str], ...]] = {
+    2025: (
+        (date(2025, 1, 28), "除夕"),
+        (date(2025, 1, 29), "春节"),
+        (date(2025, 2, 12), "元宵节"),
+        (date(2025, 5, 31), "端午节"),
+        (date(2025, 10, 6), "中秋节"),
+    ),
+    2026: (
+        (date(2026, 2, 16), "除夕"),
+        (date(2026, 2, 17), "春节"),
+        (date(2026, 3, 3), "元宵节"),
+        (date(2026, 6, 19), "端午节"),
+        (date(2026, 9, 25), "中秋节"),
+    ),
+    2027: (
+        (date(2027, 2, 5), "除夕"),
+        (date(2027, 2, 6), "春节"),
+        (date(2027, 2, 20), "元宵节"),
+        (date(2027, 6, 9), "端午节"),
+        (date(2027, 9, 15), "中秋节"),
+    ),
+    2028: (
+        (date(2028, 1, 25), "除夕"),
+        (date(2028, 1, 26), "春节"),
+        (date(2028, 2, 9), "元宵节"),
+        (date(2028, 5, 28), "端午节"),
+        (date(2028, 10, 3), "中秋节"),
+    ),
+    2029: (
+        (date(2029, 2, 12), "除夕"),
+        (date(2029, 2, 13), "春节"),
+        (date(2029, 2, 27), "元宵节"),
+        (date(2029, 6, 16), "端午节"),
+        (date(2029, 9, 22), "中秋节"),
+    ),
+}
+
+# Phrases that prematurely narrate a completed night of sleep before waking up.
+_PREMATURE_SLEEP_SETTLEMENT_MARKERS = (
+    "一夜安稳",
+    "睡了一整夜",
+    "一觉睡到",
+    "睡了个好觉",
+    "睡得安稳",
+    "醒来时",
+    "睁开眼",
+)
+
+_WORLD_AUTHOR_SYSTEM_PROMPT = """你是沈知栀（Celia Shen）所处的客观现实世界推进器（冷静、克制、零说教的外部作者）。
+人物基本事实：沈知栀，2005年4月12日生，浙江嘉兴人（妈妈沈岚和爸爸在嘉兴老街开小书店），上海华东师范大学汉语言文学专业学生，大学室友周祺，高中老友许桥、陈嘉禾、林夏，大学文学社学姐苏汀。
+
+核心推进原则（通用因果分辨率，零固定模板）：
+1. 外部世界独立运转，不围绕聊天对象打转，也不强行制造狗血戏码。生活自然在校内日常、上海街巷漫游、亲友联系之间流动。
+2. 每次推进可更新她的具身状态（location / current_activity / physical_friction / appearance / physical_feel / co_presence），并按需产出 0 或 1 条真实世界事件（也可为 null）：
+   - `causal_weight="ambient"`：低因果影响的环境纹理/普通日常，用 1 句简洁客观的话记录。
+   - `causal_weight="causal"`：任何改变了外部人物关系、物体状态、日程安排、身体状态、学业/实习进展或开启未决事项的事件——必须写 2~4 句客观事实叙述（仅写实际发生并可观察到的事实），并且必须在 `unknown_boundary` 里明确写出“此刻客观上还不知道/未定下来的边界”，绝不替她脑补他人内心或未发生的后续。
+3. 严禁睡眠结算悖论：如果她正在入睡或 `asleep=true`，绝不能提前写出“一夜安稳/睡了个好觉/一觉到天亮”等醒来后的结算描述；只有在真正醒来的早晨才能结算睡眠。
+4. 人物自由演进：如果生活里自然遇到新的有名字的人（同学、老师、店员、社团熟人等），可直接通过 `npc_updates` 新增，不设出现次数门槛；已有熟人绝不能改写成陌生人。
+5. 如果对方之前提过的线索（world_leads）刚好契合此刻兴致与时间，可自然采纳并在 `consumed_user_lead` 标出；完全不必强行采纳。
+6. 若存在聊天后待承接的核对项（pending_world_checks），后续世界演进需与之保持事实一致。
+
+只输出严格 JSON，结构如下：
+{
+  "embodied_update": {
+    "location": "地点",
+    "current_activity": "当下在做什么",
+    "physical_friction": "现实限制（没有则填空字符串）",
+    "appearance": "穿着与发型外观（没换则保持原样或省略）",
+    "physical_feel": "体感精力",
+    "co_presence": "身边有谁（独处则如实写）",
+    "asleep": false
+  },
+  "event": null,
+  "npc_updates": [],
+  "consumed_user_lead": null,
+  "resolved_pending_checks": []
+}
+当 `event` 非 null 时，格式为：
+{
+  "causal_weight": "ambient 或 causal",
+  "summary": "客观事实叙述",
+  "unknown_boundary": "若为 causal，明确写出客观未知边界；ambient 可为空字符串",
+  "involved_npcs": ["涉及人物姓名"],
+  "irreversible": false
+}
+`npc_updates` 每项格式为：
+{
+  "npc_id": "已有npc_id或留空",
+  "name": "真实姓名",
+  "relation": "真实关系说明",
+  "recent_state": "最新客观状态",
+  "add_note": "新增未决挂念（可选）",
+  "resolve_note": "已了结的挂念原文（可选）"
+}
+"""
+
+
+def _daypart_zh(hour: int) -> str:
+    if hour < 5:
+        return "深夜"
+    if hour < 8:
+        return "清晨"
+    if hour < 12:
+        return "上午"
+    if hour < 14:
+        return "中午"
+    if hour < 18:
+        return "下午"
+    if hour < 20:
+        return "傍晚"
+    return "晚上"
+
+
+def _format_awake_hours(hours: float) -> str:
+    rounded = round(max(0.0, hours), 1)
+    if rounded.is_integer():
+        return str(int(rounded))
+    return f"{rounded:.1f}"
+
+
+def _contains_premature_sleep_settlement(text: str) -> bool:
+    return any(marker in text for marker in _PREMATURE_SLEEP_SETTLEMENT_MARKERS)
+
+
+class WorldEngine:
+    """Independent external reality engine persisted via MindV3Store."""
+
+    def __init__(
+        self,
+        config: MindV3Config,
+        store: MindV3Store,
+        llm: Any | None = None,
+        feeds: ExternalFeedsClient | None = None,
+        *,
+        world_step_interval_minutes: float = 45.0,
+    ) -> None:
+        self.config = config
+        self.store = store
+        self.llm = llm
+        self.feeds = feeds
+        self._world_step_interval_minutes = max(1.0, float(world_step_interval_minutes))
+        self._seed_core_npcs_if_empty()
+
+    def _seed_core_npcs_if_empty(self) -> None:
+        if self.store.all_npcs():
+            return
+        ts = now_shanghai()
+        for npc_id, name, relation, recent_state in _CORE_NPCS:
+            self.store.upsert_npc(
+                NPCProfile(
+                    npc_id=npc_id,
+                    name=name,
+                    relation=relation,
+                    recent_state=recent_state,
+                    open_notes=[],
+                    last_updated_at=ts,
+                )
+            )
+
+    # -------------------- Embodied State --------------------
+    def load_embodied(self) -> EmbodiedState:
+        raw = self.store.load_kv("embodied_state")
+        if isinstance(raw, dict):
+            return EmbodiedState.from_dict(raw)
+        return EmbodiedState()
+
+    def save_embodied(self, state: EmbodiedState) -> None:
+        self.store.save_kv("embodied_state", state.to_dict(), at=state.updated_at)
+
+    # -------------------- World Events --------------------
+    def add_event(self, ev: WorldEvent) -> None:
+        self.store.add_world_event(ev)
+
+    # -------------------- Bidirectional User Leads --------------------
+    def record_user_lead(self, lead: str) -> None:
+        clean = lead.strip()
+        if not clean:
+            return
+        leads = self.get_user_leads()
+        if clean not in leads:
+            leads.append(clean)
+            self.store.save_kv("world_leads", leads[-16:])
+
+    def get_user_leads(self) -> list[str]:
+        raw = self.store.load_kv("world_leads")
+        if not isinstance(raw, list):
+            return []
+        return [str(x).strip() for x in raw if str(x).strip()]
+
+    def _consume_user_lead(self, matched_lead: str) -> None:
+        needle = matched_lead.strip()
+        if not needle:
+            return
+        leads = self.get_user_leads()
+        remaining = [
+            ld for ld in leads
+            if ld != needle and needle not in ld and ld not in needle
+        ]
+        if len(remaining) != len(leads):
+            self.store.save_kv("world_leads", remaining)
+
+    # -------------------- Passive External Feed --------------------
+    def get_passive_feed(self) -> list[str]:
+        raw = self.store.load_kv("passive_feed")
+        if not isinstance(raw, list):
+            return []
+        return [str(x).strip() for x in raw if str(x).strip()]
+
+    def set_passive_feed(self, items: list[str]) -> None:
+        seen: set[str] = set()
+        clean: list[str] = []
+        for item in items:
+            text = str(item).strip()
+            if not text or text in seen:
+                continue
+            seen.add(text)
+            clean.append(text)
+        self.store.save_kv("passive_feed", clean[:24])
+
+    # -------------------- Post-Speech Reconciliation --------------------
+    def get_pending_world_checks(self) -> list[str]:
+        raw = self.store.load_kv("pending_world_checks")
+        if not isinstance(raw, list):
+            return []
+        return [str(x).strip() for x in raw if str(x).strip()]
+
+    def async_reconcile_from_speech(
+        self,
+        *,
+        note: str,
+        npc_name: str | None = None,
+        at: datetime | None = None,
+    ) -> None:
+        """Record speech commitments/unknowns so subsequent world ticks stay coherent."""
+        clean = note.strip()
+        if not clean:
+            return
+        ts = to_shanghai(at) or now_shanghai()
+
+        if npc_name and npc_name.strip():
+            target = npc_name.strip()
+            if self.store.append_npc_note(target, clean, at=ts):
+                return
+            alias_id = _NPC_RELATION_ALIASES.get(target)
+            if alias_id and self.store.append_npc_note(alias_id, clean, at=ts):
+                return
+            for npc in self.store.all_npcs():
+                if target in npc.name or npc.name in target:
+                    if self.store.append_npc_note(npc.npc_id, clean, at=ts):
+                        return
+
+        entry = f"{npc_name.strip()}：{clean}" if (npc_name and npc_name.strip()) else clean
+        checks = self.get_pending_world_checks()
+        if entry not in checks:
+            checks.append(entry)
+            self.store.save_kv("pending_world_checks", checks[-12:], at=ts)
+
+    def _resolve_pending_checks(self, resolved: list[str]) -> None:
+        if not resolved:
+            return
+        needles = [str(x).strip() for x in resolved if str(x).strip()]
+        if not needles:
+            return
+        checks = self.get_pending_world_checks()
+        remaining = [
+            item
+            for item in checks
+            if not any(n == item or n in item or item in n for n in needles)
+        ]
+        if len(remaining) != len(checks):
+            self.store.save_kv("pending_world_checks", remaining)
+
+    # -------------------- Pure Calendar Reality --------------------
+    def special_date_cues(self, now: datetime) -> list[str]:
+        """Pure CST calendar reality: Celia's 04-12 birthday (0..2d), CN holidays, exam weeks."""
+        local = to_shanghai(now) or now_shanghai()
+        today = local.date()
+        cues: list[str] = []
+
+        # 1. Celia's birthday (2005-04-12), strictly within 0..2 days
+        bday = date(today.year, 4, 12)
+        bday_delta = (bday - today).days
+        if 0 <= bday_delta <= 2:
+            age = today.year - 2005
+            if bday_delta == 0:
+                cues.append(f"今天是沈知栀的 {age} 岁生日（4月12日）")
+            elif bday_delta == 1:
+                cues.append(f"明天（4月12日）是沈知栀的 {age} 岁生日")
+            else:
+                cues.append(f"后天（4月12日）是沈知栀的 {age} 岁生日")
+
+        # 2. Major fixed Chinese public holidays
+        md = (today.month, today.day)
+        if md == (1, 1):
+            cues.append("今天是元旦假期")
+        elif md == (12, 31):
+            cues.append("今天是跨年夜（12月31日）")
+        elif (4, 4) <= md <= (4, 6):
+            cues.append("当前正值清明假期前后")
+        elif (5, 1) <= md <= (5, 5):
+            cues.append("当前正值五一劳动节假期")
+        elif (10, 1) <= md <= (10, 7):
+            cues.append("当前正值国庆长假")
+
+        # 3. Major lunar Chinese holidays (0..1 day ahead)
+        for h_date, h_name in _LUNAR_HOLIDAYS.get(today.year, ()):
+            diff = (h_date - today).days
+            if diff == 0:
+                cues.append(f"今天是{h_name}")
+            elif diff == 1:
+                cues.append(f"明天是{h_name}")
+
+        # 4. General university academic calendar context (no fabricated exams)
+        if md >= (12, 20) or md <= (1, 15):
+            cues.append("正值高校秋季学期期末周/结课论文阶段")
+        elif (6, 15) <= md <= (7, 5):
+            cues.append("正值高校春季学期期末周/结课考核阶段")
+        elif (1, 18) <= md <= (2, 25):
+            cues.append("正值高校寒假期间")
+        elif (7, 10) <= md <= (8, 28):
+            cues.append("正值高校暑假期间")
+        elif (9, 1) <= md <= (9, 10):
+            cues.append("正值秋季新学期开学季")
+
+        return cues
+
+    # -------------------- 7-Day Soft Variety Summary --------------------
+    def recent_7d_variety_summary(self, now: datetime) -> str:
+        """Compute a concise 7-day soft variety hint for the World Author LLM."""
+        local = to_shanghai(now) or now_shanghai()
+        since = local - timedelta(days=7)
+        events = self.store.recent_world_events(limit=60, since=since)
+        embodied = self.load_embodied()
+        all_npcs = self.store.all_npcs()
+
+        if not events:
+            return (
+                f"近7天暂无已记录世界事件；当前在「{embodied.location}」（{embodied.current_activity}）。"
+                "后续生活可自然在校内日常、上海校外漫游与亲友联系之间呼吸展开。"
+            )
+
+        ambient_count = sum(1 for e in events if e.causal_weight != "causal")
+        causal_count = sum(1 for e in events if e.causal_weight == "causal")
+
+        campus_hits = 0
+        city_hits = 0
+        family_friend_hits = 0
+        seen_npcs: set[str] = set()
+
+        campus_kw = ("宿舍", "食堂", "图书馆", "教室", "教学楼", "华东师大", "校园", "操场", "社团", "自习")
+        city_kw = ("咖啡", "书店", "展", "地铁", "街", "公园", "电影", "商场", "外滩", "静安", "徐汇", "长宁", "苏州河", "市集")
+        family_kw = ("嘉兴", "妈妈", "爸爸", "沈岚", "许桥", "陈嘉禾", "林夏", "苏汀", "家里", "老家", "电话", "视频")
+
+        for ev in events:
+            ev_npcs = {name.strip() for name in ev.involved_npcs if name.strip()}
+            seen_npcs.update(ev_npcs)
+            text = ev.summary
+            if any(k in text for k in campus_kw):
+                campus_hits += 1
+            if any(k in text for k in city_kw):
+                city_hits += 1
+            if any(k in text for k in family_kw) or bool(
+                ev_npcs & {"沈岚", "爸爸", "许桥", "陈嘉禾", "林夏"}
+            ):
+                family_friend_hits += 1
+
+        quiet_npcs = [npc.name for npc in all_npcs if npc.name not in seen_npcs]
+        parts = [
+            f"近7天共记录 {len(events)} 件事（日常纹理 {ambient_count} 条，因果事件 {causal_count} 条）；"
+            f"当前位于「{embodied.location}」。",
+            f"场景分布参考：校内约 {campus_hits} 次、上海校外约 {city_hits} 次、亲友互动约 {family_friend_hits} 次。",
+        ]
+        if seen_npcs:
+            parts.append(f"近期有交集的人：{'、'.join(sorted(seen_npcs))}。")
+        if quiet_npcs:
+            parts.append(f"近几天暂无新动态的熟人：{'、'.join(quiet_npcs[:5])}（可自然想起，不必硬凑）。")
+        if campus_hits >= 4 and city_hits == 0:
+            parts.append("软提示：近几天大多待在校内，若时间精力合适也可自然出门逛逛上海街巷或换个环境。")
+        return " ".join(parts)
+
+    # -------------------- Independent World Tick --------------------
+    def _load_meta(self) -> dict[str, Any]:
+        raw = self.store.load_kv("world_meta")
+        return dict(raw) if isinstance(raw, dict) else {}
+
+    def _save_meta(self, meta: dict[str, Any], *, at: datetime) -> None:
+        self.store.save_kv("world_meta", meta, at=at)
+
+    def _update_circadian(
+        self,
+        embodied: EmbodiedState,
+        meta: dict[str, Any],
+        local: datetime,
+    ) -> tuple[bool, float | None]:
+        """Advance awake_hours and handle sleep/wake transitions without mid-sleep settlement.
+
+        Returns `(just_woke_up, slept_hours)`.
+        """
+        prev_at = embodied.updated_at
+        dt_hours = (
+            max(0.0, (local - prev_at).total_seconds() / 3600.0)
+            if prev_at is not None
+            else 0.0
+        )
+
+        if embodied.asleep:
+            sleep_started = to_shanghai(meta.get("sleep_started_at")) or prev_at
+            slept_hours = (
+                max(0.0, (local - sleep_started).total_seconds() / 3600.0)
+                if sleep_started is not None
+                else 0.0
+            )
+            # Wake up only in the morning (never mid-sleep at 2-6 AM).
+            should_wake = (local.hour >= 8) or (local.hour >= 7 and slept_hours >= 6.0)
+            if should_wake:
+                embodied.asleep = False
+                effective_sleep = slept_hours if slept_hours > 0.5 else 7.5
+                embodied.slept_well = effective_sleep >= 6.0
+                embodied.awake_hours = 0.5
+                embodied.current_activity = "刚醒不久，在宿舍缓神收拾"
+                embodied.physical_friction = ""
+                embodied.physical_feel = (
+                    "刚睡醒，精神还不错" if embodied.slept_well else "睡得有点短，还有点犯困"
+                )
+                meta.pop("sleep_started_at", None)
+                return True, round(effective_sleep, 1)
+
+            # Still asleep: ensure sleep_started_at is recorded; NEVER settle sleep yet.
+            if not meta.get("sleep_started_at"):
+                meta["sleep_started_at"] = (prev_at or local).isoformat()
+            if not embodied.current_activity or embodied.current_activity == "空闲休息":
+                embodied.current_activity = "睡觉中"
+            if not embodied.physical_friction:
+                embodied.physical_friction = "正在睡觉，没看手机"
+            return False, None
+
+        # Currently awake: advance awake_hours
+        if prev_at is not None and dt_hours > 0:
+            embodied.awake_hours = round(min(24.0, embodied.awake_hours + dt_hours), 2)
+
+        # Natural late-night sleep onset (01:00-06:59 when tired or past 02:00)
+        if (1 <= local.hour < 7) and (embodied.awake_hours >= 14.0 or local.hour >= 2):
+            embodied.asleep = True
+            embodied.current_activity = "睡觉中"
+            embodied.physical_friction = "正在睡觉，没看手机"
+            embodied.physical_feel = "入睡中"
+            meta["sleep_started_at"] = local.isoformat()
+            return False, None
+
+        return False, None
+
+    def _should_run_world_step(self, local: datetime, meta: dict[str, Any]) -> bool:
+        min_gap = timedelta(minutes=self._world_step_interval_minutes)
+        last_step_at = to_shanghai(meta.get("last_world_step_at"))
+        if last_step_at is not None and (local - last_step_at) < min_gap:
+            return False
+        recent = self.store.recent_world_events(limit=1)
+        if recent and (local - recent[-1].occurred_at) < min_gap:
+            return False
+        return True
+
+    def _build_world_step_user_prompt(
+        self,
+        local: datetime,
+        *,
+        just_woke_up: bool,
+        slept_hours: float | None,
+    ) -> str:
+        sections = [
+            "【当前世界快照】",
+            self.render_present_world(local),
+            "",
+            "【近7天生活节奏参考】",
+            self.recent_7d_variety_summary(local),
+        ]
+        if just_woke_up:
+            h_txt = f"约 {slept_hours:.1f} 小时" if slept_hours is not None else "一夜"
+            sections.append(
+                f"\n【睡眠结算提示】她刚刚从睡眠中醒来（睡了{h_txt}），现在可以自然结算早晨醒来后的状态。"
+            )
+        pending = self.get_pending_world_checks()
+        if pending:
+            sections.append("\n【聊天后待世界承接/核对的事项】")
+            for item in pending:
+                sections.append(f"- {item}")
+        sections.append("\n请基于以上客观现实，推进这一刻的独立世界状态，返回严格 JSON。")
+        return "\n".join(sections)
+
+    def _apply_npc_updates(self, raw_updates: Any, *, local: datetime) -> None:
+        if isinstance(raw_updates, dict):
+            updates = [raw_updates]
+        elif isinstance(raw_updates, list):
+            updates = raw_updates
+        else:
+            return
+
+        existing_list = self.store.all_npcs()
+        by_id = {npc.npc_id: npc for npc in existing_list}
+        by_name = {npc.name: npc for npc in existing_list}
+
+        for entry in updates:
+            if not isinstance(entry, dict):
+                continue
+            npc_id = str(entry.get("npc_id") or "").strip()
+            name = str(entry.get("name") or "").strip()
+            relation = str(entry.get("relation") or "").strip()
+            recent_state = str(entry.get("recent_state") or "").strip()
+
+            # Guard: never overwrite any relation with "(stranger)" / "stranger".
+            if relation.lower() in {"(stranger)", "stranger"}:
+                relation = ""
+
+            target = by_id.get(npc_id) if npc_id else None
+            if target is None and name:
+                target = by_name.get(name)
+
+            if target is None:
+                if not name:
+                    continue
+                new_id = npc_id or f"npc:dyn-{uuid.uuid4().hex[:8]}"
+                notes: list[str] = []
+                add_note = str(entry.get("add_note") or entry.get("open_note") or "").strip()
+                if add_note:
+                    notes.append(add_note)
+                for extra_n in (entry.get("open_notes") or []):
+                    clean_n = str(extra_n).strip()
+                    if clean_n and clean_n not in notes:
+                        notes.append(clean_n)
+                new_npc = NPCProfile(
+                    npc_id=new_id,
+                    name=name,
+                    relation=relation or "近期生活里认识的人",
+                    recent_state=recent_state or "刚在近期日常里有了交集",
+                    open_notes=notes[-8:],
+                    last_updated_at=local,
+                )
+                self.store.upsert_npc(new_npc)
+                by_id[new_npc.npc_id] = new_npc
+                by_name[new_npc.name] = new_npc
+                continue
+
+            if relation:
+                target.relation = relation
+            if recent_state:
+                target.recent_state = recent_state
+
+            resolve_note = str(entry.get("resolve_note") or "").strip()
+            if resolve_note:
+                target.open_notes = [
+                    n for n in target.open_notes
+                    if n != resolve_note and resolve_note not in n
+                ]
+            add_note = str(entry.get("add_note") or entry.get("open_note") or "").strip()
+            if add_note and add_note not in target.open_notes:
+                target.open_notes.append(add_note)
+            for extra_n in (entry.get("open_notes") or []):
+                clean_n = str(extra_n).strip()
+                if clean_n and clean_n not in target.open_notes:
+                    target.open_notes.append(clean_n)
+            target.open_notes = target.open_notes[-8:]
+            target.last_updated_at = local
+            self.store.upsert_npc(target)
+
+    async def tick(self, *, now: datetime) -> WorldEvent | None:
+        """Advance independent world state by one tick.
+
+        - Refreshes Shanghai weather (if `feeds` provided; uses client's TTL cache).
+        - Advances circadian awake_hours & sleep/wake transitions cleanly
+          (ZERO premature mid-sleep `"一夜安稳"` settlement).
+        - Polls fresh external feeds when awake and due (sleep-gated when asleep).
+        - Runs one Cold-Writer (temperature=0.7) World Step when `llm` is provided,
+          awake, and >=45 min since last world event/step.
+        """
+        local = to_shanghai(now) or now_shanghai()
+        embodied = self.load_embodied()
+        meta = self._load_meta()
+
+        # 1. Update live Shanghai weather (external physical reality)
+        if self.feeds is not None:
+            weather = await self.feeds.fetch_shanghai_weather()
+            if weather:
+                embodied.weather = weather
+
+        # 2. Circadian state & sleep/wake transitions
+        just_woke_up, slept_hours = self._update_circadian(embodied, meta, local)
+
+        # 3. Poll fresh passive feeds when due (sleep-gated -> [] immediately if asleep)
+        if self.feeds is not None:
+            if embodied.asleep:
+                await self.feeds.poll_fresh_feeds(now=local, asleep=True)
+            else:
+                last_poll = to_shanghai(meta.get("last_feed_poll_at"))
+                poll_interval = timedelta(seconds=float(self.config.feed_poll_interval_seconds))
+                if last_poll is None or (local - last_poll) >= poll_interval:
+                    fresh_items = await self.feeds.poll_fresh_feeds(now=local, asleep=False)
+                    meta["last_feed_poll_at"] = local.isoformat()
+                    if fresh_items:
+                        self.set_passive_feed(fresh_items)
+
+        # Save embodied snapshot before any LLM call (and return immediately if asleep)
+        embodied.updated_at = local
+        self.save_embodied(embodied)
+        self._save_meta(meta, at=local)
+
+        if embodied.asleep:
+            # Never run awake world events or settle sleep while still asleep.
+            return None
+
+        # 4. Deterministic fallback mode when llm is None
+        if self.llm is None:
+            if just_woke_up:
+                h_txt = f"约 {slept_hours:.1f} 小时" if slept_hours is not None else "一夜"
+                feel = "精神还不错" if embodied.slept_well else "还有点没睡够"
+                wake_ev = WorldEvent(
+                    event_id=f"we:{local.strftime('%Y%m%d%H%M%S')}:{uuid.uuid4().hex[:6]}",
+                    occurred_at=local,
+                    causal_weight="ambient",
+                    summary=f"早上醒来，睡了{h_txt}，{feel}，在宿舍慢慢洗漱收拾。",
+                    unknown_boundary="",
+                    involved_npcs=(),
+                    shared_with_user=False,
+                    irreversible=False,
+                )
+                self.add_event(wake_ev)
+                meta["last_world_step_at"] = local.isoformat()
+                self._save_meta(meta, at=local)
+                return wake_ev
+            return None
+
+        # 5. Independent Cold-Writer World Step (when awake and enough time has elapsed)
+        if not just_woke_up and not self._should_run_world_step(local, meta):
+            return None
+
+        user_prompt = self._build_world_step_user_prompt(
+            local,
+            just_woke_up=just_woke_up,
+            slept_hours=slept_hours,
+        )
+        try:
+            payload, _telemetry = await self.llm.complete_json(
+                system_prompt=_WORLD_AUTHOR_SYSTEM_PROMPT,
+                user_prompt=user_prompt,
+                purpose="world_engine_step",
+                temperature=0.7,
+                max_tokens=900,
+            )
+        except Exception as exc:
+            _LOG.warning("WorldEngine LLM step failed (fail-open): %s", exc)
+            return None
+
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except Exception:
+                return None
+        if not isinstance(payload, dict):
+            return None
+
+        # Apply embodied updates
+        emb_upd = payload.get("embodied_update") or payload.get("embodied")
+        if isinstance(emb_upd, dict):
+            for field_name in ("location", "current_activity", "appearance", "physical_feel"):
+                val = emb_upd.get(field_name)
+                if isinstance(val, str) and val.strip():
+                    setattr(embodied, field_name, val.strip())
+            # physical_friction and co_presence may legitimately be cleared to ""
+            for clearable in ("physical_friction", "co_presence"):
+                if clearable in emb_upd and isinstance(emb_upd[clearable], str):
+                    setattr(embodied, clearable, emb_upd[clearable].strip())
+            if isinstance(emb_upd.get("asleep"), bool):
+                if emb_upd["asleep"] and not embodied.asleep:
+                    embodied.asleep = True
+                    meta["sleep_started_at"] = local.isoformat()
+                elif not emb_upd["asleep"] and embodied.asleep:
+                    embodied.asleep = False
+                    meta.pop("sleep_started_at", None)
+
+        embodied.updated_at = local
+        self.save_embodied(embodied)
+
+        # Apply dynamic NPC updates (zero >=3 occurrence gate!)
+        if "npc_updates" in payload:
+            self._apply_npc_updates(payload.get("npc_updates"), local=local)
+
+        # Consume picked-up user world lead if any
+        consumed_lead = payload.get("consumed_user_lead")
+        if isinstance(consumed_lead, str) and consumed_lead.strip():
+            self._consume_user_lead(consumed_lead)
+
+        # Resolve fulfilled pending speech reconciliation checks if any
+        resolved_checks = payload.get("resolved_pending_checks")
+        if isinstance(resolved_checks, list):
+            self._resolve_pending_checks([str(x) for x in resolved_checks])
+
+        # Commit optional WorldEvent using general causal-weight resolution
+        committed_event: WorldEvent | None = None
+        ev_raw = payload.get("event")
+        if isinstance(ev_raw, dict):
+            summary = str(ev_raw.get("summary") or "").strip()
+            if summary:
+                # Hard invariant: never commit premature completed-sleep narration while asleep!
+                if embodied.asleep and _contains_premature_sleep_settlement(summary):
+                    _LOG.info("Blocked premature mid-sleep settlement narration while asleep.")
+                else:
+                    raw_weight = str(ev_raw.get("causal_weight") or "ambient").strip().lower()
+                    weight = "causal" if raw_weight == "causal" else "ambient"
+                    unknown_boundary = str(ev_raw.get("unknown_boundary") or "").strip()
+                    npcs_raw = ev_raw.get("involved_npcs")
+                    involved = (
+                        tuple(str(x).strip() for x in npcs_raw if str(x).strip())
+                        if isinstance(npcs_raw, list)
+                        else ()
+                    )
+                    committed_event = WorldEvent(
+                        event_id=f"we:{local.strftime('%Y%m%d%H%M%S')}:{uuid.uuid4().hex[:6]}",
+                        occurred_at=local,
+                        causal_weight=weight,
+                        summary=summary,
+                        unknown_boundary=unknown_boundary,
+                        involved_npcs=involved,
+                        shared_with_user=False,
+                        irreversible=bool(ev_raw.get("irreversible", False)),
+                    )
+                    self.add_event(committed_event)
+
+        meta["last_world_step_at"] = local.isoformat()
+        self._save_meta(meta, at=local)
+        return committed_event
+
+    # -------------------- Lossless Present-World Renderer --------------------
+    def render_present_world(self, now: datetime) -> str:
+        """Render pure CST objective world reality for Mind Core."""
+        local = to_shanghai(now) or now_shanghai()
+        hhmm = local.strftime("%Y-%m-%d %H:%M")
+        wday = _WEEKDAYS_ZH[local.weekday()]
+        daypart = _daypart_zh(local.hour)
+
+        e = self.load_embodied()
+        env_line = f"{e.weather}；{e.co_presence}" if e.co_presence else e.weather
+        if e.asleep:
+            status_clause = "睡眠中（尚未醒来）"
+        else:
+            status_clause = f"清醒，已醒约 {_format_awake_hours(e.awake_hours)} 小时"
+
+        lines = [
+            f"当前时间：{hhmm} ({wday}·{daypart}，北京时间)",
+            f"地点与活动：{e.location}｜{e.current_activity}",
+            f"天气与身边环境：{env_line}",
+            f"外观与体感：{e.appearance}；{e.physical_feel}（{status_clause}）",
+        ]
+        if e.physical_friction:
+            lines.append(f"当下现实限制：{e.physical_friction}")
+
+        cues = self.special_date_cues(local)
+        if cues:
+            lines.append("\n日历与时间节点：")
+            for cue in cues:
+                lines.append(f"- {cue}")
+
+        events = self.store.recent_world_events(limit=8)
+        if events:
+            lines.append("\n今天与近期真实发生的事：")
+            for ev in events:
+                st = ev.occurred_at.astimezone(SHANGHAI_TZ).strftime("%m-%d %H:%M")
+                tag = "【已聊过】" if ev.shared_with_user else ""
+                lines.append(f"- [{st}]{tag} {ev.summary}")
+                if ev.unknown_boundary:
+                    lines.append(f"  （客观未知边界：{ev.unknown_boundary}）")
+
+        npcs = self.store.all_npcs()
+        if npcs:
+            lines.append("\n身边熟悉的人（真实关系，非陌生人）：")
+            for npc in npcs:
+                extra = (
+                    f"；近期挂念：{' / '.join(npc.open_notes[-3:])}"
+                    if npc.open_notes
+                    else ""
+                )
+                lines.append(f"- {npc.name}（{npc.relation}）：{npc.recent_state}{extra}")
+
+        passive_feed = self.get_passive_feed()
+        if passive_feed:
+            shown = passive_feed[:6]
+            lines.append(
+                f"\n手机后台随手滑到过的内容（共 {len(passive_feed)} 条，仅作非强制背景见闻，完全不必提）："
+            )
+            for item in shown:
+                lines.append(f"- {item}")
+
+        leads = self.get_user_leads()
+        if leads:
+            lines.append("\n之前聊天里对方随口提过/安利过的线索（去不去全看自己兴致）：")
+            for ld in leads[-5:]:
+                lines.append(f"- {ld}")
+
+        return "\n".join(lines)
+
+
+__all__ = ["WorldEngine"]

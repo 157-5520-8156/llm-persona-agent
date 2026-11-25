@@ -72,6 +72,11 @@ def create_app(
     )
     if adapter not in {"napcat", "onebot"}:
         raise ValueError(f"unsupported OneBot adapter: {adapter}")
+    if os.getenv("GIRL_AGENT_MIND_ENGINE", "").strip().lower() == "v3":
+        from companion_daemon.mind_v3.app import create_mind_v3_app
+        from companion_daemon.mind_v3.config import load_mind_v3_config
+
+        return create_mind_v3_app(config=load_mind_v3_config(settings))
     if world_v2_c2c is None:
         world_v2_c2c = resolve_cli_world_v2_c2c_selection(
             settings=settings,

@@ -1,0 +1,834 @@
+"""Comprehensive offline unit tests for Mind v3 Ring 1 (MemoryRiver, UnifiedLLMClient, MindCore).
+
+Uses `:memory:` SQLite + fake LLM / httpx MockTransport — ZERO live network calls required!
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+from typing import Any
+
+import httpx
+import pytest
+
+from companion_daemon.mind_v3.config import REPO_ROOT, MindV3Config
+from companion_daemon.mind_v3.llm_client import (
+    UnifiedLLMClient,
+    build_deepseek_payload,
+    build_gemini_multimodal_payload,
+    build_openai_user_content,
+    estimate_cost_cny,
+)
+from companion_daemon.mind_v3.memory_river import MemoryRiver, extract_prospective_datetime
+from companion_daemon.mind_v3.mind_core import (
+    MAX_CONCRETE_ANCHORS,
+    MAX_LINGERING_THOUGHTS,
+    MindCore,
+    parse_mind_action,
+)
+from companion_daemon.mind_v3.models import SHANGHAI_TZ, CallTelemetry, ChatMessage
+from companion_daemon.mind_v3.store import MindV3Store
+
+
+def _cst(y: int, mo: int, d: int, h: int, mi: int = 0) -> datetime:
+    return datetime(y, mo, d, h, mi, tzinfo=SHANGHAI_TZ)
+
+
+def _make_config(
+    *,
+    prehistory_db: Path | None = None,
+    enable_flash: bool = False,
+    provider: str = "deepseek",
+) -> MindV3Config:
+    return MindV3Config(
+        primary_provider=provider,
+        deepseek_api_key="sk-test-secret-key-do-not-leak",
+        deepseek_base_url="https://api.deepseek.com",
+        deepseek_model="deepseek-chat",
+        gemini_api_key="gm-test-secret-key-do-not-leak",
+        gemini_base_url="https://generativelanguage.googleapis.com",
+        gemini_model="gemini-3.8-flash",
+        openai_proxy_url=None,
+        db_path=Path(":memory:"),
+        prehistory_db_path=prehistory_db or Path("/nonexistent/prehistory.sqlite"),
+        character_yaml_path=REPO_ROOT / "configs" / "character.yaml",
+        sticker_vault_dir=REPO_ROOT / "data" / "sticker_vault",
+        bge_base_url="",  # Empty -> instant offline None without socket calls
+        bge_model="bge-m3",
+        onebot_api_url="http://127.0.0.1:3000",
+        onebot_access_token=None,
+        onebot_event_token=None,
+        target_user_id="10001",
+        counterpart_name="丁奥轩",
+        enable_pre_conscious_flash=enable_flash,
+    )
+
+
+class FakeLLMClient:
+    """Offline fake UnifiedLLMClient recording every call for assertions."""
+
+    def __init__(self, responses: list[dict[str, Any]]) -> None:
+        self._responses = list(responses)
+        self.calls: list[dict[str, Any]] = []
+
+    async def complete_json(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        purpose: str,
+        temperature: float = 0.95,
+        image_data_urls: list[str] | None = None,
+        max_tokens: int = 1500,
+    ) -> tuple[dict[str, Any], CallTelemetry]:
+        self.calls.append(
+            {
+                "system_prompt": system_prompt,
+                "user_prompt": user_prompt,
+                "purpose": purpose,
+                "temperature": temperature,
+                "image_data_urls": image_data_urls,
+                "max_tokens": max_tokens,
+            }
+        )
+        payload = self._responses.pop(0) if self._responses else {"messages": []}
+        tel = CallTelemetry(
+            recorded_at=_cst(2026, 11, 25, 14, 0),
+            provider="deepseek",
+            model="deepseek-chat",
+            purpose=purpose,
+            latency_ms=42,
+            prompt_tokens=2000,
+            cache_hit_tokens=1800,
+            completion_tokens=120,
+            cost_cny=estimate_cost_cny(
+                "deepseek-chat",
+                prompt_tokens=2000,
+                cache_hit_tokens=1800,
+                completion_tokens=120,
+            ),
+        )
+        return payload, tel
+
+    async def aclose(self) -> None:
+        return None
+
+
+# ==============================================================================
+# 1. MemoryRiver: Ebbinghaus fading, prospective countdown, time parsing, ToM,
+#    correct_fact supersession, and read-only prehistory loading
+# ==============================================================================
+
+
+@pytest.mark.asyncio
+async def test_ebbinghaus_three_tier_fading() -> None:
+    store = MindV3Store(":memory:")
+    river = MemoryRiver(_make_config(), store)
+    now = _cst(2026, 11, 25, 18, 0)
+
+    long_body = (
+        "在静安寺附近一家老书店里翻到了绝版诗集，老板还送了两张泛黄的旧书签，"
+        "当时窗外正下着细雨，回去路上买了杯热美式慢慢走回地铁站。"
+        "后来把那张银杏叶书签夹在了现代汉语笔记里一直没拿出来。"
+    )
+    m_clear = await river.add_episodic(
+        kind="episodic_chat",
+        text=long_body,
+        occurred_at=now - timedelta(days=3),
+        known_by={"self", "user"},
+        embed=False,
+    )
+    m_gist = await river.add_episodic(
+        kind="episodic_chat",
+        text=long_body,
+        occurred_at=now - timedelta(days=15),
+        known_by={"self", "user"},
+        embed=False,
+    )
+    m_hazy = await river.add_episodic(
+        kind="episodic_world",
+        text=long_body,
+        occurred_at=now - timedelta(days=45),
+        known_by={"self"},
+        embed=False,
+    )
+
+    f_clear = river.format_with_fading(m_clear, now)
+    f_gist = river.format_with_fading(m_gist, now)
+    f_hazy = river.format_with_fading(m_hazy, now)
+
+    # <= 7 days: full uncropped text, no fading label
+    assert long_body in f_clear
+    assert "大致印象" not in f_clear
+    assert "模糊印象" not in f_clear
+
+    # 8..30 days: gist (~80 chars + ellipsis)
+    assert "大致印象" in f_gist
+    assert f_gist.endswith("…")
+    assert len(f_gist) < len(f_clear)
+
+    # > 30 days: hazy (~48 chars + ellipsis) + private ToM tag
+    assert "较久远模糊印象" in f_hazy
+    assert "私下经历，对方按理不知情" in f_hazy
+    assert f_hazy.endswith("…")
+    assert len(f_hazy) < len(f_gist) + 20
+
+    # Underlying record text is never mutated!
+    assert m_gist.text == long_body
+    assert m_hazy.text == long_body
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_prospective_countdown_exact_minutes_before_and_after() -> None:
+    """Critical fix: 14:10 vs 15:00 -> '还有 50 分钟', 16:45 vs 15:00 -> '已到/刚过约 1 小时 45 分钟'."""
+    store = MindV3Store(":memory:")
+    river = MemoryRiver(_make_config(), store)
+
+    defense_dt = _cst(2026, 11, 26, 15, 0)
+    await river.add_episodic(
+        kind="counterpart_fact",
+        text="丁奥轩大四开题答辩",
+        occurred_at=_cst(2026, 11, 25, 11, 25),
+        known_by={"self", "user"},
+        prospective_at=defense_dt,
+        embed=False,
+    )
+    # Out-of-window future (>48h) and past (<-6h) memories should be excluded
+    await river.add_episodic(
+        kind="counterpart_fact",
+        text="很久以后的旅行计划",
+        occurred_at=_cst(2026, 11, 25, 11, 25),
+        known_by={"self", "user"},
+        prospective_at=_cst(2026, 11, 30, 10, 0),
+        embed=False,
+    )
+    await river.add_episodic(
+        kind="counterpart_fact",
+        text="早已结束的旧会议",
+        occurred_at=_cst(2026, 11, 25, 8, 0),
+        known_by={"self", "user"},
+        prospective_at=_cst(2026, 11, 26, 7, 0),
+        embed=False,
+    )
+
+    # Case 1: 14:10 -> 50 minutes BEFORE 15:00
+    cues_before = river.prospective_countdown_cues(_cst(2026, 11, 26, 14, 10))
+    assert len(cues_before) == 1
+    assert "[还没开始！距 15:00 还有 50 分钟]" in cues_before[0]
+    assert "丁奥轩大四开题答辩" in cues_before[0]
+
+    # Case 2: 16:45 -> 1 hour 45 minutes AFTER 15:00
+    cues_after = river.prospective_countdown_cues(_cst(2026, 11, 26, 16, 45))
+    assert len(cues_after) == 1
+    assert "[已到/刚过约 1 小时 45 分钟（原定 15:00）]" in cues_after[0]
+    assert "丁奥轩大四开题答辩" in cues_after[0]
+
+    # Case 3: Exactly 15:00
+    cues_now = river.prospective_countdown_cues(_cst(2026, 11, 26, 15, 0))
+    assert len(cues_now) == 1
+    assert "[就是现在！（原定 15:00）]" in cues_now[0]
+
+    store.close()
+
+
+def test_extract_prospective_datetime_chinese_expressions() -> None:
+    base = _cst(2026, 11, 25, 11, 25)
+
+    assert extract_prospective_datetime(
+        "我明天（11月26号）下午三点大四开题答辩", base
+    ) == _cst(2026, 11, 26, 15, 0)
+
+    assert extract_prospective_datetime(
+        "今天下午3点半去拿快递", base
+    ) == _cst(2026, 11, 25, 15, 30)
+
+    assert extract_prospective_datetime(
+        "后天上午十点半图书馆讲座", base
+    ) == _cst(2026, 11, 27, 10, 30)
+
+    assert extract_prospective_datetime(
+        "今晚8点半一起看电影", base
+    ) == _cst(2026, 11, 25, 20, 30)
+
+    assert extract_prospective_datetime(
+        "明早9点一刻开组会", base
+    ) == _cst(2026, 11, 26, 9, 15)
+
+    assert extract_prospective_datetime(
+        "明天晚上21:45打语音", base
+    ) == _cst(2026, 11, 26, 21, 45)
+
+    # Past-only or non-time phrases return None
+    assert extract_prospective_datetime("昨天下午三点下大雨了", base) is None
+    assert extract_prospective_datetime("这件事我有3点看法", base) is None
+
+
+@pytest.mark.asyncio
+async def test_tom_prior_knowledge_mismatch_and_correct_fact() -> None:
+    store = MindV3Store(":memory:")
+    river = MemoryRiver(_make_config(), store)
+    now = _cst(2026, 11, 25, 20, 22)
+
+    # Private memory NEVER told to user
+    await river.add_episodic(
+        kind="episodic_world",
+        text="下午在丽娃河边躲雨时把伞借给了一个忘带伞的大一学妹，自己淋了半边肩膀回宿舍换了件毛衣",
+        occurred_at=_cst(2026, 11, 25, 15, 20),
+        known_by={"self"},
+        embed=False,
+    )
+    # Shared memory (known by user) should NOT trigger mismatch
+    await river.add_episodic(
+        kind="episodic_chat",
+        text="晚上跟室友林晚因为吹头发的事情气氛有点僵",
+        occurred_at=_cst(2026, 11, 25, 19, 40),
+        known_by={"self", "user"},
+        embed=False,
+    )
+
+    # User asks about private memory inside a multi-clause message -> triggers ToM mismatch!
+    u_msg = "啊林晚怎么回事，她不会气得不想跟你住了吧？对了听说你下午把伞借给大一学妹自己淋湿肩膀了，没感冒吧"
+    mismatch = river.detect_prior_knowledge_mismatch(u_msg)
+    assert mismatch is not None
+    assert "从未向对方提过这件事" in mismatch
+    assert "丽娃河边" in mismatch
+
+    # User asks only about shared memory -> None
+    assert river.detect_prior_knowledge_mismatch("你跟室友林晚吹头发那件事现在缓过来了没") is None
+
+    # Test correct_fact supersession
+    old_mem = await river.add_episodic(
+        kind="counterpart_fact",
+        text="丁奥轩说答辩时间定在明天下午两点",
+        occurred_at=_cst(2026, 11, 25, 10, 0),
+        known_by={"self", "user"},
+        prospective_at=_cst(2026, 11, 26, 14, 0),
+        embed=False,
+    )
+    corrected = river.correct_fact(
+        "答辩时间",
+        "丁奥轩改口说答辩时间改到明天下午三点半",
+        now=now,
+    )
+    active_ids = {m.mem_id for m in store.all_active_memories()}
+    assert old_mem.mem_id not in active_ids
+    assert corrected.mem_id in active_ids
+    assert corrected.prospective_at == _cst(2026, 11, 26, 15, 30)
+
+    # MemR3 low-info filler gate
+    assert await river.spontaneous_recall("哈哈", now=now) == []
+    assert await river.spontaneous_recall("嗯嗯好吧", now=now) == []
+
+    # Real recall retrieves corrected fact (and not superseded old fact)
+    recalled = await river.spontaneous_recall("你明天答辩时间准备得怎么样了", now=now)
+    assert any("三点半" in line for line in recalled)
+    assert not any("下午两点" in line for line in recalled)
+    store.close()
+
+
+def test_readonly_prehistory_loader_and_atlas_cleanliness(tmp_path: Path) -> None:
+    """Verify read-only loading of prehistory docs + 1024-dim BGE vectors without touching legacy DB."""
+    fake_legacy = tmp_path / "legacy_ro.sqlite"
+    conn = sqlite3.connect(str(fake_legacy))
+    conn.executescript(
+        """
+        CREATE TABLE world_recall_embedding_cache (text_hash TEXT PRIMARY KEY, vector_json TEXT);
+        CREATE TABLE world_v2_recall_documents (
+            document_id TEXT PRIMARY KEY,
+            occurred_from TEXT,
+            document_json TEXT
+        );
+        """
+    )
+    doc_text = "高中办校刊那回在印刷厂门外数册子，数漏了夹在自己胳膊底下的那本"
+    h = hashlib.sha256(doc_text.encode("utf-8")).hexdigest()
+    vec_1024 = [0.01] * 1024
+    conn.execute(
+        "INSERT INTO world_recall_embedding_cache VALUES (?, ?)",
+        (h, json.dumps(vec_1024)),
+    )
+    conn.execute(
+        "INSERT INTO world_v2_recall_documents VALUES (?, ?, ?)",
+        (
+            "pre:school-mag",
+            "2022-05-12T10:00:00+08:00",
+            json.dumps({"layer": "prehistory", "text": doc_text}, ensure_ascii=False),
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    store = MindV3Store(":memory:")
+    river = MemoryRiver(_make_config(prehistory_db=fake_legacy), store)
+    assert len(river.prehistory) == 1
+    assert river.bge_matched_count == 1
+    assert river.prehistory[0].embedding is not None
+    assert len(river.prehistory[0].embedding) == 1024
+    # Core life atlas loaded and scrubbed of legacy v2 tool instructions
+    assert len(river.core_life_atlas) > 1000
+    assert "world_claims" not in river.core_life_atlas
+    assert "citable_memory_shortcuts" not in river.core_life_atlas
+    store.close()
+
+
+# ==============================================================================
+# 2. UnifiedLLMClient: Multimodal formatting, D11 top_p guard, cost math, telemetry
+# ==============================================================================
+
+
+def test_cost_math_and_multimodal_payload_builders() -> None:
+    # DeepSeek-V3/V4: hit ¥0.2/M, miss ¥2.0/M, out ¥3.0/M
+    c_ds = estimate_cost_cny(
+        "deepseek-chat",
+        prompt_tokens=10_000,
+        cache_hit_tokens=8_000,
+        completion_tokens=1_000,
+    )
+    # hit: 8000*0.2=1600, miss: 2000*2.0=4000, out: 1000*3.0=3000 -> 8600 / 1e6 = 0.0086
+    assert abs(c_ds - 0.0086) < 1e-9
+
+    # Gemini Flash: hit ¥0.27/M, miss ¥1.08/M, out ¥4.32/M
+    c_gm = estimate_cost_cny(
+        "gemini-3.8-flash",
+        prompt_tokens=10_000,
+        cache_hit_tokens=8_000,
+        completion_tokens=1_000,
+    )
+    expected_gm = (8000 * 0.27 + 2000 * 1.08 + 1000 * 4.32) / 1_000_000.0
+    assert abs(c_gm - expected_gm) < 1e-9
+
+    # Text-only user content remains plain str
+    assert build_openai_user_content("你好") == "你好"
+
+    # Multimodal user content produces OpenAI-compat content parts
+    img_url = "data:image/jpeg;base64,/9j/4AAQSkZJRg=="
+    parts = build_openai_user_content("你看这张晚霞", [img_url])
+    assert isinstance(parts, list)
+    assert parts[0] == {"type": "text", "text": "你看这张晚霞"}
+    assert parts[1] == {"type": "image_url", "image_url": {"url": img_url}}
+
+    # D11 redline: temperature > 1.05 enforces top_p=0.78
+    p_hot = build_deepseek_payload(
+        model="deepseek-chat",
+        system_prompt="sys",
+        user_prompt="usr",
+        temperature=1.15,
+        image_data_urls=[img_url],
+    )
+    assert p_hot["top_p"] == 0.78
+    assert isinstance(p_hot["messages"][1]["content"], list)
+
+    # Cold-Writer <= 0.7 supported cleanly
+    p_cold = build_deepseek_payload(
+        model="deepseek-chat",
+        system_prompt="sys",
+        user_prompt="usr",
+        temperature=0.6,
+    )
+    assert p_cold["temperature"] == 0.6
+    assert p_cold["top_p"] == 0.85
+
+    # Gemini native multimodal inlineData formatting
+    g_payload = build_gemini_multimodal_payload(
+        system_prompt="sys",
+        user_prompt="看图",
+        temperature=1.1,
+        image_data_urls=[img_url],
+    )
+    assert g_payload["generationConfig"]["topP"] == 0.78
+    g_parts = g_payload["contents"][0]["parts"]
+    assert g_parts[0] == {"text": "看图"}
+    assert g_parts[1] == {
+        "inlineData": {"mimeType": "image/jpeg", "data": "/9j/4AAQSkZJRg=="}
+    }
+
+
+@pytest.mark.asyncio
+async def test_unified_llm_client_deepseek_wire_and_telemetry_recording() -> None:
+    captured: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured.append(body)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {"inner_thought": "哈哈真好看", "messages": ["哇这晚霞绝了"]},
+                                ensure_ascii=False,
+                            )
+                        }
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 5000,
+                    "prompt_cache_hit_tokens": 4500,
+                    "completion_tokens": 80,
+                },
+            },
+        )
+
+    store = MindV3Store(":memory:")
+    client = UnifiedLLMClient(
+        _make_config(provider="deepseek"),
+        store=store,
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        img_url = "data:image/png;base64,iVBORw0KGgo="
+        out, tel = await client.complete_json(
+            system_prompt="你是沈知栀",
+            user_prompt="看我拍的图",
+            purpose="unit_test_multimodal",
+            temperature=1.12,
+            image_data_urls=[img_url],
+            max_tokens=900,
+        )
+        assert out["messages"] == ["哇这晚霞绝了"]
+        assert captured[0]["top_p"] == 0.78
+        assert captured[0]["max_tokens"] == 900
+        assert captured[0]["messages"][1]["content"][1]["image_url"]["url"] == img_url
+        assert tel.prompt_tokens == 5000
+        assert tel.cache_hit_tokens == 4500
+        assert tel.completion_tokens == 80
+        assert tel.cost_cny > 0
+
+        summary = store.usage_summary(hours=24.0)
+        assert summary["calls"] == 1
+        assert summary["cache_hit_tokens"] == 4500
+        assert summary["errors"] == 0
+    finally:
+        await client.aclose()
+        store.close()
+
+
+# ==============================================================================
+# 3. MindCore: static_prefix hygiene, MindAction parsing, notebook persistence &
+#    anti-snowball caps, prospective extraction, and optional Pass 1 flash
+# ==============================================================================
+
+
+@pytest.mark.asyncio
+async def test_mind_core_think_notebook_persistence_and_anti_snowball() -> None:
+    store = MindV3Store(":memory:")
+    cfg = _make_config(enable_flash=False)
+    river = MemoryRiver(cfg, store)
+
+    # Pre-seed 16 old anchors and 7 old lingering thoughts to verify anti-snowball capping
+    nb = store.load_notebook()
+    nb.concrete_anchors = [f"[11-{i:02d} 10:00] 旧锚点{i}" for i in range(1, 17)]
+    nb.lingering_thoughts = [f"旧挂念{i}" for i in range(1, 7)] + ["林晚冷战还没缓和"]
+    store.save_notebook(nb, at=_cst(2026, 11, 25, 10, 0))
+
+    # Pre-seed chat history so counterpart rhythm contrast & self repetition paths run cleanly
+    for i in range(6):
+        store.add_message(
+            ChatMessage(
+                id=None,
+                speaker="self",
+                text=f"刚刚路过丽娃河看到几只橘猫晒太阳真惬意啊第{i}条",
+                at=_cst(2026, 11, 25, 10, i),
+            )
+        )
+
+    fake_llm = FakeLLMClient(
+        [
+            {
+                "inner_thought": "他明天下午三点开题答辩居然这么紧张，顺嘴逗他放松一下",
+                "messages": ["哈哈哈别慌啊", "PPT改完早点睡"],
+                "sticker": "摸摸头",
+                "voice_text": None,
+                "react_emoji": "赞",
+                "photo_scene": None,
+                "web_search_query": None,
+                "poke": True,
+                "recall_own_last": False,
+                "come_back_minutes": 45,
+                "come_back_note": "下课后问问他PPT改完没",
+                "micro_followup": "对了别喝冰美式了胃受不了",
+                "micro_followup_seconds": 25,
+                "collect_sticker_note": "对方发的猫猫叹气表情很好玩",
+                "notebook_update": {
+                    "current_mood": "轻松带点挂念",
+                    "relational_feel": "聊起来挺自然的，愿意互相关心近况",
+                    "new_concrete_anchor": "丁奥轩明天（11月26号）下午三点大四开题答辩，现在在改PPT",
+                    "add_lingering_thought": "明天下午三点记得惦记他开题答辩顺不顺利",
+                    "resolved_thought_keyword": "林晚冷战",
+                    "add_idioculture": "以后谁熬夜改PPT都要被互相监督",
+                    "add_self_narrative": "发现自己挺喜欢听朋友分享正经事的进展",
+                    "world_lead_from_user": "周末可以看看电影《完美的日子》",
+                    "external_unknown_check": None,
+                },
+            }
+        ]
+    )
+
+    mind = MindCore(cfg, store, river, fake_llm)  # type: ignore[arg-type]
+
+    # Verify ZERO hardcoded behavioral lockout strings in static_prefix!
+    for forbidden in (
+        "3600",
+        "cooldown",
+        "冷却期",
+        "stage_dwell",
+        "24h",
+        "18h",
+        "cooling_off",
+        "world_claims",
+    ):
+        assert forbidden not in mind.static_prefix
+
+    now = _cst(2026, 11, 25, 11, 25)
+    action, tel = await mind.think(
+        now=now,
+        wakeup_kind="inbound_qq",
+        world_block="地点：华东师大二教，正在休息",
+        qq_feed_block="[11-25 11:25] 丁奥轩：我明天（11月26号）下午三点大四开题答辩，有点虚",
+        query_hint="我明天（11月26号）下午三点大四开题答辩，有点虚",
+    )
+
+    # Full MindAction parsing
+    assert action.messages == ["哈哈哈别慌啊", "PPT改完早点睡"]
+    assert action.sticker == "摸摸头"
+    assert action.react_emoji == "赞"
+    assert action.poke is True
+    assert action.recall_own_last is False
+    assert action.come_back_minutes == 45
+    assert action.come_back_note == "下课后问问他PPT改完没"
+    assert action.micro_followup == "对了别喝冰美式了胃受不了"
+    assert action.micro_followup_seconds == 25
+    assert action.collect_sticker_note == "对方发的猫猫叹气表情很好玩"
+    assert action.notebook_update["world_lead_from_user"] == "周末可以看看电影《完美的日子》"
+    assert tel.prompt_tokens == 2000
+
+    # Notebook persisted to SQLite & anti-snowball caps enforced!
+    reloaded_nb = store.load_notebook()
+    assert reloaded_nb.current_mood == "轻松带点挂念"
+    assert len(reloaded_nb.concrete_anchors) <= MAX_CONCRETE_ANCHORS
+    assert any("大四开题答辩" in a for a in reloaded_nb.concrete_anchors)
+    assert len(reloaded_nb.lingering_thoughts) <= MAX_LINGERING_THOUGHTS
+    assert not any("林晚冷战" in t for t in reloaded_nb.lingering_thoughts)
+    assert any("开题答辩" in t for t in reloaded_nb.lingering_thoughts)
+    assert any("熬夜改PPT" in c for c in reloaded_nb.idioculture)
+    assert any("正经事" in s for s in reloaded_nb.self_narrative)
+
+    # Concrete anchor with Chinese date automatically persisted into MemoryRiver with exact prospective_at!
+    cues_next_day_1410 = river.prospective_countdown_cues(_cst(2026, 11, 26, 14, 10))
+    assert len(cues_next_day_1410) == 1
+    assert "[还没开始！距 15:00 还有 50 分钟]" in cues_next_day_1410[0]
+
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_mind_core_optional_pre_conscious_flash_shares_static_prefix() -> None:
+    store = MindV3Store(":memory:")
+    cfg = _make_config(enable_flash=True)
+    river = MemoryRiver(cfg, store)
+
+    fake_llm = FakeLLMClient(
+        [
+            {"flash_impulse": "心里有点小窃喜，嘴上还是想轻描淡写逗他一句"},
+            {
+                "inner_thought": "顺着刚才那点小窃喜回他",
+                "messages": ["行吧算你有眼光"],
+                "notebook_update": {},
+            },
+        ]
+    )
+    mind = MindCore(cfg, store, river, fake_llm)  # type: ignore[arg-type]
+
+    action, _ = await mind.think(
+        now=_cst(2026, 11, 25, 21, 0),
+        wakeup_kind="inbound_qq",
+        world_block="宿舍书桌前",
+        qq_feed_block="[11-25 21:00] 丁奥轩：你挑的书单居然每本都好看",
+        query_hint="你挑的书单居然每本都好看",
+        web_search_result="《完美的日子》豆瓣评分8.5",
+    )
+
+    assert len(fake_llm.calls) == 2
+    # Pass 1 & Pass 2 MUST share the exact byte-identical static_prefix for KV-cache hits!
+    assert fake_llm.calls[0]["system_prompt"] == fake_llm.calls[1]["system_prompt"]
+    assert fake_llm.calls[0]["purpose"] == "mind_v3_flash_inbound_qq"
+    assert fake_llm.calls[1]["purpose"] == "mind_v3_inbound_qq"
+    assert "心里有点小窃喜" in fake_llm.calls[1]["user_prompt"]
+    assert "《完美的日子》豆瓣评分8.5" in fake_llm.calls[1]["user_prompt"]
+    assert action.messages == ["行吧算你有眼光"]
+
+    # Defensive parser checks
+    parsed = parse_mind_action(
+        {
+            "messages": "单条字符串气泡",
+            "sticker": "null",
+            "poke": "true",
+            "come_back_minutes": "30",
+            "micro_followup_seconds": "0",
+        }
+    )
+    assert parsed.messages == ["单条字符串气泡"]
+    assert parsed.sticker is None
+    assert parsed.poke is True
+    assert parsed.come_back_minutes == 30
+    assert parsed.micro_followup_seconds is None
+
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_unified_llm_client_gemini_multimodal_and_error_redaction() -> None:
+    captured: list[dict[str, Any]] = []
+
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured.append(body)
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": json.dumps(
+                                        {"inner_thought": "看清了图里的猫", "messages": ["这猫好胖哈哈"]},
+                                        ensure_ascii=False,
+                                    )
+                                }
+                            ]
+                        },
+                        "finishReason": "STOP",
+                    }
+                ],
+                "usageMetadata": {
+                    "promptTokenCount": 3000,
+                    "cachedContentTokenCount": 2400,
+                    "candidatesTokenCount": 60,
+                },
+            },
+        )
+
+    store = MindV3Store(":memory:")
+    client = UnifiedLLMClient(
+        _make_config(provider="deepseek"),
+        store=store,
+        provider_override="gemini",
+        transport=httpx.MockTransport(ok_handler),
+    )
+    try:
+        img_url = "data:image/jpeg;base64,/9j/4AAQSkZJRg=="
+        out, tel = await client.complete_json(
+            system_prompt="你是沈知栀",
+            user_prompt="你看这只猫",
+            purpose="gemini_vision_test",
+            temperature=1.1,
+            image_data_urls=[img_url],
+        )
+        assert out["messages"] == ["这猫好胖哈哈"]
+        assert tel.provider == "gemini"
+        assert tel.prompt_tokens == 3000
+        assert tel.cache_hit_tokens == 2400
+        assert captured[0]["generationConfig"]["topP"] == 0.78
+        assert captured[0]["contents"][0]["parts"][1] == {
+            "inlineData": {"mimeType": "image/jpeg", "data": "/9j/4AAQSkZJRg=="}
+        }
+    finally:
+        await client.aclose()
+
+    # Verify API key is NEVER leaked into recorded error telemetry
+    def err_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("failed auth with sk-test-secret-key-do-not-leak")
+
+    err_client = UnifiedLLMClient(
+        _make_config(provider="deepseek"),
+        store=store,
+        transport=httpx.MockTransport(err_handler),
+    )
+    try:
+        with pytest.raises(httpx.ConnectError):
+            await err_client.complete_json(
+                system_prompt="sys",
+                user_prompt="usr",
+                purpose="error_redaction_test",
+            )
+        assert err_client.telemetry[-1].error
+        assert "sk-test-secret-key-do-not-leak" not in err_client.telemetry[-1].error
+        assert "[REDACTED]" in err_client.telemetry[-1].error
+    finally:
+        await err_client.aclose()
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_dense_cosine_recall_and_mind_core_cognitive_signals() -> None:
+    store = MindV3Store(":memory:")
+    cfg = _make_config(enable_flash=False)
+    river = MemoryRiver(cfg, store)
+
+    # Inject deterministic unit vector for dense cosine recall (no lexical overlap!)
+    vec_a = [1.0, 0.0, 0.0, 0.0]
+    vec_b = [0.0, 1.0, 0.0, 0.0]
+
+    async def fake_embed(text: str) -> list[float] | None:
+        return vec_a if ("银杏" in text or "秋天" in text) else vec_b
+
+    river.embed_text = fake_embed  # type: ignore[method-assign]
+
+    now = _cst(2026, 11, 26, 14, 10)
+    await river.add_episodic(
+        kind="episodic_world",
+        text="在校园银杏大道捡了一枚特别完整的落叶夹进书里",
+        occurred_at=_cst(2026, 11, 20, 16, 0),
+        known_by={"self"},
+        embed=True,
+    )
+    # Dense match via "秋天" -> vec_a matches "银杏大道" -> vec_a despite zero bigram overlap!
+    recalled = await river.spontaneous_recall("突然很怀念秋天的校园散步", now=now)
+    assert any("银杏大道" in line for line in recalled)
+
+    # Add prospective event at 15:00 + private undisclosed memory + dialogue history with cadence drop
+    await river.add_episodic(
+        kind="counterpart_fact",
+        text="丁奥轩大四开题答辩",
+        occurred_at=_cst(2026, 11, 25, 11, 25),
+        known_by={"self", "user"},
+        prospective_at=_cst(2026, 11, 26, 15, 0),
+        embed=False,
+    )
+    store.add_message(
+        ChatMessage(
+            id=None,
+            speaker="user",
+            text="我今天下午去图书馆改PPT顺便把参考文献全部重新核对了一遍累得要命啊\n感觉眼睛都快看花了",
+            at=_cst(2026, 11, 26, 14, 5),
+        )
+    )
+    store.add_message(
+        ChatMessage(
+            id=None,
+            speaker="self",
+            text="辛苦啦歇会儿吧",
+            at=_cst(2026, 11, 26, 14, 7),
+        )
+    )
+
+    fake_llm = FakeLLMClient([{"inner_thought": "哦他还差50分钟答辩", "messages": ["别紧张"]}])
+    mind = MindCore(cfg, store, river, fake_llm)  # type: ignore[arg-type]
+    await mind.think(
+        now=now,
+        wakeup_kind="inbound_qq",
+        world_block="宿舍书桌前",
+        qq_feed_block="[11-26 14:10] 丁奥轩：哦",
+        query_hint="哦",
+    )
+    prompt_sent = fake_llm.calls[0]["user_prompt"]
+    assert "[还没开始！距 15:00 还有 50 分钟]" in prompt_sent
+    assert "对话节奏落差" in prompt_sent
+    store.close()
