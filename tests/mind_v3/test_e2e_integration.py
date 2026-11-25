@@ -106,7 +106,7 @@ def _make_config(tmp_path: Path) -> MindV3Config:
         onebot_access_token=None,
         onebot_event_token="secret-token",
         target_user_id="123456",
-        counterpart_name="丁奥轩",
+        counterpart_name="对方",
         ingress_coalesce_seconds=0.05,
     )
 
@@ -121,7 +121,7 @@ async def test_e2e_runtime_full_ring_wiring_and_critic_audit(tmp_path: Path) -> 
                 "messages": ["好嘞记住了", "明天下午三点开题答辩加油呀"],
                 "notebook_update": {
                     "current_mood": "刚从图书馆回来有点困，但替他打气挺精神",
-                    "new_concrete_anchor": "丁奥轩明天下午三点有大四开题答辩",
+                    "new_concrete_anchor": "对方明天下午三点有大四开题答辩",
                     "world_lead_from_user": "静安寺附近新开的一家旧书咖啡馆",
                     "external_unknown_check": "回头问问周祺论文进度怎么样了",
                 },
@@ -327,7 +327,7 @@ async def test_closed_living_loop_agency_world_memory_digest_and_shared_tom(
                     "current_mood": "想出门透透气，挺期待逛书店",
                     "correct_fact": {
                         "old_keyword": "周六去太古里",
-                        "new_text": "丁奥轩太古里逛书店改到周日下午了",
+                        "new_text": "对方太古里逛书店改到周日下午了",
                     },
                 },
             },
@@ -380,7 +380,7 @@ async def test_closed_living_loop_agency_world_memory_digest_and_shared_tom(
         # Seed old memory to test `correct_fact` dict supersession
         await rt.memory.add_episodic(
             kind="episodic_chat",
-            text="丁奥轩打算周六去太古里逛书店",
+            text="对方打算周六去太古里逛书店",
             occurred_at=datetime(2026, 11, 25, 19, 0, tzinfo=SHANGHAI_TZ),
             known_by={"self", "user"},
             embed=False,
@@ -579,7 +579,7 @@ async def test_addressee_isolation_and_outbound_unshared_tom_tagging(tmp_path: P
         [
             # Call 1: living_checkin while roommate Zhou Qi asks about Friday noodles -> stays silent on QQ!
             {
-                "inner_thought": "周祺周五下午没课正好一起去，当面答应她就行，没必要给丁奥轩发消息",
+                "inner_thought": "周祺周五下午没课正好一起去，当面答应她就行，没必要给对方发消息",
                 "messages": [],
                 "life_intention": "当面答应周祺周五一起去陈嘉禾那家黄鱼面馆",
                 "notebook_update": {
@@ -618,14 +618,17 @@ async def test_addressee_isolation_and_outbound_unshared_tom_tagging(tmp_path: P
         t1 = datetime(2026, 11, 25, 21, 47, tzinfo=SHANGHAI_TZ)
         a1 = await rt.run_living_checkin(now=t1, wakeup_kind="living_checkin")
         assert a1 is not None and a1.messages == []
-        # Verify system & user prompts carry strict addressee isolation + explicit unshared ToM tag!
+        # Verify system & user prompts carry strict addressee isolation + explicit unshared ToM tag + ZERO hardcoded user identity!
         sys_p = rt.mind.static_prefix
         usr_p = fake_llm.calls[0]["user_prompt"]
-        assert "只能发给远在成都的【丁奥轩】的 QQ 私聊窗口" in sys_p
+        assert "只能发给手机另一头【对方】的 QQ 私聊窗口" in sys_p
         assert "绝不填对室友/朋友的感受" in sys_p
-        assert "【私下发生·尚未向丁奥轩提过】" in usr_p
-        assert "与丁奥轩的 QQ 私聊窗口：暂无历史记录" in usr_p
+        assert "【私下发生·尚未向对方提过】" in usr_p
+        assert "与对方的 QQ 私聊窗口：暂无历史记录" in usr_p
         assert "绝不要错把对身边人说的话发进 QQ" in usr_p
+        assert ("远在" + "成都") not in sys_p and ("远在" + "成都") not in usr_p
+        assert ("丁" + "奥轩") not in sys_p and ("丁" + "奥轩") not in usr_p
+        assert ("丁" + "奥轩") not in rt.mind.notebook.relational_feel
         # Unshared notebook anchor is tagged `·私下未提`
         assert any("·私下未提] 跟周祺说好了周五一起去陈嘉禾那家黄鱼面馆" in x for x in rt.mind.notebook.concrete_anchors)
 

@@ -44,7 +44,7 @@ def _make_config() -> MindV3Config:
         onebot_access_token=None,
         onebot_event_token=None,
         target_user_id="123456",
-        counterpart_name="丁奥轩",
+        counterpart_name="对方",
         feed_poll_interval_seconds=1800.0,
     )
 

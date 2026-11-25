@@ -61,7 +61,7 @@ def _make_config(
         onebot_access_token=None,
         onebot_event_token=None,
         target_user_id="10001",
-        counterpart_name="丁奥轩",
+        counterpart_name="小林",
     )
 
 
@@ -189,7 +189,7 @@ async def test_prospective_countdown_exact_minutes_before_and_after() -> None:
     defense_dt = _cst(2026, 11, 26, 15, 0)
     await river.add_episodic(
         kind="counterpart_fact",
-        text="丁奥轩大四开题答辩",
+        text="小林大四开题答辩",
         occurred_at=_cst(2026, 11, 25, 11, 25),
         known_by={"self", "user"},
         prospective_at=defense_dt,
@@ -217,13 +217,13 @@ async def test_prospective_countdown_exact_minutes_before_and_after() -> None:
     cues_before = river.prospective_countdown_cues(_cst(2026, 11, 26, 14, 10))
     assert len(cues_before) == 1
     assert "[还没开始！距 15:00 还有 50 分钟]" in cues_before[0]
-    assert "丁奥轩大四开题答辩" in cues_before[0]
+    assert "小林大四开题答辩" in cues_before[0]
 
     # Case 2: 16:45 -> 1 hour 45 minutes AFTER 15:00
     cues_after = river.prospective_countdown_cues(_cst(2026, 11, 26, 16, 45))
     assert len(cues_after) == 1
     assert "[已到/刚过约 1 小时 45 分钟（原定 15:00）]" in cues_after[0]
-    assert "丁奥轩大四开题答辩" in cues_after[0]
+    assert "小林大四开题答辩" in cues_after[0]
 
     # Case 3: Exactly 15:00
     cues_now = river.prospective_countdown_cues(_cst(2026, 11, 26, 15, 0))
@@ -301,7 +301,7 @@ async def test_tom_prior_knowledge_mismatch_and_correct_fact() -> None:
     # Test correct_fact supersession
     old_mem = await river.add_episodic(
         kind="counterpart_fact",
-        text="丁奥轩说答辩时间定在明天下午两点",
+        text="小林说答辩时间定在明天下午两点",
         occurred_at=_cst(2026, 11, 25, 10, 0),
         known_by={"self", "user"},
         prospective_at=_cst(2026, 11, 26, 14, 0),
@@ -309,7 +309,7 @@ async def test_tom_prior_knowledge_mismatch_and_correct_fact() -> None:
     )
     corrected = river.correct_fact(
         "答辩时间",
-        "丁奥轩改口说答辩时间改到明天下午三点半",
+        "小林改口说答辩时间改到明天下午三点半",
         now=now,
     )
     active_ids = {m.mem_id for m in store.all_active_memories()}
@@ -556,7 +556,7 @@ async def test_mind_core_think_notebook_persistence_and_anti_snowball() -> None:
                 "notebook_update": {
                     "current_mood": "轻松带点挂念",
                     "relational_feel": "聊起来挺自然的，愿意互相关心近况",
-                    "new_concrete_anchor": "丁奥轩明天（11月26号）下午三点大四开题答辩，现在在改PPT",
+                    "new_concrete_anchor": "小林明天（11月26号）下午三点大四开题答辩，现在在改PPT",
                     "add_lingering_thought": "明天下午三点记得惦记他开题答辩顺不顺利",
                     "resolved_thought_keyword": "林晚冷战",
                     "add_idioculture": "以后谁熬夜改PPT都要被互相监督",
@@ -588,7 +588,7 @@ async def test_mind_core_think_notebook_persistence_and_anti_snowball() -> None:
         now=now,
         wakeup_kind="inbound_qq",
         world_block="地点：华东师大二教，正在休息",
-        qq_feed_block="[11-25 11:25] 丁奥轩：我明天（11月26号）下午三点大四开题答辩，有点虚",
+        qq_feed_block="[11-25 11:25] 小林：我明天（11月26号）下午三点大四开题答辩，有点虚",
         query_hint="我明天（11月26号）下午三点大四开题答辩，有点虚",
     )
 
@@ -647,7 +647,7 @@ async def test_mind_core_action_parsing_life_intention_and_web_search_context() 
         now=_cst(2026, 11, 25, 21, 0),
         wakeup_kind="inbound_qq",
         world_block="宿舍书桌前",
-        qq_feed_block="[11-25 21:00] 丁奥轩：你挑的书单居然每本都好看",
+        qq_feed_block="[11-25 21:00] 小林：你挑的书单居然每本都好看",
         query_hint="你挑的书单居然每本都好看",
         web_search_result="《完美的日子》豆瓣评分8.5",
     )
@@ -792,7 +792,7 @@ async def test_dense_cosine_recall_and_mind_core_cognitive_signals() -> None:
     # Add prospective event at 15:00 + private undisclosed memory + dialogue history with cadence drop
     await river.add_episodic(
         kind="counterpart_fact",
-        text="丁奥轩大四开题答辩",
+        text="小林大四开题答辩",
         occurred_at=_cst(2026, 11, 25, 11, 25),
         known_by={"self", "user"},
         prospective_at=_cst(2026, 11, 26, 15, 0),
@@ -821,7 +821,7 @@ async def test_dense_cosine_recall_and_mind_core_cognitive_signals() -> None:
         now=now,
         wakeup_kind="inbound_qq",
         world_block="宿舍书桌前",
-        qq_feed_block="[11-26 14:10] 丁奥轩：哦",
+        qq_feed_block="[11-26 14:10] 小林：哦",
         query_hint="哦",
     )
     prompt_sent = fake_llm.calls[0]["user_prompt"]

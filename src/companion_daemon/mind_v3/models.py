@@ -128,7 +128,7 @@ class LivingNotebook:
 
     concrete_anchors: list[str] = field(default_factory=list)
     current_mood: str = "平静放松"
-    relational_feel: str = "和丁奥轩在 QQ 读书/城市漫游群认识，平时偶尔私聊，关系靠真实相处自然生长"
+    relational_feel: str = "在 QQ 读书/城市漫游群认识，平时偶尔私聊，关系靠真实相处自然生长"
     lingering_thoughts: list[str] = field(default_factory=list)
     idioculture: list[str] = field(default_factory=list)
     self_narrative: list[str] = field(default_factory=list)
@@ -152,7 +152,7 @@ class LivingNotebook:
             current_mood=str(data.get("current_mood") or "平静放松"),
             relational_feel=str(
                 data.get("relational_feel")
-                or "和丁奥轩在 QQ 读书/城市漫游群认识，平时偶尔私聊，关系靠真实相处自然生长"
+                or "在 QQ 读书/城市漫游群认识，平时偶尔私聊，关系靠真实相处自然生长"
             ),
             lingering_thoughts=[str(x) for x in (data.get("lingering_thoughts") or [])],
             idioculture=[str(x) for x in (data.get("idioculture") or [])],

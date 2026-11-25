@@ -476,7 +476,7 @@ class QQChannelPlugin:
         now_local = now.astimezone(SHANGHAI_TZ)
         cp = self.config.counterpart_name
         if not recent:
-            base = f"与{cp}的 QQ 私聊窗口：暂无历史记录（此处发出的 messages 仅发送给远在成都的{cp}）。"
+            base = f"与{cp}的 QQ 私聊窗口：暂无历史记录（此处发出的 messages 仅发送给手机另一头的{cp}）。"
         else:
             lines: list[str] = [f"与{cp}的 QQ 私聊近期真实记录（北京时间，此处发出的 messages 仅发送给{cp}）："]
             prev_dt: datetime | None = None

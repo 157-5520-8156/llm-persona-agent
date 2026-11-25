@@ -55,7 +55,7 @@ def _make_config(tmp_path: Path, *, event_token: str | None = None) -> MindV3Con
         onebot_access_token="access-secret",
         onebot_event_token=event_token,
         target_user_id="123456789",
-        counterpart_name="丁奥轩",
+        counterpart_name="对方",
         ingress_coalesce_seconds=0.05,
     )
 

@@ -103,5 +103,5 @@ def load_mind_v3_config(
         onebot_access_token=getattr(s, "napcat_access_token", None) or getattr(s, "onebot_access_token", None) or None,
         onebot_event_token=getattr(s, "napcat_event_token", None) or getattr(s, "onebot_event_token", None) or None,
         target_user_id=target_uid,
-        counterpart_name=os.getenv("MIND_V3_COUNTERPART_NAME") or "丁奥轩",
+        counterpart_name=(os.getenv("MIND_V3_COUNTERPART_NAME") or "").strip() or "对方",
     )
