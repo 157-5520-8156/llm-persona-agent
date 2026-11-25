@@ -188,6 +188,7 @@ class MindAction:
     micro_followup: str | None = None
     micro_followup_seconds: int | None = None
     collect_sticker_note: str | None = None
+    life_intention: str | None = None
     notebook_update: dict[str, Any] = field(default_factory=dict)
     raw: dict[str, Any] = field(default_factory=dict)
 

@@ -356,8 +356,8 @@ def test_friend_recall_honesty_seen_vs_unseen_and_sensory_feed(tmp_path: Path) -
     assert r2 is not None
     assert r2["seen_before_recall"] is False
 
-    # Add a pending come_back wake and shared copresence
-    qq.set_shared_copresence("B站视频 BV1xx411c7mD")
+    # Add a pending come_back wake and shared copresence (within 30m TTL)
+    qq.set_shared_copresence("B站视频 BV1xx411c7mD", at=t1 + timedelta(hours=1, minutes=50))
     store.schedule_wake(
         ScheduledWake(
             wake_id="cb-1",
@@ -378,9 +378,9 @@ def test_friend_recall_honesty_seen_vs_unseen_and_sensory_feed(tmp_path: Path) -
     # Zero hardcoded bossy *_note directives
     assert "gap_note" not in feed
     assert "rhythm_note" not in feed
-
-    own_summary = qq.render_recent_outbound_summary()
-    assert "别紧张啦慢慢来" in own_summary
+    # After 30m TTL, shared_copresence naturally expires
+    expired_feed = qq.render_sensory_feed(t1 + timedelta(hours=3), is_inbound=False)
+    assert "当前共同看着的内容" not in expired_feed
     store.close()
 
 
@@ -447,7 +447,6 @@ def test_media_plugin_doubao_only_voice_no_dashscope_misroute(
     assert len(captured_settings) == 1
     assert captured_settings[0].qwen_api_key == ""
     assert captured_settings[0].doubao_speech_voice == "S_jvguO05k2"
-    assert len(store.recent_media_assets(5)) == 1
     store.close()
 
 
@@ -457,9 +456,7 @@ def test_media_plugin_stickers_photo_and_image_data_url(tmp_path: Path) -> None:
     stub_gen = StubImageGenerator()
     media = MediaPlugin(cfg, store, image_generator=stub_gen, photo_dir=tmp_path / "photos")
 
-    # Stickers list + resolve + collect
-    stickers = media.list_available_stickers(max_total=6)
-    assert len(stickers) == 6
+    # Stickers resolve + collect
     assert media.resolve_sticker_path("无语猫") is not None
     assert media.resolve_sticker_path("meme:cat_eyeroll") is not None
 
@@ -734,7 +731,7 @@ def test_runtime_micro_followup_cancellation_come_back_and_sleep_skip(tmp_path: 
     )
     fired3 = asyncio.run(runtime.process_due_wakes(now=t0 + timedelta(hours=1, minutes=1)))
     assert fired3 == 1
-    assert stub_mind.calls[-1]["wakeup_kind"] == "living_checkin"
+    assert stub_mind.calls[-1]["wakeup_kind"] == "come_back"
     assert stub_mind.calls[-1]["query_hint"] == "拿完快递回来续聊"
     assert any("拿完快递回来啦" in str(c[1]) for c in stub_target.calls)
     store.close()

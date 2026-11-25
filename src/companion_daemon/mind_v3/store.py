@@ -354,6 +354,24 @@ class MindV3Store:
                 (new_mem_id, old_mem_id),
             )
 
+    def mark_memory_known_by_user(self, mem_id: str) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT known_by_json FROM episodic_memories WHERE mem_id=?",
+                (mem_id,),
+            ).fetchone()
+            if not row:
+                return False
+            known = set(json.loads(row["known_by_json"] or '["self"]'))
+            if "user" in known:
+                return False
+            known.add("user")
+            self._conn.execute(
+                "UPDATE episodic_memories SET known_by_json=? WHERE mem_id=?",
+                (json.dumps(sorted(known), ensure_ascii=False), mem_id),
+            )
+            return True
+
     @staticmethod
     def _row_to_mem(r: sqlite3.Row) -> EpisodicMemory:
         emb_raw = r["embedding_json"]
@@ -542,13 +560,6 @@ class MindV3Store:
                     ts,
                 ),
             )
-
-    def recent_media_assets(self, limit: int = 10) -> list[dict[str, Any]]:
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT * FROM media_assets ORDER BY created_at DESC LIMIT ?", (limit,)
-            ).fetchall()
-        return [dict(r) for r in reversed(rows)]
 
     # -------------------- Model Usage --------------------
     def record_usage(self, tel: CallTelemetry) -> None:

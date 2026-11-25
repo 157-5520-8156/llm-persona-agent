@@ -148,14 +148,15 @@ _WORLD_AUTHOR_SYSTEM_PROMPT = """你是沈知栀（Celia Shen）所处的客观�
 人物基本事实：沈知栀，2005年4月12日生，浙江嘉兴人（妈妈沈岚和爸爸在嘉兴老街开小书店），上海华东师范大学汉语言文学专业学生，大学室友周祺，高中老友许桥、陈嘉禾、林夏，大学文学社学姐苏汀。
 
 核心推进原则（通用因果分辨率，零固定模板）：
-1. 外部世界独立运转，不围绕聊天对象打转，也不强行制造狗血戏码。生活自然在校内日常、上海街巷漫游、亲友联系之间流动。
-2. 每次推进可更新她的具身状态（location / current_activity / physical_friction / appearance / physical_feel / co_presence），并按需产出 0 或 1 条真实世界事件（也可为 null）：
+1. 尊重角色自主意愿、演化客观后果：若下方提供了她自己刚决定的行动意图（pending_life_intention），优先承接并演进她真的去做了之后客观世界里发生了什么（如路上见闻、店里人多没座或偶遇、买到什么、朋友回复了什么、或顺顺利利完成）；不要无视她的决定继续把她锁在原地。
+2. 独立外部波澜与生活丰富度：即使她没有特意安排，现实世界也按真实上海大学生的日间流动自然展开，不围绕聊天对象打转，也绝不把她整天困在宿舍听环境白噪音——在合理时机自然发生她无法预料的外部生活事件（朋友邀约/消息、父母电话或寄东西、社团/课程/论文进展、上海街巷/书店/咖啡馆偶遇、天气变化或小麻烦）。
+3. 每次推进可更新她的具身状态（location / current_activity / physical_friction / appearance / physical_feel / co_presence），并按需产出 0 或 1 条真实世界事件（也可为 null）：
    - `causal_weight="ambient"`：低因果影响的环境纹理/普通日常，用 1 句简洁客观的话记录。
    - `causal_weight="causal"`：任何改变了外部人物关系、物体状态、日程安排、身体状态、学业/实习进展或开启未决事项的事件——必须写 2~4 句客观事实叙述（仅写实际发生并可观察到的事实），并且必须在 `unknown_boundary` 里明确写出“此刻客观上还不知道/未定下来的边界”，绝不替她脑补他人内心或未发生的后续。
-3. 严禁睡眠结算悖论：如果她正在入睡或 `asleep=true`，绝不能提前写出“一夜安稳/睡了个好觉/一觉到天亮”等醒来后的结算描述；只有在真正醒来的早晨才能结算睡眠。
-4. 人物自由演进：如果生活里自然遇到新的有名字的人（同学、老师、店员、社团熟人等），可直接通过 `npc_updates` 新增，不设出现次数门槛；已有熟人绝不能改写成陌生人。
-5. 如果对方之前提过的线索（world_leads）刚好契合此刻兴致与时间，可自然采纳并在 `consumed_user_lead` 标出；完全不必强行采纳。
-6. 若存在聊天后待承接的核对项（pending_world_checks），后续世界演进需与之保持事实一致。
+4. 严禁睡眠结算悖论：如果她正在入睡或 `asleep=true`，绝不能提前写出“一夜安稳/睡了个好觉/一觉到天亮”等醒来后的结算描述；只有在真正醒来的早晨才能结算睡眠。
+5. 人物自由演进：如果生活里自然遇到新的有名字的人（同学、老师、店员、社团熟人等），可直接通过 `npc_updates` 新增，不设出现次数门槛；已有熟人绝不能改写成陌生人。
+6. 如果对方之前提过的线索（world_leads）刚好契合此刻兴致与时间，可自然采纳并在 `consumed_user_lead` 标出；完全不必强行采纳。
+7. 若存在聊天后待承接的核对项（pending_world_checks），后续世界演进需与之保持事实一致。
 
 只输出严格 JSON，结构如下：
 {
@@ -264,6 +265,42 @@ class WorldEngine:
 
     def save_embodied(self, state: EmbodiedState) -> None:
         self.store.save_kv("embodied_state", state.to_dict(), at=state.updated_at)
+
+    # -------------------- Character Self-Agency (Mind -> World) --------------------
+    def get_pending_intention(self) -> str:
+        raw = self.store.load_kv("pending_life_intention", "")
+        return str(raw or "").strip()
+
+    def apply_self_intention(self, intention: str, *, now: datetime | None = None) -> None:
+        """Honor a life action chosen by MindCore itself (agency stays with the character!)."""
+        clean = str(intention or "").strip()
+        if not clean:
+            return
+        local = to_shanghai(now) or now_shanghai()
+        embodied = self.load_embodied()
+        meta = self._load_meta()
+
+        wants_sleep = any(
+            k in clean for k in ("睡觉", "睡了", "先睡", "早点睡", "入睡", "午睡", "睡一会儿")
+        ) and not any(neg in clean for neg in ("不睡", "睡不着", "睡醒", "醒了"))
+
+        if wants_sleep:
+            embodied.asleep = True
+            embodied.current_activity = "睡觉中"
+            embodied.physical_friction = "正在睡觉，没看手机"
+            embodied.physical_feel = "入睡中"
+            meta["sleep_started_at"] = local.isoformat()
+            self.store.save_kv("pending_life_intention", "", at=local)
+        else:
+            if embodied.asleep:
+                embodied.asleep = False
+                meta.pop("sleep_started_at", None)
+            embodied.current_activity = clean[:80]
+            self.store.save_kv("pending_life_intention", clean[:120], at=local)
+
+        embodied.updated_at = local
+        self.save_embodied(embodied)
+        self._save_meta(meta, at=local)
 
     # -------------------- World Events --------------------
     def add_event(self, ev: WorldEvent) -> None:
@@ -536,14 +573,18 @@ class WorldEngine:
         if prev_at is not None and dt_hours > 0:
             embodied.awake_hours = round(min(24.0, embodied.awake_hours + dt_hours), 2)
 
-        # Natural late-night sleep onset (01:00-06:59 when tired or past 02:00)
-        if (1 <= local.hour < 7) and (embodied.awake_hours >= 14.0 or local.hour >= 2):
+        # Express genuine physiological drowsiness without forcing a 2 AM knockout:
+        # she decides herself via life_intention when to sleep; only extreme >20h exhaustion backstops.
+        if (2 <= local.hour < 6) and embodied.awake_hours >= 20.0:
             embodied.asleep = True
             embodied.current_activity = "睡觉中"
             embodied.physical_friction = "正在睡觉，没看手机"
-            embodied.physical_feel = "入睡中"
+            embodied.physical_feel = "实在熬不住睡着了"
             meta["sleep_started_at"] = local.isoformat()
             return False, None
+        if embodied.awake_hours >= 15.5 or ((0 <= local.hour < 6) and embodied.awake_hours >= 13.0):
+            if "困" not in embodied.physical_feel and "累" not in embodied.physical_feel:
+                embodied.physical_feel = "夜深了，眼皮发沉有点犯困"
 
         return False, None
 
@@ -587,6 +628,26 @@ class WorldEngine:
                 "（如去教学楼上课、图书馆自习、食堂或校外吃饭、上海街巷/咖啡馆/书店漫步、社团或见熟人、傍晚回寝等），"
                 "切勿跨越数小时仍停留在同一个微动作上。"
             )
+        pending_intent = self.get_pending_intention()
+        if pending_intent:
+            sections.append(
+                f"\n【角色自主决定的当前行动意图（务必优先承接并演进现实结果）】\n- {pending_intent}"
+            )
+        nb = self.store.load_notebook()
+        mood_bits = [f"当前心境：{nb.current_mood}"]
+        if nb.lingering_thoughts:
+            mood_bits.append(f"心里挂着的事：{nb.lingering_thoughts[-1]}")
+        recent_chat = self.store.recent_messages(3)
+        if recent_chat:
+            chat_brief = " / ".join(
+                f"{'她' if m.speaker == 'self' else '对方'}：{m.text[:36]}"
+                for m in recent_chat
+                if not (m.recalled and not m.seen_before_recall)
+            )
+            if chat_brief:
+                mood_bits.append(f"最近聊天动向：{chat_brief}")
+        sections.append("\n【角色内心与近期动向参考（只读，保持世界与聊天连贯）】\n" + "\n".join(mood_bits))
+
         pending = self.get_pending_world_checks()
         if pending:
             sections.append("\n【聊天后待世界承接/核对的事项】")
@@ -842,6 +903,10 @@ class WorldEngine:
                         irreversible=bool(ev_raw.get("irreversible", False)),
                     )
                     self.add_event(committed_event)
+
+        # Clear consumed self-intention once reality has acted on it
+        if self.get_pending_intention():
+            self.store.save_kv("pending_life_intention", "", at=local)
 
         meta["last_world_step_at"] = local.isoformat()
         self._save_meta(meta, at=local)

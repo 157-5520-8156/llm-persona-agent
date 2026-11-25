@@ -299,3 +299,150 @@ def test_playtest_regressions_json_sticker_thought_dedupe_and_world_progression(
         assert "切忌" in prompt or "切勿" in prompt
     finally:
         store.close()
+
+
+@pytest.mark.asyncio
+async def test_closed_living_loop_agency_world_memory_digest_and_shared_tom(
+    tmp_path: Path,
+) -> None:
+    """Verify all 10 reconnected wires end-to-end without hardcoded lockouts:
+    1. MindCore `life_intention` drives embodied state & WorldEngine next step (agency)
+    2. Self-chosen sleep via `life_intention` puts her asleep cleanly (no 2AM knockout needed)
+    3. `run_world_tick()` persists `causal` WorldEvent into MemoryRiver (known_by={"self"})
+    4. `causal` event IMMEDIATELY wakes MindCore with `wakeup_kind="world_event"` to digest
+    5. Before sharing, ToM catches undisclosed private event; after sharing on QQ,
+       `shared_with_user=True` AND `known_by` gains `"user"` automatically
+    6. `correct_fact` dict supersedes old episodic memory
+    7. Quoted QQ reply renders original message snippet instead of opaque numeric ID
+    """
+    cfg = _make_config(tmp_path)
+    fake_llm = _FakeLLM(
+        [
+            # Call 1 (inbound): she decides on her own to go to Yuyuan Road bookstore + corrects old fact
+            {
+                "inner_thought": "屋里待久了闷，正好去愚园路逛书店顺便买杯热美式",
+                "messages": ["好嘞记住了周日下午", "我先换外套出门去愚园路逛书店"],
+                "life_intention": "换外套出门去愚园路逛旧书店喝热美式",
+                "notebook_update": {
+                    "current_mood": "想出门透透气，挺期待逛书店",
+                    "correct_fact": {
+                        "old_keyword": "周六去太古里",
+                        "new_text": "丁奥轩太古里逛书店改到周日下午了",
+                    },
+                },
+            },
+            # Call 2 (world_engine_step): WorldEngine honors her life_intention and produces a causal event
+            {
+                "embodied_update": {
+                    "location": "愚园路独立书店",
+                    "current_activity": "捧着热美式翻看二手诗集",
+                    "physical_friction": "",
+                    "physical_feel": "吹了点风挺清醒",
+                    "co_presence": "店里有三四个安静看书的客人",
+                    "asleep": False,
+                },
+                "event": {
+                    "causal_weight": "causal",
+                    "summary": "在愚园路书店偶遇苏汀学姐，两人喝咖啡聊起毕业季实习投简历的压力，苏汀提到月底可能要去北京复试。",
+                    "unknown_boundary": "苏汀复试最终结果和具体哪天出发尚未确定。",
+                    "involved_npcs": ["苏汀"],
+                    "irreversible": False,
+                },
+                "npc_updates": [],
+            },
+            # Call 3 (immediate world_event digest wakeup): she digests meeting 苏汀 silently (no QQ spam)
+            {
+                "inner_thought": "偶遇苏汀听她聊北京复试心里有点感慨，先把诗集结账慢慢走回去吧",
+                "messages": [],
+                "life_intention": "在愚园路慢慢散步回学校",
+                "notebook_update": {
+                    "current_mood": "偶遇苏汀聊起毕业季，心里有点感慨但还算踏实",
+                },
+            },
+            # Call 4 (inbound QQ): she shares the bookstore encounter with user -> auto-closes shared_with_user & known_by!
+            {
+                "inner_thought": "刚聊起下午去哪了，顺口跟他说一下在愚园路书店偶遇苏汀的事",
+                "messages": ["刚在愚园路书店偶遇苏汀学姐啦", "听她说月底可能要去北京复试，聊完还有点感慨"],
+                "life_intention": "有点困了准备洗漱睡觉",
+                "notebook_update": {},
+            },
+        ]
+    )
+    reply_target = _FakeReplyTarget()
+    rt = MindV3Runtime(
+        config=cfg,
+        llm=fake_llm,
+        reply_target_factory=lambda: reply_target,
+        pacing_enabled=False,
+    )
+    try:
+        t0 = datetime(2026, 11, 26, 14, 0, tzinfo=SHANGHAI_TZ)
+        # Seed old memory to test `correct_fact` dict supersession
+        await rt.memory.add_episodic(
+            kind="episodic_chat",
+            text="丁奥轩打算周六去太古里逛书店",
+            occurred_at=datetime(2026, 11, 25, 19, 0, tzinfo=SHANGHAI_TZ),
+            known_by={"self", "user"},
+            embed=False,
+        )
+
+        # Turn 1: user message with quote reference
+        m0 = ChatMessage(
+            id=None,
+            speaker="self",
+            text="太古里那边书店改哪天去了呀",
+            at=datetime(2026, 11, 26, 13, 55, tzinfo=SHANGHAI_TZ),
+            platform_msg_id="s-orig-1",
+        )
+        rt.store.add_message(m0)
+        m1 = ChatMessage(
+            id=None,
+            speaker="user",
+            text="周日下午去，你下午准备干嘛",
+            at=t0,
+            platform_msg_id="u-10",
+            reply_to_msg_id="s-orig-1",
+        )
+        a1 = await rt.handle_inbound_burst([m1], now=t0)
+        assert a1.life_intention == "换外套出门去愚园路逛旧书店喝热美式"
+        # Reply quote resolved to real snippet instead of opaque #s-orig-1!
+        assert "回复「太古里那边书店改哪天去了呀」" in fake_llm.calls[0]["user_prompt"]
+        # Agency applied immediately to embodied state & pending_life_intention!
+        assert "愚园路" in rt.world.load_embodied().current_activity
+        assert "愚园路" in rt.world.get_pending_intention()
+        # `correct_fact` dict superseded old Saturday fact!
+        active_texts = [m.text for m in rt.store.all_active_memories()]
+        assert not any("周六去太古里" in t for t in active_texts)
+        assert any("周日下午" in t for t in active_texts)
+
+        # Step 2: run_world_tick() passes pending_life_intention to WorldEngine, persists causal event to MemoryRiver,
+        # and IMMEDIATELY wakes MindCore with wakeup_kind="world_event"!
+        t1 = datetime(2026, 11, 26, 15, 30, tzinfo=SHANGHAI_TZ)
+        ev = await rt.run_world_tick(now=t1)
+        assert ev is not None and ev.causal_weight == "causal"
+        assert "角色自主决定的当前行动意图" in fake_llm.calls[1]["user_prompt"]
+        assert "换外套出门去愚园路逛旧书店喝热美式" in fake_llm.calls[1]["user_prompt"]
+        assert fake_llm.calls[2]["purpose"] == "mind_v3_world_event"
+        assert "苏汀" in rt.mind.notebook.current_mood
+        # Before she tells user, MemoryRiver has episodic_world with known_by={"self"} -> ToM detects leak!
+        assert rt.memory.detect_prior_knowledge_mismatch("听说你在愚园路书店偶遇苏汀学姐聊北京复试了？") is not None
+        # World event not yet shared
+        assert rt.store.recent_world_events(limit=5)[-1].shared_with_user is False
+
+        # Step 3: Turn 2 — she mentions it on QQ AND decides on her own to go to sleep!
+        t2 = datetime(2026, 11, 26, 23, 10, tzinfo=SHANGHAI_TZ)
+        m2 = ChatMessage(
+            id=None,
+            speaker="user",
+            text="晚上回来啦？下午逛书店怎么样",
+            at=t2,
+            platform_msg_id="u-11",
+        )
+        await rt.handle_inbound_burst([m2], now=t2)
+        # Cognitive boundary closed automatically!
+        assert rt.store.recent_world_events(limit=5)[-1].shared_with_user is True
+        assert rt.memory.detect_prior_knowledge_mismatch("听说你在愚园路书店偶遇苏汀学姐聊北京复试了？") is None
+        # Self-chosen sleep via life_intention set asleep=True cleanly!
+        assert rt.world.load_embodied().asleep is True
+    finally:
+        await rt.aclose()

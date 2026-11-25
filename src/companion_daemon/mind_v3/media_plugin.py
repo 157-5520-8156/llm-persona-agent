@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import base64
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable
 import hashlib
 import inspect
 import logging
@@ -33,10 +33,8 @@ from companion_daemon.world_v2.sticker_vault import (
     StickerVaultEntry,
     collect_sticker_from_attachment,
     ensure_sticker_vault_ready,
-    format_sticker_palette_entry,
     record_sticker_usage,
     resolve_sticker_vault_image_path,
-    select_bounded_sticker_palette,
 )
 from companion_daemon.world_v2.web_search_executor import (
     WebSearchBundle,
@@ -166,32 +164,6 @@ class MediaPlugin:
         return self._settings if self._settings is not None else get_settings()
 
     # -------------------- Stickers --------------------
-    def list_available_stickers(
-        self,
-        *,
-        max_total: int = 12,
-        rotation_seed: str = "",
-        recent_used_ids: Sequence[str] = (),
-    ) -> list[dict[str, str]]:
-        """List bounded available meme stickers from the sticker vault."""
-        entries = ensure_sticker_vault_ready(self.config.sticker_vault_dir)
-        selected = select_bounded_sticker_palette(
-            entries,
-            vault_dir=self.config.sticker_vault_dir,
-            rotation_seed=rotation_seed or now_shanghai().strftime("%Y-%m-%d-%H"),
-            recent_used_ids=recent_used_ids,
-            max_total=max_total,
-        )
-        return [
-            {
-                "option_id": item.option_id,
-                "label": item.label,
-                "formatted": format_sticker_palette_entry(item),
-                "source": item.source,
-            }
-            for item in selected
-        ]
-
     def resolve_sticker_entry(self, sticker: str) -> tuple[str, Path] | None:
         """Resolve a sticker option_id or natural Chinese alias to (option_id, image_path)."""
         raw = str(sticker or "").strip()

@@ -74,7 +74,8 @@ _QQ_AFFORDANCES_BLOCK = """可用手机 QQ 动作（按你此刻真实心意任�
 - come_back_note: 可选简短备忘，记下待会儿回来想聊什么（否则 null）
 - micro_followup: 可选发完气泡十几秒后突然想起补一句的短话（否则 null）
 - micro_followup_seconds: 可选整数（10~45 秒），控制 micro_followup 隔几秒补发（否则 null）
-- collect_sticker_note: 可选看到对方发了很好玩的表情包想顺手偷图收藏时记一句备注（否则 null）"""
+- collect_sticker_note: 可选看到对方发了很好玩的表情包想顺手偷图收藏时记一句备注（否则 null）
+- life_intention: 可选一句简短中文，写下你此刻自己决定要去做的生活行动（如“去食堂吃晚饭”“换件外套出门去愚园路逛书店喝热美式”“给妈妈打个电话”“有点困了准备洗漱睡觉”），若继续当前状态填 null"""
 
 
 def render_notebook(nb: LivingNotebook, *, counterpart_name: str = "丁奥轩") -> str:
@@ -179,6 +180,7 @@ def build_static_character_prefix(
   "micro_followup": null,
   "micro_followup_seconds": null,
   "collect_sticker_note": null,
+  "life_intention": null,
   "notebook_update": {{
     "current_mood": "如心境变化则更新，无变化填 null",
     "relational_feel": "如对{counterpart_name}的感受/距离变化则更新，无变化填 null",
@@ -188,7 +190,8 @@ def build_static_character_prefix(
     "add_idioculture": "如有新长出来的默契/老梗/共同白日梦则记一句，否则 null",
     "add_self_narrative": "如有关于自己的新察觉或变化则记一句，否则 null",
     "world_lead_from_user": "如对方安利了某家店/电影/书/建议值得留着以后自己决定去不去，填一句，否则 null",
-    "external_unknown_check": "如聊到外部尚未得知的事（如某人近况/快递/书店进货）想回头了解，填一句，否则 null"
+    "external_unknown_check": "如聊到外部尚未得知的事（如某人近况/快递/书店进货）想回头了解，填一句，否则 null",
+    "correct_fact": "如发现之前记错或对方更正了某件旧事实，填 {{\"old_keyword\": \"旧关键词\", \"new_text\": \"更新后的事实\"}}，否则 null"
   }}
 }}"""
 
@@ -252,6 +255,7 @@ def parse_mind_action(raw: dict[str, Any]) -> MindAction:
             data.get("micro_followup_seconds"), min_val=5, max_val=180
         ),
         collect_sticker_note=_opt_str(data.get("collect_sticker_note")),
+        life_intention=_opt_str(data.get("life_intention")),
         notebook_update=notebook_update,
         raw=dict(data),
     )
@@ -359,9 +363,7 @@ class MindCore:
         world_block: str,
         qq_feed_block: str,
         query_hint: str,
-        recent_own_block: str = "",
         web_search_result: str = "",
-        flash_impulse: str = "",
     ) -> str:
         is_inbound = "inbound" in (wakeup_kind or "").lower()
         sections: list[str] = []
@@ -423,17 +425,11 @@ class MindCore:
         if (qq_feed_block or "").strip():
             sections.append(f"【手机 QQ 感官窗口】\n{qq_feed_block.strip()}")
 
-        if (recent_own_block or "").strip():
-            sections.append(f"【我近期发过的内容回顾】\n{recent_own_block.strip()}")
-
         if (web_search_result or "").strip():
             sections.append(
                 "【刚查到的网页搜索结果（随手瞄一眼挑一两句最自然的聊，别像导视客服逐条报菜名）】\n"
                 f"{web_search_result.strip()}"
             )
-
-        if (flash_impulse or "").strip():
-            sections.append(f"【刚闪过脑海的第一直觉】\n{flash_impulse.strip()}")
 
         cp = self.config.counterpart_name
         wk = (wakeup_kind or "").strip().lower()
@@ -448,17 +444,18 @@ class MindCore:
                 f"你之前记着待会儿回来找{cp}补聊的时间差不多到了。看眼此刻的处境、手头状态和聊天窗口，"
                 "如果还想接着聊就自然开口，如果已经聊过了或此刻不想打扰就把 messages 设为 []。"
             )
-        elif "search" in wk:
+        elif "world_event" in wk:
             sections.append(
                 "【此刻唤醒情境】\n"
-                "你刚才随手搜了一下信息，搜索结果已经列在上面。结合查到的内容自然回应，不必把搜索过程念出来。"
+                "刚刚你现实生活里新发生了一件事（见上方世界状态最新一条）。按你真实的脾气与处境消化这件事，"
+                f"更新此刻心境、决定接下来自己要做什么（life_intention）；如果这事刚好让你想找{cp}吐槽或分享就自然发消息，否则把 messages 设为 [] 独自消化。"
             )
         else:
             sections.append(
                 "【此刻唤醒情境】\n"
                 "现在是你日常生活的自然间隙（并非对方刚发来消息）。请以完整连续的自己感受此刻的心情、今日经历与近期聊天脉络："
-                f"如果此刻真心想找{cp}聊点什么（你自己的生活、牵挂他的事、想吐槽的事，或什么新鲜念头），就自然发消息；"
-                "如果觉得没必要打扰、刚发过不久、或者只想安静忙自己的事，就把 messages 设为 [] 保持沉默。"
+                "如果此刻自己想去做点什么事（出门、吃饭、看书、联系朋友或准备睡觉），直接写进 life_intention；"
+                f"如果此刻真心想找{cp}聊点什么就自然发消息，否则把 messages 设为 [] 保持沉默。"
             )
 
         return "\n\n".join(sections)
@@ -521,6 +518,10 @@ class MindCore:
         # Optional fact supersession if model explicitly flags a correction
         corr_old = _opt_str(upd.get("correct_fact_old_keyword"))
         corr_new = _opt_str(upd.get("correct_fact_new_text"))
+        corr_obj = upd.get("correct_fact")
+        if isinstance(corr_obj, dict):
+            corr_old = _opt_str(corr_obj.get("old_keyword")) or corr_old
+            corr_new = _opt_str(corr_obj.get("new_text")) or corr_new
         if corr_old and corr_new:
             self.memory.correct_fact(corr_old, corr_new, now=now_cst)
 
@@ -565,50 +566,24 @@ class MindCore:
         world_block: str,
         qq_feed_block: str,
         query_hint: str,
-        recent_own_block: str = "",
         image_data_urls: list[str] | None = None,
         web_search_result: str = "",
     ) -> tuple[MindAction, CallTelemetry]:
-        """Execute one continuous mind wakeup (optional Pass 1 flash -> Pass 2 action + notebook sync)."""
+        """Execute one continuous mind wakeup (unified static KV prefix -> action + notebook sync)."""
         now_cst = to_shanghai(now) or now_shanghai()
 
-        base_prompt = await self._build_sensory_prompt(
+        prompt = await self._build_sensory_prompt(
             now_cst=now_cst,
             wakeup_kind=wakeup_kind,
             world_block=world_block,
             qq_feed_block=qq_feed_block,
             query_hint=query_hint,
-            recent_own_block=recent_own_block,
             web_search_result=web_search_result,
         )
 
-        # Optional Pass 1: unified-prefix Pre-Conscious Flash (shares static_prefix KV cache!)
-        final_prompt = base_prompt
-        if self.config.enable_pre_conscious_flash:
-            flash_prompt = (
-                f"{base_prompt}\n\n"
-                "【前置直觉一闪】先别急着组织回复，用 1~2 句大白话记下此刻最先冒出来的真实情绪/直觉冲动，"
-                '只输出 JSON：{"flash_impulse": "..."}'
-            )
-            try:
-                flash_raw, _ = await self.llm.complete_json(
-                    system_prompt=self.static_prefix,
-                    user_prompt=flash_prompt,
-                    purpose=f"mind_v3_flash_{wakeup_kind}",
-                    temperature=0.85,
-                    image_data_urls=image_data_urls,
-                    max_tokens=220,
-                )
-                impulse = _opt_str(flash_raw.get("flash_impulse"))
-                if impulse:
-                    final_prompt = f"{base_prompt}\n\n【刚闪过脑海的第一直觉】\n{impulse}"
-            except Exception:
-                # Never block Pass 2 if optional pre-conscious flash fails
-                final_prompt = base_prompt
-
         raw_out, tel = await self.llm.complete_json(
             system_prompt=self.static_prefix,
-            user_prompt=final_prompt,
+            user_prompt=prompt,
             purpose=f"mind_v3_{wakeup_kind}",
             temperature=0.95,
             image_data_urls=image_data_urls,

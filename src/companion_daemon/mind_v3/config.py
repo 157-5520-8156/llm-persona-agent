@@ -44,7 +44,6 @@ class MindV3Config:
     living_checkin_interval_seconds: float = 3600.0
     feed_poll_interval_seconds: float = 1800.0
     ingress_coalesce_seconds: float = 1.4
-    enable_pre_conscious_flash: bool = False  # Optional Pass 1; single-pass default hits ~2.5s & ¥26/mo
 
 
 def _resolve_primary_provider() -> str:
@@ -85,11 +84,6 @@ def load_mind_v3_config(
         or getattr(s, "world_v2_character_model", None)
         or "gemini-3.8-flash"
     )
-    enable_flash = (os.getenv("MIND_V3_PRE_CONSCIOUS_FLASH") or "false").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-    }
     return MindV3Config(
         primary_provider=provider,
         deepseek_api_key=getattr(s, "deepseek_api_key", None) or "",
@@ -110,5 +104,4 @@ def load_mind_v3_config(
         onebot_event_token=getattr(s, "napcat_event_token", None) or getattr(s, "onebot_event_token", None) or None,
         target_user_id=target_uid,
         counterpart_name=os.getenv("MIND_V3_COUNTERPART_NAME") or "丁奥轩",
-        enable_pre_conscious_flash=enable_flash,
     )

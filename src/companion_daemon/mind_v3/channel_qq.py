@@ -31,6 +31,7 @@ from .models import (
     MindAction,
     ScheduledWake,
     now_shanghai,
+    to_shanghai,
 )
 from .store import MindV3Store
 
@@ -191,12 +192,27 @@ class QQChannelPlugin:
         self.media = media
         self._reply_target_factory = reply_target_factory
         self.pacing_enabled = pacing_enabled
-        self.shared_copresence: str = str(self.store.load_kv("shared_copresence", "") or "")
 
-    def set_shared_copresence(self, description: str) -> None:
+    def set_shared_copresence(self, description: str, *, at: datetime | None = None) -> None:
         clean = str(description or "").strip()
-        self.shared_copresence = clean
-        self.store.save_kv("shared_copresence", clean)
+        if not clean:
+            self.store.save_kv("shared_copresence", "")
+            return
+        ts = (at or now_shanghai()).astimezone(SHANGHAI_TZ)
+        self.store.save_kv("shared_copresence", {"text": clean, "at": ts.isoformat()}, at=ts)
+
+    def active_shared_copresence(self, now: datetime, *, ttl_minutes: float = 30.0) -> str:
+        raw = self.store.load_kv("shared_copresence", "")
+        if isinstance(raw, dict):
+            text = str(raw.get("text") or "").strip()
+            ts = to_shanghai(raw.get("at"))
+            if not text:
+                return ""
+            if ts is not None and (now.astimezone(SHANGHAI_TZ) - ts).total_seconds() > ttl_minutes * 60.0:
+                self.store.save_kv("shared_copresence", "")
+                return ""
+            return text
+        return str(raw or "").strip()
 
     def _build_reply_target(self) -> Any:
         uid = int(self.config.target_user_id) if self.config.target_user_id.isdigit() else None
@@ -464,6 +480,7 @@ class QQChannelPlugin:
             lines: list[str] = ["QQ 私聊近期真实记录（北京时间）："]
             prev_dt: datetime | None = None
             total = len(recent)
+            msg_by_pid = {m.platform_msg_id: m for m in recent if m.platform_msg_id}
             for idx, m in enumerate(recent):
                 local = m.at.astimezone(SHANGHAI_TZ)
                 if prev_dt is not None:
@@ -483,7 +500,14 @@ class QQChannelPlugin:
                         if m.seen_before_recall
                         else "[撤回了一条消息，我没来得及看清内容]"
                     )
-                reply_hint = f"(回复#{m.reply_to_msg_id}) " if m.reply_to_msg_id and not m.recalled else ""
+                reply_hint = ""
+                if m.reply_to_msg_id and not m.recalled:
+                    ref = msg_by_pid.get(m.reply_to_msg_id)
+                    if ref is not None and (not ref.recalled or ref.seen_before_recall):
+                        snippet = ref.text[:28] + ("…" if len(ref.text) > 28 else "")
+                        reply_hint = f"(回复「{snippet}」) "
+                    else:
+                        reply_hint = f"(回复#{m.reply_to_msg_id}) "
                 lines.append(f"[{stamp}] {who}：{reply_hint}{body}")
 
             last_msg = recent[-1]
@@ -496,7 +520,7 @@ class QQChannelPlugin:
             base = "\n".join(lines)
 
         extras: list[str] = []
-        copresence = self.shared_copresence or str(self.store.load_kv("shared_copresence", "") or "")
+        copresence = self.active_shared_copresence(now_local)
         if copresence:
             extras.append(f"当前共同看着的内容：{copresence}")
 
@@ -508,27 +532,9 @@ class QQChannelPlugin:
             ]
             extras.append("此前记着待会儿补聊的念头：" + "；".join(cb_parts))
 
-        user_msgs = [m for m in recent if m.speaker == "user" and not m.recalled]
-        if is_inbound and len(user_msgs) >= 4:
-            prev_avg = sum(len(m.text) for m in user_msgs[-4:-1]) / 3.0
-            cur_len = len(user_msgs[-1].text)
-            if prev_avg >= 18 and cur_len <= 4:
-                extras.append("（客观节奏变化：对方前几条话都挺多，刚这条突然变很短。）")
-
         if extras:
             return base + "\n\n" + "\n".join(extras)
         return base
-
-    def render_recent_outbound_summary(self) -> str:
-        """Render the last 6 own messages with CST timestamps."""
-        own = self.store.recent_own_messages(6)
-        if not own:
-            return ""
-        parts = [
-            f"- [{m.at.astimezone(SHANGHAI_TZ).strftime('%m-%d %H:%M')}] {m.text[:80]}"
-            for m in own
-        ]
-        return "我最近几次发给他的内容回顾：\n" + "\n".join(parts)
 
     # -------------------- Action Delivery --------------------
     async def deliver_action(

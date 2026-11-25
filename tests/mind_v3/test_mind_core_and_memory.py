@@ -40,7 +40,6 @@ def _cst(y: int, mo: int, d: int, h: int, mi: int = 0) -> datetime:
 def _make_config(
     *,
     prehistory_db: Path | None = None,
-    enable_flash: bool = False,
     provider: str = "deepseek",
 ) -> MindV3Config:
     return MindV3Config(
@@ -63,7 +62,6 @@ def _make_config(
         onebot_event_token=None,
         target_user_id="10001",
         counterpart_name="丁奥轩",
-        enable_pre_conscious_flash=enable_flash,
     )
 
 
@@ -518,7 +516,7 @@ async def test_unified_llm_client_deepseek_wire_and_telemetry_recording() -> Non
 @pytest.mark.asyncio
 async def test_mind_core_think_notebook_persistence_and_anti_snowball() -> None:
     store = MindV3Store(":memory:")
-    cfg = _make_config(enable_flash=False)
+    cfg = _make_config()
     river = MemoryRiver(cfg, store)
 
     # Pre-seed 16 old anchors and 7 old lingering thoughts to verify anti-snowball capping
@@ -628,17 +626,17 @@ async def test_mind_core_think_notebook_persistence_and_anti_snowball() -> None:
 
 
 @pytest.mark.asyncio
-async def test_mind_core_optional_pre_conscious_flash_shares_static_prefix() -> None:
+async def test_mind_core_action_parsing_life_intention_and_web_search_context() -> None:
     store = MindV3Store(":memory:")
-    cfg = _make_config(enable_flash=True)
+    cfg = _make_config()
     river = MemoryRiver(cfg, store)
 
     fake_llm = FakeLLMClient(
         [
-            {"flash_impulse": "心里有点小窃喜，嘴上还是想轻描淡写逗他一句"},
             {
-                "inner_thought": "顺着刚才那点小窃喜回他",
+                "inner_thought": "顺着刚才那点小窃喜回他，顺便去食堂吃晚饭",
                 "messages": ["行吧算你有眼光"],
+                "life_intention": "去食堂吃晚饭",
                 "notebook_update": {},
             },
         ]
@@ -654,14 +652,10 @@ async def test_mind_core_optional_pre_conscious_flash_shares_static_prefix() -> 
         web_search_result="《完美的日子》豆瓣评分8.5",
     )
 
-    assert len(fake_llm.calls) == 2
-    # Pass 1 & Pass 2 MUST share the exact byte-identical static_prefix for KV-cache hits!
-    assert fake_llm.calls[0]["system_prompt"] == fake_llm.calls[1]["system_prompt"]
-    assert fake_llm.calls[0]["purpose"] == "mind_v3_flash_inbound_qq"
-    assert fake_llm.calls[1]["purpose"] == "mind_v3_inbound_qq"
-    assert "心里有点小窃喜" in fake_llm.calls[1]["user_prompt"]
-    assert "《完美的日子》豆瓣评分8.5" in fake_llm.calls[1]["user_prompt"]
+    assert len(fake_llm.calls) == 1
+    assert "《完美的日子》豆瓣评分8.5" in fake_llm.calls[0]["user_prompt"]
     assert action.messages == ["行吧算你有眼光"]
+    assert action.life_intention == "去食堂吃晚饭"
 
     # Defensive parser checks
     parsed = parse_mind_action(
@@ -671,6 +665,7 @@ async def test_mind_core_optional_pre_conscious_flash_shares_static_prefix() -> 
             "poke": "true",
             "come_back_minutes": "30",
             "micro_followup_seconds": "0",
+            "life_intention": "准备洗漱睡觉",
         }
     )
     assert parsed.messages == ["单条字符串气泡"]
@@ -678,6 +673,7 @@ async def test_mind_core_optional_pre_conscious_flash_shares_static_prefix() -> 
     assert parsed.poke is True
     assert parsed.come_back_minutes == 30
     assert parsed.micro_followup_seconds is None
+    assert parsed.life_intention == "准备洗漱睡觉"
 
     store.close()
 
@@ -769,7 +765,7 @@ async def test_unified_llm_client_gemini_multimodal_and_error_redaction() -> Non
 @pytest.mark.asyncio
 async def test_dense_cosine_recall_and_mind_core_cognitive_signals() -> None:
     store = MindV3Store(":memory:")
-    cfg = _make_config(enable_flash=False)
+    cfg = _make_config()
     river = MemoryRiver(cfg, store)
 
     # Inject deterministic unit vector for dense cosine recall (no lexical overlap!)

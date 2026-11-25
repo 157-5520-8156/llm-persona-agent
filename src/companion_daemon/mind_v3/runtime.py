@@ -17,10 +17,11 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
-from .channel_qq import QQChannelPlugin
+from .channel_qq import _BILIBILI_BV_RE, QQChannelPlugin
 from .config import MindV3Config, load_mind_v3_config
 from .media_plugin import MediaPlugin
-from .models import SHANGHAI_TZ, ChatMessage, MindAction, now_shanghai
+from .memory_river import _cjk_bigrams
+from .models import SHANGHAI_TZ, ChatMessage, MindAction, WorldEvent, now_shanghai
 from .store import MindV3Store
 
 if TYPE_CHECKING:
@@ -143,7 +144,7 @@ class MindV3Runtime:
 
             bvids = parsed.get("bilibili_bvids") or []
             if bvids:
-                self.qq.set_shared_copresence(f"B站视频 {', '.join(bvids)}")
+                self.qq.set_shared_copresence(f"B站视频 {', '.join(bvids)}", at=msg.at)
 
             self._ingress_buffer.append(msg)
             self._schedule_coalesce_flush()
@@ -243,9 +244,20 @@ class MindV3Runtime:
                                 if m.id:
                                     self.store.update_message_text(m.id, transcript)
 
+            # Resolve Bilibili video title asynchronously (best-effort, 3s timeout, never blocks!)
+            for m in reversed(messages):
+                if m.recalled and not m.seen_before_recall:
+                    continue
+                bvids = _BILIBILI_BV_RE.findall(m.text or "")
+                if bvids:
+                    bvid = bvids[0]
+                    title = await self._fetch_bilibili_title(bvid)
+                    desc = f"B站视频《{title}》（{bvid}）" if title else f"B站视频 {bvid}"
+                    self.qq.set_shared_copresence(desc, at=turn_now)
+                    break
+
             world_block = self.world.render_present_world(turn_now)
             qq_feed_block = self.qq.render_sensory_feed(turn_now, is_inbound=True)
-            recent_own_block = self.qq.render_recent_outbound_summary()
             query_hint = " ".join(
                 m.text
                 for m in messages
@@ -258,7 +270,6 @@ class MindV3Runtime:
                 world_block=world_block,
                 qq_feed_block=qq_feed_block,
                 query_hint=query_hint,
-                recent_own_block=recent_own_block,
                 image_data_urls=resolved_images or None,
                 web_search_result="",
             )
@@ -272,7 +283,6 @@ class MindV3Runtime:
                     world_block=world_block,
                     qq_feed_block=qq_feed_block,
                     query_hint=query_hint,
-                    recent_own_block=recent_own_block,
                     image_data_urls=resolved_images or None,
                     web_search_result=search_result,
                 )
@@ -295,7 +305,7 @@ class MindV3Runtime:
                 latest_user_attachment=latest_user_attachment,
                 embodied=embodied,
             )
-
+            self._sync_shared_events_from_outbound(action)
             await self._reconcile_world_from_action(action, now=turn_now)
             return action
 
@@ -304,8 +314,9 @@ class MindV3Runtime:
         *,
         now: datetime | None = None,
         hint: str = "",
+        wakeup_kind: str = "living_checkin",
     ) -> MindAction | None:
-        """Periodic / come_back living check-in; silently skipped while asleep."""
+        """Periodic / come_back / world_event living wakeup; silently skipped while asleep."""
         turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
         async with self._turn_lock:
             embodied = self.world.load_embodied()
@@ -314,15 +325,13 @@ class MindV3Runtime:
 
             world_block = self.world.render_present_world(turn_now)
             qq_feed_block = self.qq.render_sensory_feed(turn_now, is_inbound=False)
-            recent_own_block = self.qq.render_recent_outbound_summary()
 
             action, _tel = await self.mind.think(
                 now=turn_now,
-                wakeup_kind="living_checkin",
+                wakeup_kind=wakeup_kind,
                 world_block=world_block,
                 qq_feed_block=qq_feed_block,
                 query_hint=hint,
-                recent_own_block=recent_own_block,
                 image_data_urls=None,
                 web_search_result="",
             )
@@ -331,11 +340,10 @@ class MindV3Runtime:
                 search_result = await self.media.search_web(action.web_search_query.strip())
                 action, _ = await self.mind.think(
                     now=turn_now,
-                    wakeup_kind="living_checkin",
+                    wakeup_kind=wakeup_kind,
                     world_block=world_block,
                     qq_feed_block=qq_feed_block,
                     query_hint=hint,
-                    recent_own_block=recent_own_block,
                     image_data_urls=None,
                     web_search_result=search_result,
                 )
@@ -355,10 +363,46 @@ class MindV3Runtime:
                     now=turn_now,
                     embodied=embodied,
                 )
+                self._sync_shared_events_from_outbound(action)
 
             await self._reconcile_world_from_action(action, now=turn_now)
             self._last_checkin_at = turn_now
             return action
+
+    async def run_world_tick(self, *, now: datetime | None = None) -> WorldEvent | None:
+        """Run one independent WorldEngine tick and close the World -> MemoryRiver -> Mind loop."""
+        turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        ev = await self.world.tick(now=turn_now)
+        self._last_world_tick_at = turn_now
+        if ev is None:
+            return None
+
+        # Wire #3: Persist causal / NPC-involved life events into long-term MemoryRiver (ToM protected!)
+        if ev.causal_weight == "causal" or bool(ev.involved_npcs):
+            if hasattr(self.memory, "add_episodic"):
+                try:
+                    await self.memory.add_episodic(
+                        kind="episodic_world",
+                        text=ev.summary,
+                        occurred_at=ev.occurred_at,
+                        known_by={"self"},
+                        embed=True,
+                    )
+                except Exception as exc:
+                    logger.warning("Failed persisting WorldEvent into MemoryRiver: %s", exc)
+
+        # Wire #4: Immediately wake MindCore to digest causal external events while awake
+        if ev.causal_weight == "causal" and not self.world.load_embodied().asleep:
+            try:
+                await self.run_living_checkin(
+                    now=turn_now,
+                    hint=ev.summary,
+                    wakeup_kind="world_event",
+                )
+            except Exception as exc:
+                logger.warning("Immediate world_event digest failed: %s", exc)
+
+        return ev
 
     async def process_due_wakes(self, *, now: datetime | None = None) -> int:
         """Fire due micro_followup and come_back wakes deterministically."""
@@ -391,14 +435,66 @@ class MindV3Runtime:
                     # Wait until she is awake before firing deferred come_back thoughts.
                     continue
                 self.store.mark_wake_status(wake.wake_id, "fired")
-                await self.run_living_checkin(now=turn_now, hint=wake.note)
+                await self.run_living_checkin(
+                    now=turn_now,
+                    hint=wake.note,
+                    wakeup_kind="come_back",
+                )
                 fired += 1
             else:
                 self.store.mark_wake_status(wake.wake_id, "cancelled")
 
         return fired
 
+    @staticmethod
+    async def _fetch_bilibili_title(bvid: str) -> str:
+        try:
+            from companion_daemon.onebot_adapter import _fetch_bilibili_card_meta
+
+            title, _desc, _pic = await asyncio.wait_for(_fetch_bilibili_card_meta(bvid), timeout=3.0)
+            return str(title or "").strip()
+        except Exception:
+            return ""
+
+    def _sync_shared_events_from_outbound(self, action: MindAction) -> None:
+        """Close ToM/shared_with_user boundary once she actually talks about a life event on QQ."""
+        spoken = " ".join(
+            part.strip()
+            for part in (*(action.messages or ()), action.voice_text or "")
+            if part and part.strip()
+        )
+        if len(spoken) < 4:
+            return
+        spoken_bi = _cjk_bigrams(spoken)
+        if not spoken_bi:
+            return
+
+        for ev in self.store.recent_world_events(limit=8):
+            if ev.shared_with_user:
+                continue
+            ev_bi = _cjk_bigrams(ev.summary)
+            ov = len(spoken_bi & ev_bi)
+            npc_hit = any(name and name in spoken for name in ev.involved_npcs)
+            if ov >= 4 or (npc_hit and ov >= 2):
+                self.store.mark_world_event_shared(ev.event_id)
+
+        for mem in self.store.all_active_memories(limit=60):
+            if mem.kind != "episodic_world" or "user" in mem.known_by:
+                continue
+            m_bi = _cjk_bigrams(mem.text)
+            if len(spoken_bi & m_bi) >= 4:
+                self.store.mark_memory_known_by_user(mem.mem_id)
+
     async def _reconcile_world_from_action(self, action: MindAction, *, now: datetime) -> None:
+        # Wire #1: Character's own chosen life action flows directly back to her body & world
+        if action.life_intention and action.life_intention.strip() and hasattr(self.world, "apply_self_intention"):
+            try:
+                res = self.world.apply_self_intention(action.life_intention.strip(), now=now)
+                if inspect.isawaitable(res):
+                    await res
+            except Exception as exc:
+                logger.warning("world.apply_self_intention failed: %s", exc)
+
         nb_upd = action.notebook_update
         if not isinstance(nb_upd, dict) or not nb_upd:
             return
@@ -508,10 +604,9 @@ class MindV3Runtime:
             if mono - last_world_tick >= float(self.config.world_tick_interval_seconds):
                 last_world_tick = mono
                 try:
-                    await self.world.tick(now=now)
-                    self._last_world_tick_at = now
+                    await self.run_world_tick(now=now)
                 except Exception:
-                    logger.exception("Scheduler world.tick error")
+                    logger.exception("Scheduler run_world_tick error")
 
             if mono - last_checkin >= float(self.config.living_checkin_interval_seconds):
                 last_checkin = mono
