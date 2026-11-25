@@ -298,6 +298,39 @@ class MindV3Store:
                 (event_id,),
             )
 
+    def open_causal_events(self, limit: int = 4) -> list[WorldEvent]:
+        """Unresolved causal life arcs that must NEVER be evicted by ambient dorm noise."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM world_events WHERE causal_weight='causal' AND TRIM(unknown_boundary) != '' "
+                "ORDER BY occurred_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [
+            WorldEvent(
+                event_id=str(r["event_id"]),
+                occurred_at=to_shanghai(r["occurred_at"]) or now_shanghai(),
+                causal_weight=str(r["causal_weight"]),
+                summary=str(r["summary"]),
+                unknown_boundary=str(r["unknown_boundary"]),
+                involved_npcs=tuple(json.loads(r["involved_npcs_json"] or "[]")),
+                shared_with_user=bool(r["shared_with_user"]),
+                irreversible=bool(r["irreversible"]),
+            )
+            for r in reversed(rows)
+        ]
+
+    def resolve_world_event_boundary(self, event_id: str) -> bool:
+        clean = str(event_id or "").strip()
+        if not clean:
+            return False
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE world_events SET unknown_boundary='' WHERE event_id=?",
+                (clean,),
+            )
+            return cur.rowcount > 0
+
     # -------------------- Episodic Memories --------------------
     def add_memory(self, mem: EpisodicMemory) -> None:
         with self._lock:

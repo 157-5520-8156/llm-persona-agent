@@ -156,7 +156,7 @@ _WORLD_AUTHOR_SYSTEM_PROMPT = """你是沈知栀（Celia Shen）所处的客观�
 4. 严禁睡眠结算悖论：如果她正在入睡或 `asleep=true`，绝不能提前写出“一夜安稳/睡了个好觉/一觉到天亮”等醒来后的结算描述；只有在真正醒来的早晨才能结算睡眠。
 5. 人物自由演进：如果生活里自然遇到新的有名字的人（同学、老师、店员、社团熟人等），可直接通过 `npc_updates` 新增，不设出现次数门槛；已有熟人绝不能改写成陌生人。
 6. 如果对方之前提过的线索（world_leads）刚好契合此刻兴致与时间，可自然采纳并在 `consumed_user_lead` 标出；完全不必强行采纳。
-7. 若存在聊天后待承接的核对项（pending_world_checks），后续世界演进需与之保持事实一致。
+7. 若存在聊天后待承接的核对项（pending_world_checks）或尚未尘埃落定的重大生活线（open_causal_events），后续演进应保持事实连贯并在恰当时机（尤其是角色行动意图主动追问或跨天后）自然推进新进展；若某条旧线已尘埃落定或已被新事件完整承接，将其 `event_id` 列入 `resolved_event_ids`。
 
 只输出严格 JSON，结构如下：
 {
@@ -172,7 +172,8 @@ _WORLD_AUTHOR_SYSTEM_PROMPT = """你是沈知栀（Celia Shen）所处的客观�
   "event": null,
   "npc_updates": [],
   "consumed_user_lead": null,
-  "resolved_pending_checks": []
+  "resolved_pending_checks": [],
+  "resolved_event_ids": []
 }
 当 `event` 非 null 时，格式为：
 {
@@ -648,6 +649,17 @@ class WorldEngine:
                 mood_bits.append(f"最近聊天动向：{chat_brief}")
         sections.append("\n【角色内心与近期动向参考（只读，保持世界与聊天连贯）】\n" + "\n".join(mood_bits))
 
+        open_arcs = self.store.open_causal_events(limit=4)
+        if open_arcs:
+            sections.append(
+                "\n【尚未尘埃落定的重大生活线（不会被日常琐事顶掉；若角色意图触及或时机合适可自然推进下一阶段，已结案则把 event_id 放入 resolved_event_ids）】"
+            )
+            for arc in open_arcs:
+                st = arc.occurred_at.astimezone(SHANGHAI_TZ).strftime("%m-%d %H:%M")
+                sections.append(
+                    f"- ({arc.event_id}) [{st}] {arc.summary}｜未决边界：{arc.unknown_boundary}"
+                )
+
         pending = self.get_pending_world_checks()
         if pending:
             sections.append("\n【聊天后待世界承接/核对的事项】")
@@ -868,10 +880,15 @@ class WorldEngine:
         if isinstance(consumed_lead, str) and consumed_lead.strip():
             self._consume_user_lead(consumed_lead)
 
-        # Resolve fulfilled pending speech reconciliation checks if any
+        # Resolve fulfilled pending speech reconciliation checks & settled causal fate arcs
         resolved_checks = payload.get("resolved_pending_checks")
         if isinstance(resolved_checks, list):
             self._resolve_pending_checks([str(x) for x in resolved_checks])
+        resolved_ev_ids = payload.get("resolved_event_ids")
+        if isinstance(resolved_ev_ids, list):
+            for eid in resolved_ev_ids:
+                if str(eid or "").strip():
+                    self.store.resolve_world_event_boundary(str(eid).strip())
 
         # Commit optional WorldEvent using general causal-weight resolution
         committed_event: WorldEvent | None = None
@@ -943,6 +960,16 @@ class WorldEngine:
                 lines.append(f"- {cue}")
 
         events = self.store.recent_world_events(limit=8)
+        recent_ids = {ev.event_id for ev in events}
+        older_open_arcs = [
+            arc for arc in self.store.open_causal_events(limit=4) if arc.event_id not in recent_ids
+        ]
+        if older_open_arcs:
+            lines.append("\n前几天尚未尘埃落定的事（仍在心上）：")
+            for arc in older_open_arcs:
+                st = arc.occurred_at.astimezone(SHANGHAI_TZ).strftime("%m-%d %H:%M")
+                lines.append(f"- [{st}] {arc.summary}")
+                lines.append(f"  （客观未知边界：{arc.unknown_boundary}）")
         if events:
             lines.append("\n今天与近期真实发生的事：")
             for ev in events:

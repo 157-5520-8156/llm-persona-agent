@@ -1,7 +1,7 @@
 """Mind v3 — End-to-End Wiring, napcat_cli Engine Router, & Critic Plumbing Tests."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -446,3 +446,68 @@ async def test_closed_living_loop_agency_world_memory_digest_and_shared_tom(
         assert rt.world.load_embodied().asleep is True
     finally:
         await rt.aclose()
+
+
+@pytest.mark.asyncio
+async def test_open_causal_fate_arc_survives_ambient_eviction_and_resolves(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    store = MindV3Store(tmp_path / "arc.sqlite")
+    from companion_daemon.mind_v3.world_engine import WorldEngine
+
+    t0 = datetime(2026, 11, 25, 15, 0, tzinfo=SHANGHAI_TZ)
+    store.add_world_event(
+        WorldEvent(
+            event_id="ev-bookstore-arc",
+            occurred_at=t0,
+            causal_weight="causal",
+            summary="妈妈沈岚来电说老街书店房租要涨一倍，吴伯伯也摔伤住院了。",
+            unknown_boundary="书店最终能不能保住、吴伯伯伤势如何尚未明确。",
+            involved_npcs=("沈岚",),
+            irreversible=True,
+        )
+    )
+    # Flood 12 ambient events that completely evict ev-bookstore-arc from recent_world_events(limit=8)
+    for i in range(1, 13):
+        store.add_world_event(
+            WorldEvent(
+                event_id=f"ev-amb-{i}",
+                occurred_at=t0 + timedelta(hours=i),
+                causal_weight="ambient",
+                summary=f"校园日常环境声响第{i}条。",
+            )
+        )
+
+    fake_llm = _FakeLLM(
+        [
+            {
+                "embodied_update": {
+                    "location": "华东师大宿舍",
+                    "current_activity": "拿着手机听妈妈发来的语音，长出一口气",
+                    "asleep": False,
+                },
+                "event": {
+                    "causal_weight": "causal",
+                    "summary": "妈妈沈岚发来语音说吴伯伯检查只是轻微骨裂已回家静养，房东那边也松口只涨三成、书店暂时保住了。",
+                    "unknown_boundary": "",
+                    "involved_npcs": ["沈岚"],
+                    "irreversible": False,
+                },
+                "resolved_event_ids": ["ev-bookstore-arc"],
+            }
+        ]
+    )
+    we = WorldEngine(cfg, store, llm=fake_llm)
+    now_later = t0 + timedelta(hours=36)
+    # 1. Even after 12 ambient events, the open fate arc MUST still appear in BOTH Mind view and WorldEngine step prompt!
+    rendered = we.render_present_world(now_later)
+    assert "老街书店房租要涨一倍" in rendered
+    assert "前几天尚未尘埃落定的事" in rendered
+    step_prompt = we._build_world_step_user_prompt(now_later, just_woke_up=False, slept_hours=None)
+    assert "ev-bookstore-arc" in step_prompt
+
+    # 2. When WorldEngine resolves the arc via resolved_event_ids, old boundary clears cleanly!
+    ev = await we.tick(now=now_later)
+    assert ev is not None
+    assert "轻微骨裂" in ev.summary
+    assert store.open_causal_events() == []
+    store.close()
