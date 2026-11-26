@@ -1072,6 +1072,17 @@ class WorldEngine:
             relation = str(entry.get("relation") or "").strip()
             recent_state = str(entry.get("recent_state") or "").strip()
 
+            # Architectural boundary: NEVER register the QQ counterpart (real user) as a Ring 2 NPC,
+            # so WorldEngine can never hallucinate offline parcels/actions from the user.
+            cp_name = (self.config.counterpart_name or "").strip()
+            if (
+                name
+                and cp_name
+                and cp_name not in {"对方", "用户"}
+                and (name == cp_name or cp_name in name)
+            ):
+                continue
+
             # Guard: never overwrite any relation with "(stranger)" / "stranger".
             if relation.lower() in {"(stranger)", "stranger"}:
                 relation = ""

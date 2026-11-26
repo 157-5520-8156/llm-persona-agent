@@ -72,7 +72,7 @@ _CONSOLIDATION_SYSTEM_PROMPT = """你是沈知栀的内心记忆整理者（低�
   "chapter_memory": null
 }"""
 
-_LEADING_STAMP_RE = re.compile(r"^(?:\[\d{2}-\d{2}\s+\d{2}:\d{2}\]\s*)+")
+_LEADING_STAMP_RE = re.compile(r"^(?:\[\d{2}-\d{2}\s+\d{2}:\d{2}(?:·[^\]]{1,12})?\]\s*)+")
 _CJK_NOISE_RE = re.compile(r"[的了着过吧呢嘛呀啊哦嗯哈就都也还又在把被让给和与跟\s，。！？?!；;、]")
 _SPEAK_BLOCK_RE = re.compile(r"<[说說]>\s*(.*?)\s*</[说說]>", re.S)
 _THINK_BLOCK_RE = re.compile(r"<(?:想|thought)>\s*(.*?)\s*</(?:想|thought)>", re.S | re.I)
