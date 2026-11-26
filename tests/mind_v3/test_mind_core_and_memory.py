@@ -1341,10 +1341,16 @@ async def test_dominant_tide_snowball_render_and_clearance() -> None:
             now_cst=t0,
             wakeup_kind="inbound_qq",
         )
-        rendered = render_notebook(mind.notebook, counterpart_name="林哲")
+        rendered = render_notebook(mind.notebook, counterpart_name="林哲", now_cst=t0 + timedelta(hours=3))
         assert "浮出水面的主导心潮" in rendered
+        assert "距上次写下" not in rendered
         assert rendered.index("主导心潮") < rendered.index("此刻心境")
         assert chain in mind.notebook.undercurrents[-1]
+
+        # Multi-day silence -> dominant_tide surfaces elapsed-days cue to prevent "半小时前" time-warp
+        rendered_later = render_notebook(mind.notebook, counterpart_name="林哲", now_cst=t0 + timedelta(days=18))
+        assert "距上次写下已过去约 18 天" in rendered_later
+        assert "已非“刚才那一刻”" in rendered_later
 
         # 3. Consolidation cleanly discharges dominant_tide back to "" upon genuine repair
         t1 = _cst(2026, 5, 19, 22, 0)
