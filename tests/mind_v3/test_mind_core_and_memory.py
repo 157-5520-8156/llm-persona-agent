@@ -1160,6 +1160,14 @@ def test_directional_gap_attribution_is_neutral_and_accurate() -> None:
         assert "（上一句是我发的，期间无新消息，我又发了一条）" in feed
         assert "（上一句是我发的，此后小林新发消息）" in feed
         assert "隔了这么久才回" not in feed
+
+        # Non-inbound proactive check after 2 distinct unanswered self rounds (bubbles within 20m = 1 round)
+        store.add_message(ChatMessage(id=None, speaker="self", text="刚看到只超圆的橘猫", at=t0 + timedelta(days=4, hours=10)))
+        store.add_message(ChatMessage(id=None, speaker="self", text="就在安福路拐角", at=t0 + timedelta(days=4, hours=10, minutes=1)))
+        store.add_message(ChatMessage(id=None, speaker="self", text="今天加班吗", at=t0 + timedelta(days=5, hours=12)))
+        pro_feed = qq.render_sensory_feed(t0 + timedelta(days=5, hours=18), is_inbound=False)
+        assert "期间我已连续发了 2 轮消息，小林尚未回复" in pro_feed
+        assert "自小林上次回复已过去约" in pro_feed
     finally:
         store.close()
 

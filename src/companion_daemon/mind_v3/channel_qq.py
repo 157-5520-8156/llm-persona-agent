@@ -526,10 +526,37 @@ class QQChannelPlugin:
             last_msg = recent[-1]
             tail_gap = self._format_gap(last_msg.at.astimezone(SHANGHAI_TZ), now_local)
             if tail_gap and not is_inbound:
-                who_last = "我" if last_msg.speaker == "self" else self.config.counterpart_name
-                lines.append(
-                    f"{tail_gap}（截至此刻 {now_local.strftime('%H:%M')}，上一条是{who_last}发的，之后无新消息）"
-                )
+                if last_msg.speaker == "self":
+                    # Count distinct trailing unanswered self rounds (bubbles within 20m = 1 round)
+                    last_user_dt: datetime | None = None
+                    unanswered_rounds = 0
+                    round_anchor: datetime | None = None
+                    for m in reversed(recent):
+                        if m.speaker == "user":
+                            last_user_dt = m.at.astimezone(SHANGHAI_TZ)
+                            break
+                        m_at = m.at.astimezone(SHANGHAI_TZ)
+                        if round_anchor is None or (round_anchor - m_at).total_seconds() > 1200.0:
+                            unanswered_rounds += 1
+                            round_anchor = m_at
+                    if unanswered_rounds >= 2:
+                        since_txt = ""
+                        if last_user_dt is not None:
+                            since_h = max(0.0, (now_local - last_user_dt).total_seconds() / 3600.0)
+                            since_span = f"{since_h / 24.0:.1f} 天" if since_h >= 24.0 else f"{since_h:.0f} 小时"
+                            since_txt = f"自{cp}上次回复已过去约 {since_span}，"
+                        lines.append(
+                            f"{tail_gap}（截至此刻 {now_local.strftime('%H:%M')}，{since_txt}"
+                            f"期间我已连续发了 {unanswered_rounds} 轮消息，{cp}尚未回复）"
+                        )
+                    else:
+                        lines.append(
+                            f"{tail_gap}（截至此刻 {now_local.strftime('%H:%M')}，上一条是我发的，之后无新消息）"
+                        )
+                else:
+                    lines.append(
+                        f"{tail_gap}（截至此刻 {now_local.strftime('%H:%M')}，上一条是{cp}发的，之后无新消息）"
+                    )
             base = "\n".join(lines)
 
         extras: list[str] = []
