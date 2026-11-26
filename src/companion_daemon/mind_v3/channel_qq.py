@@ -533,13 +533,137 @@ class QQChannelPlugin:
         if not recent:
             base = f"与{cp}的 QQ 私聊窗口：暂无历史记录（此处发出的 messages 仅发送给手机另一头的{cp}）。"
         else:
+            from companion_daemon.world_v2.character_interior.fuzzy_trace_hygiene import (
+                detect_opener_and_phrase_lockin,
+                leading_clean_segment,
+            )
+
+            # Segment own messages into distinct own turns (reset on user reply or >3m gap)
+            turn_id_by_idx: dict[int, int] = {}
+            turn_text_indices: dict[int, list[int]] = {}
+            turn_openers: list[str] = []
+            own_nonrecalled_texts: list[str] = []
+            cur_turn = -1
+            last_self_at: datetime | None = None
+            for idx, m in enumerate(recent):
+                if m.speaker != "self":
+                    last_self_at = None
+                    continue
+                if last_self_at is None or (m.at - last_self_at).total_seconds() > 180.0:
+                    cur_turn += 1
+                    turn_text_indices[cur_turn] = []
+                last_self_at = m.at
+                turn_id_by_idx[idx] = cur_turn
+                if m.modality == "text" and not m.recalled and m.text.strip():
+                    turn_text_indices[cur_turn].append(idx)
+                    own_nonrecalled_texts.append(m.text.strip())
+            for tid in sorted(turn_text_indices):
+                for midx in turn_text_indices[tid]:
+                    if len(leading_clean_segment(recent[midx].text)) >= 2:
+                        turn_openers.append(recent[midx].text)
+                        break
+
+            echo_report = detect_opener_and_phrase_lockin(turn_openers, own_nonrecalled_texts)
+            text_turn_ids = [tid for tid in sorted(turn_text_indices) if turn_text_indices[tid]]
+            keep_verbatim_turn_ids = (
+                set(text_turn_ids[-echo_report.keep_verbatim_turns :])
+                if echo_report.lockin_active
+                else set(text_turn_ids)
+            )
+            # Precompute which older turns have at least one non-echoing text bubble
+            turn_has_non_echo_text: dict[int, bool] = {}
+            if echo_report.locked_opener:
+                for tid, idxs in turn_text_indices.items():
+                    turn_has_non_echo_text[tid] = any(
+                        not leading_clean_segment(recent[i].text).startswith(echo_report.locked_opener)
+                        for i in idxs
+                    )
+
             lines: list[str] = [f"与{cp}的 QQ 私聊近期真实记录（北京时间，此处发出的 messages 仅发送给{cp}）："]
             prev_dt: datetime | None = None
             prev_speaker: str | None = None
+            prev_self_norm_text: str = ""
+            prev_self_text_at: datetime | None = None
+            prev_line_was_old_self_recall: bool = False
+            folded_echo_turns_emitted: set[int] = set()
             total = len(recent)
             msg_by_pid = {m.platform_msg_id: m for m in recent if m.platform_msg_id}
             for idx, m in enumerate(recent):
                 local = m.at.astimezone(SHANGHAI_TZ)
+                if m.speaker != "self":
+                    prev_self_norm_text = ""
+                    prev_self_text_at = None
+                    prev_line_was_old_self_recall = False
+                else:
+                    tid = turn_id_by_idx.get(idx, -1)
+                    # Collapse stale trailing own sticker lines outside the newest 6 messages
+                    # when the same turn already has text (prevents sticker-spam few-shot pull).
+                    if (
+                        m.modality == "sticker"
+                        and not m.recalled
+                        and (total - idx) > 6
+                        and bool(turn_text_indices.get(tid))
+                    ):
+                        continue
+                    # Collapse exact consecutive duplicate own text bubbles within 3 min
+                    if m.modality == "text" and not m.recalled:
+                        norm_txt = m.text.strip().rstrip("。！？!?…~～ ")
+                        if (
+                            norm_txt
+                            and norm_txt == prev_self_norm_text
+                            and prev_self_text_at is not None
+                            and (local - prev_self_text_at).total_seconds() <= 180.0
+                        ):
+                            continue
+
+                who = "我" if m.speaker == "self" else self.config.counterpart_name
+                body = m.text
+                is_old_self_recall = False
+
+                if m.recalled:
+                    if m.speaker == "self":
+                        is_echo_recall = bool(
+                            echo_report.locked_opener
+                            and leading_clean_segment(m.text).startswith(echo_report.locked_opener)
+                        )
+                        if (total - idx) <= 3 and m.modality == "text" and not is_echo_recall:
+                            body = f"[撤回了自己刚发的一条消息：“{m.text}”]"
+                        else:
+                            if prev_line_was_old_self_recall:
+                                continue
+                            body = "[撤回了自己的一条旧消息]"
+                            is_old_self_recall = True
+                    else:
+                        body = (
+                            f"[撤回了一条消息，撤回前我刚瞥见是：“{m.text}”]"
+                            if m.seen_before_recall
+                            else "[撤回了一条消息，我没来得及看清内容]"
+                        )
+                elif m.speaker == "self" and m.modality == "text":
+                    tid = turn_id_by_idx.get(idx, -1)
+                    # Physical Fuzzy-Trace working-memory attenuation when statistical self-echo
+                    # lock-in is active: starve induction heads of older repeated openers while
+                    # keeping 100% of user messages & non-echoing substantive replies intact.
+                    if (
+                        echo_report.locked_opener
+                        and tid not in keep_verbatim_turn_ids
+                        and leading_clean_segment(body).startswith(echo_report.locked_opener)
+                    ):
+                        if turn_has_non_echo_text.get(tid, False):
+                            continue
+                        if tid in folded_echo_turns_emitted:
+                            continue
+                        folded_echo_turns_emitted.add(tid)
+                        body = "[此前已回复过一句（起手句式重复，原句已折叠）]"
+                    elif (
+                        echo_report.repetition.attenuation_active
+                        and tid not in keep_verbatim_turn_ids
+                        and len(body) > 32
+                    ):
+                        body = body[:28] + "…"
+                    elif (total - idx) > 10 and len(body) > 48:
+                        body = body[:44] + "…"
+
                 if prev_dt is not None:
                     gap = self._format_gap(prev_dt, local)
                     if gap:
@@ -556,18 +680,11 @@ class QQChannelPlugin:
                         lines.append(gap)
                 prev_dt = local
                 prev_speaker = m.speaker
+                prev_line_was_old_self_recall = is_old_self_recall
+                if m.speaker == "self" and m.modality == "text" and not m.recalled:
+                    prev_self_norm_text = m.text.strip().rstrip("。！？!?…~～ ")
+                    prev_self_text_at = local
                 stamp = local.strftime("%m-%d %H:%M")
-                who = "我" if m.speaker == "self" else self.config.counterpart_name
-                body = m.text
-                # Fuzzy-Trace hygiene: gently fold very old own bubbles to prevent self-echo
-                if m.speaker == "self" and (total - idx) > 10 and len(body) > 48:
-                    body = body[:44] + "…"
-                if m.recalled:
-                    body = (
-                        f"[撤回了一条消息，撤回前我刚瞥见是：“{m.text}”]"
-                        if m.seen_before_recall
-                        else "[撤回了一条消息，我没来得及看清内容]"
-                    )
                 reply_hint = ""
                 if m.reply_to_msg_id and not m.recalled:
                     ref = msg_by_pid.get(m.reply_to_msg_id)

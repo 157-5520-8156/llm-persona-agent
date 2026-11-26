@@ -667,19 +667,52 @@ class MindCore:
 
     def _measure_self_repetition_cue(self) -> str | None:
         cues: list[str] = []
-        own_msgs = self.store.recent_own_messages(limit=12)
+        recent_all = self.store.recent_messages(limit=24)
+        own_msgs = [m for m in recent_all if m.speaker == "self"]
         if any(m.modality == "sticker" and not m.recalled for m in own_msgs[-4:]):
             cues.append("刚刚已经发过表情包了，这轮只打字更自然，不必每轮都配图")
         try:
             from companion_daemon.world_v2.character_interior.fuzzy_trace_hygiene import (
-                measure_self_repetition,
+                detect_opener_and_phrase_lockin,
+                leading_clean_segment,
             )
 
-            own_lines = [m.text for m in own_msgs if m.modality == "text" and m.text.strip()]
-            if own_lines:
-                report = measure_self_repetition(own_lines)
-                if report.attenuation_level >= 0.45:
-                    cues.append("最近几轮自己的句式和开头有点重复，随手换种自然说法就行")
+            # Segment recent own turns (reset on user reply or >3m gap) so multi-bubble turns
+            # never dilute statistical detection of a locked-in first-bubble opener.
+            turn_openers: list[str] = []
+            own_texts: list[str] = []
+            cur_turn_recorded = False
+            last_self_at: datetime | None = None
+            for m in recent_all:
+                if m.speaker != "self":
+                    last_self_at = None
+                    cur_turn_recorded = False
+                    continue
+                if last_self_at is None or (m.at - last_self_at).total_seconds() > 180.0:
+                    cur_turn_recorded = False
+                last_self_at = m.at
+                if m.modality == "text" and not m.recalled and m.text.strip():
+                    txt = m.text.strip()
+                    own_texts.append(txt)
+                    if not cur_turn_recorded and len(leading_clean_segment(txt)) >= 2:
+                        turn_openers.append(txt)
+                        cur_turn_recorded = True
+
+            if turn_openers or own_texts:
+                lockin = detect_opener_and_phrase_lockin(turn_openers, own_texts)
+                if lockin.locked_opener:
+                    cues.append(
+                        f"最近 {lockin.turn_window_size} 轮里有 {lockin.locked_hits} 轮都用"
+                        f"「{lockin.locked_opener}……」起头，已经卡在重复句式里了；"
+                        f"这轮开口务必换完全不同的自然起手和说法，不要再用「{lockin.locked_opener}」开头"
+                    )
+                elif lockin.repeated_bigrams:
+                    bgs = "、".join(f"「{bg}」" for bg in lockin.repeated_bigrams[:2])
+                    cues.append(
+                        f"最近几轮自己的用词和句式明显重复（多次出现{bgs}），这轮自然换种说法和节奏"
+                    )
+                elif lockin.repetition.attenuation_active:
+                    cues.append("最近几轮自己的句式和开头有点重复，这轮自然换种说法和起手")
         except Exception:
             pass
         if not cues:
@@ -878,15 +911,17 @@ class MindCore:
         if texture_cue:
             mem_lines.append(texture_cue)
 
-        rep_cue = self._measure_self_repetition_cue()
-        if rep_cue:
-            mem_lines.append(rep_cue)
-
         if mem_lines:
             sections.append("【记忆与心智边界】\n" + "\n\n".join(mem_lines))
 
         if (qq_feed_block or "").strip():
             sections.append(f"【手机 QQ 感官窗口】\n{qq_feed_block.strip()}")
+
+        # Place factual self-echo / sticker cadence awareness RIGHT AFTER the QQ feed
+        # (highest-recency slot before generation) so it overrides in-context induction heads.
+        rep_cue = self._measure_self_repetition_cue()
+        if rep_cue:
+            sections.append(rep_cue)
 
         if (web_search_result or "").strip():
             sections.append(

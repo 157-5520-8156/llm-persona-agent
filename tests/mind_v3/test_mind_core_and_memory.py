@@ -1633,4 +1633,128 @@ async def test_anti_self_pollution_gates_consolidation_routine_bookkeep_undercur
         store.close()
 
 
+@pytest.mark.asyncio
+async def test_vocabulary_free_self_echo_lockin_detection_feed_folding_and_recency_cue() -> None:
+    """Verify vocabulary-free opener/phrase lock-in detection, Fuzzy-Trace feed folding,
+    own-recall hygiene, and post-QQ-feed recency placement across arbitrary repeated stems."""
+    from companion_daemon.mind_v3.channel_qq import QQChannelPlugin
+    from companion_daemon.mind_v3.media_plugin import MediaPlugin
+    from companion_daemon.world_v2.character_interior.fuzzy_trace_hygiene import (
+        detect_opener_and_phrase_lockin,
+    )
+
+    # 1. Zero false positives on normal varied chat (even with 3/6 turns starting with common "我")
+    normal = detect_opener_and_phrase_lockin(
+        [
+            "我刚在食堂买到最后一份糖醋里脊",
+            "你今天论文写到哪儿了",
+            "我看外面好像起风了",
+            "行吧那你先忙",
+            "刚路过丽娃河看见一只胖橘",
+            "我晚点去书店拿书",
+        ]
+    )
+    assert normal.locked_opener == ""
+    assert normal.lockin_active is False
+
+    # 2. Catches arbitrary repeated openers on Turn 3 (zero hardcoded vocabulary!)
+    r_shui = detect_opener_and_phrase_lockin(["谁不理你了。", "谁听你倒苦水了。", "谁恨你了"])
+    assert r_shui.locked_opener == "谁"
+    assert r_shui.locked_hits == 3
+    assert r_shui.lockin_active is True
+
+    r_ganma = detect_opener_and_phrase_lockin(["干嘛这么说", "干嘛又熬夜", "干嘛突然道歉"])
+    assert r_ganma.locked_opener == "干嘛"
+    assert r_ganma.locked_hits == 3
+
+    r_wocai = detect_opener_and_phrase_lockin(["我刚吃饭", "我才没有生气", "我才不想管", "我才懒得理"])
+    assert r_wocai.locked_opener == "我才"
+    assert r_wocai.locked_hits == 3
+
+    r_3char = detect_opener_and_phrase_lockin(["才没有生气", "才没有装可怜", "才没有不理你"])
+    assert r_3char.locked_opener == "才没有"
+    assert r_3char.locked_hits == 3
+
+    # 3. End-to-end QQ feed Fuzzy-Trace folding + own-recall hygiene + post-QQ recency cue
+    cfg = _make_config()
+    store = MindV3Store(":memory:")
+    try:
+        media = MediaPlugin(cfg, store)
+        qq = QQChannelPlugin(cfg, store, media, pacing_enabled=False)
+        t0 = _cst(2026, 11, 26, 20, 19)
+
+        # Simulate a 5-turn opener lock-in + duplicate bubble + stale stickers + old own recall
+        seq = [
+            ("user", "不要不理我好不好", "text", False, 0),
+            ("self", "谁不理你了", "text", False, 2),
+            ("self", "[表情包:meme:cat_wronged]", "sticker", False, 3),
+            ("user", "你很恨我吗", "text", False, 30),
+            ("self", "谁恨你了", "text", False, 32),
+            ("self", "少自作多情", "text", False, 34),
+            ("self", "少自作多情", "text", False, 50),  # consecutive duplicate bubble
+            ("self", "[表情包:meme:cat_question]", "sticker", False, 52),
+            ("user", "不要把我丢掉", "text", False, 90),
+            ("self", "谁要把你丢掉了", "text", False, 92),
+            ("self", "谁装可怜了", "text", True, 110),  # old own recalled message
+            ("user", "好啦对不起嘛", "text", False, 300),
+            ("self", "谁要你道歉了", "text", False, 305),
+            ("user", "所以你希望我怎么样", "text", False, 360),
+            ("self", "谁希望你怎么样了", "text", False, 365),
+            ("self", "你自己看着办呗", "text", False, 368),
+        ]
+        for spk, txt, mod, rec, off_s in seq:
+            store.add_message(
+                ChatMessage(
+                    id=None,
+                    speaker=spk,
+                    text=txt,
+                    at=t0 + timedelta(seconds=off_s),
+                    modality=mod,
+                    recalled=rec,
+                    seen_before_recall=True,
+                )
+            )
+
+        feed = qq.render_sensory_feed(t0 + timedelta(seconds=380), is_inbound=True)
+        # 100% of user lines preserved verbatim
+        for u_txt in ("不要不理我好不好", "你很恨我吗", "不要把我丢掉", "好啦对不起嘛", "所以你希望我怎么样"):
+            assert u_txt in feed
+        # Older echoing openers folded (starving induction heads), newest own turn stays verbatim!
+        assert "谁不理你了" not in feed
+        assert "谁恨你了" not in feed
+        assert "谁要把你丢掉了" not in feed
+        assert "谁要你道歉了" not in feed
+        assert "起手句式重复，原句已折叠" in feed
+        assert "少自作多情" in feed
+        assert feed.count("少自作多情") == 1  # duplicate collapsed
+        assert "谁希望你怎么样了" in feed  # newest own turn kept verbatim
+        assert "你自己看着办呗" in feed
+        # Old own recall uses clean own-recall wording without stale verbatim echo or "瞥见"
+        assert "撤回了自己的一条旧消息" in feed
+        assert "谁装可怜了" not in feed
+        assert "瞥见" not in feed
+        # Stale trailing stickers outside newest 6 messages collapsed
+        assert "cat_wronged" not in feed
+        assert "cat_question" not in feed
+
+        # MindCore places exact statistical opener cue RIGHT AFTER 【手机 QQ 感官窗口】!
+        river = MemoryRiver(cfg, store)
+        mind = MindCore(cfg, store, river, FakeLLMClient([]))  # type: ignore[arg-type]
+        prompt = await mind._build_sensory_prompt(
+            now_cst=t0 + timedelta(seconds=380),
+            wakeup_kind="inbound_qq",
+            world_block="在食堂吃晚饭。",
+            qq_feed_block=feed,
+            query_hint="本来今天挺不开心的",
+        )
+        qq_pos = prompt.index("【手机 QQ 感官窗口】")
+        cue_pos = prompt.index("客观自我觉察")
+        wake_pos = prompt.index("【此刻唤醒情境】")
+        assert qq_pos < cue_pos < wake_pos
+        assert "不要再用「谁」开头" in prompt
+    finally:
+        store.close()
+
+
+
 

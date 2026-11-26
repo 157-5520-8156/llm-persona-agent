@@ -402,6 +402,130 @@ def measure_self_repetition(companion_texts: Sequence[str]) -> SelfRepetitionRep
     )
 
 
+# Universal Mandarin pronouns/deictics/interjections/connectives that naturally open many
+# unrelated chat turns; they require a higher 4/6 single-char threshold before triggering
+# single-character opener lock-in (2-char stems like "我才"/"好吧" still trigger at 3/6).
+_COMMON_SINGLE_CHAR_OPENERS = frozenset(
+    "我你他她这那嗯啊哦哈好行对是不就其但可所也再刚现真"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class SelfOpenerLockinReport:
+    turn_window_size: int
+    locked_opener: str
+    locked_hits: int
+    repeated_bigrams: tuple[str, ...]
+    repetition: SelfRepetitionReport
+    lockin_active: bool
+    severe: bool
+    keep_verbatim_turns: int
+
+
+def leading_clean_segment(raw: str) -> str:
+    """Return the leading CJK/alphanumeric run of a cleaned utterance (empty if media/punct only)."""
+    body = _clean_utterance_for_repetition(raw)
+    if not body:
+        return ""
+    segs = _CLEAN_SEGMENT_RE.findall(body)
+    return segs[0] if segs else ""
+
+
+def detect_opener_and_phrase_lockin(
+    turn_openers: Sequence[str],
+    recent_bubbles: Sequence[str] | None = None,
+) -> SelfOpenerLockinReport:
+    """Pure statistical, vocabulary-free detector for turn-opener & phrase lock-in.
+
+    Operates on turn-opening utterances (so 2nd bubbles in multi-bubble turns never dilute
+    a locked-in 1st-bubble opener) plus recent unique bubbles for 2-gram repetition.
+    Contains ZERO hardcoded vocabulary or ban-words.
+    """
+    cleaned_openers = [
+        seg
+        for raw in turn_openers
+        for seg in (leading_clean_segment(raw),)
+        if len(seg) >= 2
+    ]
+    window = cleaned_openers[-6:]
+    w_len = len(window)
+
+    # Deduplicate adjacent identical bubbles before scoring general lexical repetition
+    raw_bubbles = list(recent_bubbles) if recent_bubbles is not None else list(turn_openers)
+    cleaned_bubbles: list[str] = []
+    for raw in raw_bubbles:
+        body = _clean_utterance_for_repetition(raw)
+        if not body:
+            continue
+        if cleaned_bubbles and cleaned_bubbles[-1] == body:
+            continue
+        cleaned_bubbles.append(body)
+
+    rep = measure_self_repetition(cleaned_bubbles)
+
+    locked_opener = ""
+    locked_hits = 0
+    if w_len >= 3:
+        c1: Counter[str] = Counter()
+        c2: Counter[str] = Counter()
+        c3: Counter[str] = Counter()
+        for seg in window:
+            c1[seg[0]] += 1
+            c2[seg[:2]] += 1
+            if len(seg) >= 3:
+                c3[seg[:3]] += 1
+
+        top1, cnt1 = c1.most_common(1)[0]
+        top2, cnt2 = c2.most_common(1)[0]
+        top3, cnt3 = c3.most_common(1)[0] if c3 else ("", 0)
+
+        top1_qualifies = (cnt1 >= 4) or (
+            cnt1 >= 3 and top1 not in _COMMON_SINGLE_CHAR_OPENERS
+        )
+        top2_qualifies = cnt2 >= 3
+        top3_qualifies = bool(top3) and cnt3 >= 3
+
+        if top3_qualifies and cnt3 == cnt2 and (not top1_qualifies or cnt3 == cnt1):
+            locked_opener, locked_hits = top3, cnt3
+        elif top2_qualifies and (
+            not top1_qualifies
+            or top1 in _COMMON_SINGLE_CHAR_OPENERS
+            or cnt2 == cnt1
+        ):
+            locked_opener, locked_hits = top2, cnt2
+        elif top1_qualifies:
+            locked_opener, locked_hits = top1, cnt1
+
+    # Detect statistically over-represented content 2-grams across recent bubbles (>=3 bubbles)
+    bg_counter: Counter[str] = Counter()
+    for body in cleaned_bubbles[-10:]:
+        seen_bg: set[str] = set()
+        for bg in _content_bigrams(body):
+            if bg[0] in _CORE_GRAMMAR_CHARS and bg[1] in _CORE_GRAMMAR_CHARS:
+                continue
+            if locked_opener and bg.startswith(locked_opener):
+                continue
+            seen_bg.add(bg)
+        for bg in seen_bg:
+            bg_counter[bg] += 1
+    repeated_bgs = tuple(bg for bg, cnt in bg_counter.most_common(3) if cnt >= 3)
+
+    lockin_active = bool(locked_opener) or rep.attenuation_active or bool(repeated_bgs)
+    severe = (locked_hits >= 4) or (rep.attenuation_level >= 0.55)
+    keep_turns = 1 if severe else 2
+
+    return SelfOpenerLockinReport(
+        turn_window_size=w_len,
+        locked_opener=locked_opener,
+        locked_hits=locked_hits,
+        repeated_bigrams=repeated_bgs,
+        repetition=rep,
+        lockin_active=lockin_active,
+        severe=severe,
+        keep_verbatim_turns=keep_turns,
+    )
+
+
 def apply_fuzzy_trace_live_window(
     live_lines: Sequence[str],
     *,
