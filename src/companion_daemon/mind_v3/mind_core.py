@@ -131,7 +131,7 @@ _PLAIN_TAGS_FORMAT_TEMPLATE = """【输出方式（纯中文自然表达，禁�
 - [语音] 发给{counterpart_name}的语音口语内容（懒得打字或更适合发语音时填；用语音说完的别在<说>里重复）
 - [表情包] 表情包名称（克制使用：绝大多数回合只打字不发表情包，绝不要连续几轮每句都附带表情包，吵架闹别扭时也别动不动配猫猫图；只在偶尔真想抛一张收尾或缓和气氛时写，常用如 摊会儿/猫猫探头/无语沉默/得意偷笑/举锤敲打/猫猫问号/哼/行叭/忍住不哭/墙角沮丧/送你花花）
 - [贴表情] 给{counterpart_name}最新消息贴表情（赞/笑哭/爱心）
-- [拍照] 随手拍一张真实生活照给{counterpart_name}的场景与画面感描述（可拍食物/风景/手/自拍/对镜拍；独处时必为自己手持或对镜拍，无第三方偷拍感）
+- [拍照] 随手拍一张真实生活照给{counterpart_name}的场景与画面感描述（克制使用：普通闲聊绝大多数时候只打字不拍照，只在偶尔真想随手拍给他看或对方要看时写；可拍食物/风景/手/自拍/对镜拍；独处时必为自己手持或对镜拍，无第三方偷拍感）
 - [联网查] 想立刻查现实公开信息的关键词（如影讯/营业时间/天气/书名/冷知识，查完立刻递回给你再决定怎么说）
 - [拍一拍] 是
 - [撤回上一条] 是
@@ -691,7 +691,7 @@ class MindCore:
             return 0.0
         return max(0.0, (now_cst - prior[-1].at).total_seconds() / 3600.0)
 
-    def _measure_self_repetition_cue(self) -> str | None:
+    def _measure_self_repetition_cue(self, *, now: datetime | None = None) -> str | None:
         cues: list[str] = []
         recent_all = self.store.recent_messages(limit=24)
         own_msgs = [m for m in recent_all if m.speaker == "self"]
@@ -744,7 +744,7 @@ class MindCore:
         try:
             from .outreach_governor import OutreachGovernor
 
-            tool_notes = OutreachGovernor(self.store).factual_tool_mirror()
+            tool_notes = OutreachGovernor(self.store).factual_tool_mirror(now=now)
             cues.extend(tool_notes)
         except Exception:
             pass
@@ -983,7 +983,7 @@ class MindCore:
 
         # Place factual self-echo / sticker cadence awareness RIGHT AFTER the QQ feed
         # (highest-recency slot before generation) so it overrides in-context induction heads.
-        rep_cue = self._measure_self_repetition_cue()
+        rep_cue = self._measure_self_repetition_cue(now=now_cst)
         if rep_cue:
             sections.append(rep_cue)
 

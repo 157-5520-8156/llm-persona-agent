@@ -404,26 +404,54 @@ class OutreachGovernor:
         state["recent_turn_tools"] = seq[-8:]
         self._save(state, at=now_cst)
 
-    def factual_tool_mirror(self) -> list[str]:
-        """Return pure neutral factual notes ONLY when an expressive toy repeated in 2+ consecutive turns.
+    def factual_tool_mirror(self, *, now: datetime | None = None) -> list[str]:
+        """Return pure neutral factual notes when an expressive toy repeated recently.
 
-        Never prescribes or forbids — simply gives objective self-awareness when she's over-using a toy.
+        Never prescribes or forbids — simply gives objective self-awareness when she's over-using a toy
+        (especially heavy/rare media like live photos or consecutive pokes/voices/reactions).
         """
+        now_cst = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
         state = self._load()
-        raw_seq = state.get("recent_turn_tools")
-        if not isinstance(raw_seq, list) or len(raw_seq) < 2:
-            return []
-        last2 = [set(x) for x in raw_seq[-2:] if isinstance(x, list)]
-        if len(last2) < 2:
-            return []
-        repeated = last2[0] & last2[1]
         notes: list[str] = []
-        # Skip sticker here because MindCore already has a dedicated 4-msg sticker recency check;
-        # surface neutral facts for other rare expressive toys if used 2 turns in a row.
-        for tool in ("poke", "react_emoji", "micro_followup", "recall"):
-            if tool in repeated:
-                label = _TOOL_LABELS_ZH.get(tool, tool)
-                notes.append(f"最近连续两轮都用了「{label}」")
+        noted_photo = False
+
+        raw_seq = state.get("recent_turn_tools")
+        if isinstance(raw_seq, list) and len(raw_seq) >= 2:
+            last2 = [set(x) for x in raw_seq[-2:] if isinstance(x, list)]
+            if len(last2) >= 2:
+                repeated = last2[0] & last2[1]
+                # Skip sticker here because MindCore already has a dedicated 4-msg sticker recency check;
+                # surface neutral facts for other expressive toys if used 2 turns in a row.
+                for tool in ("poke", "react_emoji", "micro_followup", "recall", "voice", "photo"):
+                    if tool in repeated:
+                        label = _TOOL_LABELS_ZH.get(tool, tool)
+                        notes.append(f"最近连续两轮都用了「{label}」")
+                        if tool == "photo":
+                            noted_photo = True
+
+        # Pure factual recency mirror for live photos (heaviest real-life gesture; avoids back-to-back photo bursts
+        # without ever blocking her if she genuinely wants to snap another photo).
+        if not noted_photo:
+            events = self._prune_tool_events(state, now_cst)
+            photo_times: list[datetime] = []
+            for item in events:
+                if item.get("tool") != "photo":
+                    continue
+                at = to_shanghai(item.get("at"))
+                if at is not None and at <= now_cst:
+                    photo_times.append(at)
+            recent_3h = [t for t in photo_times if (now_cst - t).total_seconds() <= 3.0 * 3600.0]
+            if recent_3h:
+                latest_photo = max(recent_3h)
+                mins_ago = int(max(0.0, (now_cst - latest_photo).total_seconds()) // 60)
+                if mins_ago <= 45:
+                    notes.append(
+                        f"大约 {max(1, mins_ago)} 分钟前刚刚发过一张随手拍"
+                        f"（最近 3 小时已发 {len(recent_3h)} 张）"
+                    )
+                elif len(recent_3h) >= 2:
+                    notes.append(f"最近 3 小时已经发过 {len(recent_3h)} 张随手拍")
+
         return notes
 
     # -------------------- Single-Slot Pending Wake Absorption --------------------

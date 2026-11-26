@@ -499,16 +499,17 @@ class MindV3Runtime:
                 now=turn_now,
                 bubble_cadence=str(getattr(self.qq, "last_bubble_cadence", "")),
             )
-            if self._ingress_epoch == turn_epoch:
-                self._sync_shared_events_from_outbound(action)
-            elif delivered:
-                sent_bubbles = [
-                    item.split(":", 2)[2]
-                    for item in delivered
-                    if item.startswith("message:") and item.count(":") >= 2
-                ]
-                if sent_bubbles:
-                    self._sync_shared_events_from_outbound(MindAction(messages=sent_bubbles))
+            if delivered:
+                if self._ingress_epoch == turn_epoch:
+                    self._sync_shared_events_from_outbound(action)
+                else:
+                    sent_bubbles = [
+                        item.split(":", 2)[2]
+                        for item in delivered
+                        if item.startswith("message:") and item.count(":") >= 2
+                    ]
+                    if sent_bubbles:
+                        self._sync_shared_events_from_outbound(MindAction(messages=sent_bubbles))
             await self._reconcile_world_from_action(action, now=turn_now)
             self._record_turn_studio(
                 at=turn_now,
@@ -592,14 +593,12 @@ class MindV3Runtime:
                     now=turn_now,
                     bubble_cadence=str(getattr(self.qq, "last_bubble_cadence", "")),
                 )
-                self._sync_shared_events_from_outbound(action)
+                if delivered:
+                    self._sync_shared_events_from_outbound(action)
 
-            spoke_qq = bool(
-                action.messages
-                or action.voice_text
-                or action.sticker
-                or action.photo_scene
-                or action.poke
+            spoke_qq = any(
+                str(d).startswith(("message:", "voice:", "sticker:", "photo:")) or d == "poke"
+                for d in delivered
             )
             self.governor.record_wakeup_outcome(
                 wakeup_kind=wakeup_kind,
