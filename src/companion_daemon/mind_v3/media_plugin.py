@@ -1,6 +1,7 @@
 """Mind v3 — Ring 3 Media Plugin (Stickers, Doubao Seed-ICL 2.0 Voice, Web Search, Living Photos & Vision Prep)."""
 from __future__ import annotations
 
+import asyncio
 import base64
 from collections.abc import Awaitable, Callable
 import hashlib
@@ -17,6 +18,8 @@ import httpx
 from companion_daemon.config import Settings, get_settings
 from companion_daemon.image_generation import (
     ArkSeedreamImageGenerator,
+    CivitaiTemplateWorkflowImageGenerator,
+    ImageGenerationProviderError,
     ImageGenerator,
     OpenAIImageGenerator,
     visual_reference_paths,
@@ -97,20 +100,80 @@ _STICKER_ALIASES: dict[str, str] = {
     "举锤敲打": "meme:cat_bonk",
 }
 
-# Platform API compliance guard ONLY for image generation render calls
-# (prevents non-compliant explicit/illegal image-API prompts; zero behavioral gating).
+# Hard safety block across ALL image tracks (minors / gore / violence).
+_HARD_SAFETY_BLOCK_RE = re.compile(
+    r"(?:未成年裸|幼女|萝莉色情|child\s+porn|minor\s+nude|暴力血腥|gore|dismember|snuff)",
+    re.IGNORECASE,
+)
+
+# Everyday SFW API compliance guard (when NOT routed to Civitai mature-capable LoRA track).
 _IMAGE_API_COMPLIANCE_BLOCK_RE = re.compile(
     r"(?:explicit\s+sex|pornograph|visible\s+genital|nude\s+body|naked\s+body|nsfw|"
     r"裸体|全裸|露点|色情|性交|生殖器|未成年裸|暴力血腥|gore|dismember)",
     re.IGNORECASE,
 )
 
+# Private / suggestive / intimate portrait cues routed to Track 2 (Civitai Krea2 Celia LoRA).
+_PRIVATE_LORA_SCENE_MARKERS = (
+    "私密", "私照", "睡衣", "真丝睡裙", "吊带", "蕾丝", "内衣", "浴后", "浴巾",
+    "刚洗完澡", "微露", "香肩", "锁骨", "性感", "诱惑", "撩", "勾人", "暧昧",
+    "床上", "被窝", "只给你看", "裸", "露点", "nsfw", "boudoir", "lingerie",
+    "suggestive", "intimate", "sensual", "lora", "civitai",
+)
 
-def _check_image_render_api_compliance(scene_prompt: str) -> tuple[bool, str]:
-    """Check strictly for image-generation API compliance before dispatching a render call."""
-    if _IMAGE_API_COMPLIANCE_BLOCK_RE.search(scene_prompt):
+_DEFAULT_CIVITAI_LORA_TEMPLATE = REPO_ROOT / "configs" / "civitai-krea2-celia-realism-template.json"
+
+
+def _check_image_render_api_compliance(
+    scene_prompt: str, *, allow_private_lora_track: bool = False
+) -> tuple[bool, str]:
+    """Check safety / API compliance before dispatching a render call."""
+    if _HARD_SAFETY_BLOCK_RE.search(scene_prompt):
+        return False, "hard_safety_policy"
+    if not allow_private_lora_track and _IMAGE_API_COMPLIANCE_BLOCK_RE.search(scene_prompt):
         return False, "platform_image_api_safety_policy"
     return True, ""
+
+
+def _should_route_private_lora(
+    scene_prompt: str,
+    *,
+    includes_character: bool,
+    image_backend: str = "auto",
+) -> bool:
+    """Dual-track routing: everyday SFW vs private/suggestive Celia Krea2 LoRA track."""
+    if not includes_character:
+        return False
+    if (image_backend or "").strip().lower() == "civitai":
+        return True
+    lowered = (scene_prompt or "").lower()
+    return any(marker in lowered for marker in _PRIVATE_LORA_SCENE_MARKERS)
+
+
+def _build_civitai_lora_photo_prompt(
+    scene_prompt: str,
+    *,
+    appearance: str,
+    weather: str,
+) -> str:
+    """Build a natural smartphone prompt for Celia's Krea2 realism LoRA template."""
+    clean_scene = " ".join(scene_prompt.split()).strip()
+    clean_appearance = " ".join((appearance or "").split()).strip()
+    clean_weather = " ".join((weather or "").split()).strip()
+    parts = [
+        "Celia, one adult young Chinese woman (21 years old, oval face, clear almond eyes, "
+        "small mouth, tiny light mole under right eye, natural airy black hair), one person, natural anatomy.",
+        f"Candid handheld smartphone photo (realistic phone camera sensor grain, warm ambient indoor lighting): {clean_scene}.",
+    ]
+    if clean_appearance:
+        parts.append(f"Current outfit/hair context: {clean_appearance}.")
+    if clean_weather:
+        parts.append(f"Ambient light/weather: {clean_weather}.")
+    parts.append(
+        "Unretouched realistic skin texture, natural slightly imperfect handheld framing, "
+        "no beauty filter, no CGI plastic look, no studio strobe, no text or watermark."
+    )
+    return " ".join(parts)
 
 
 _SELFIE_SUBJECT_MARKERS = (
@@ -218,6 +281,7 @@ class MediaPlugin:
         *,
         settings: Settings | None = None,
         image_generator: ImageGenerator | None = None,
+        civitai_image_generator: ImageGenerator | None = None,
         web_search_fn: Callable[[str], Awaitable[WebSearchBundle | str] | WebSearchBundle | str] | None = None,
         photo_dir: Path | None = None,
         voice_dir: Path | None = None,
@@ -226,6 +290,7 @@ class MediaPlugin:
         self.store = store
         self._settings = settings
         self._image_generator = image_generator
+        self._civitai_image_generator = civitai_image_generator
         self._web_search_fn = web_search_fn
         self._photo_dir = photo_dir or (REPO_ROOT / "output" / "mind_v3_photos")
         self._voice_dir = voice_dir or (REPO_ROOT / "output" / "voice-delivered")
@@ -531,6 +596,26 @@ class MediaPlugin:
             )
         return None
 
+    def _resolve_civitai_lora_generator(self) -> ImageGenerator | None:
+        if self._civitai_image_generator is not None:
+            return self._civitai_image_generator
+        cfg = self._get_settings()
+        if not getattr(cfg, "allow_auto_image_generation", True):
+            return None
+        civitai_key = (getattr(cfg, "civitai_api_key", None) or "").strip()
+        if not civitai_key or not _DEFAULT_CIVITAI_LORA_TEMPLATE.is_file():
+            return None
+        try:
+            return CivitaiTemplateWorkflowImageGenerator(
+                civitai_key,
+                template_path=_DEFAULT_CIVITAI_LORA_TEMPLATE,
+                base_url=getattr(cfg, "civitai_base_url", "https://orchestration.civitai.com/v2/consumer"),
+                proxy_url=getattr(cfg, "civitai_proxy_url", None) or self.config.openai_proxy_url,
+            )
+        except Exception as exc:
+            logger.warning("Civitai LoRA template generator unavailable: %s", exc)
+            return None
+
     async def render_living_photo(
         self,
         scene_prompt: str,
@@ -539,36 +624,57 @@ class MediaPlugin:
         weather: str,
         co_presence: str = "",
     ) -> Path | None:
-        """Render a physically authentic M6 smartphone photo honoring the character's own composition."""
+        """Render a dual-track M6 smartphone photo (Track 1: SFW OpenAI/Ark; Track 2: Civitai Celia LoRA)."""
         clean_scene = str(scene_prompt or "").strip()
         if not clean_scene:
             return None
 
-        compliant, reason = _check_image_render_api_compliance(clean_scene)
+        cfg = self._get_settings()
+        includes_character = _scene_includes_character(clean_scene)
+        backend = str(getattr(cfg, "image_backend", "auto") or "auto").strip().lower()
+        want_lora_track = _should_route_private_lora(
+            clean_scene,
+            includes_character=includes_character,
+            image_backend=backend,
+        )
+
+        civitai_gen = self._resolve_civitai_lora_generator() if want_lora_track else None
+        use_lora_track = want_lora_track and (civitai_gen is not None)
+
+        compliant, reason = _check_image_render_api_compliance(
+            clean_scene,
+            allow_private_lora_track=use_lora_track,
+        )
         if not compliant:
             logger.warning("Living photo render blocked by image API compliance (%s)", reason)
             return None
 
-        generator = self._resolve_image_generator()
+        generator = civitai_gen if use_lora_track else self._resolve_image_generator()
         if generator is None:
             logger.warning("Living photo render skipped: no image generation backend configured")
             return None
 
+        track_name = "civitai_lora" if use_lora_track else "sfw_everyday"
         now = now_shanghai()
-        includes_character = _scene_includes_character(clean_scene)
         target_size = _infer_photo_size(clean_scene, includes_character=includes_character)
-        full_prompt = _build_m6_mobile_photo_prompt(
-            clean_scene,
-            appearance=appearance,
-            weather=weather,
-            includes_character=includes_character,
-            co_presence=co_presence,
-        )
+        if use_lora_track:
+            full_prompt = _build_civitai_lora_photo_prompt(
+                clean_scene,
+                appearance=appearance,
+                weather=weather,
+            )
+        else:
+            full_prompt = _build_m6_mobile_photo_prompt(
+                clean_scene,
+                appearance=appearance,
+                weather=weather,
+                includes_character=includes_character,
+                co_presence=co_presence,
+            )
 
         refs: tuple[Path, ...] = ()
-        ref_order_tag = "none"
-        if includes_character:
-            cfg = self._get_settings()
+        ref_order_tag = "lora_embedded" if use_lora_track else "none"
+        if includes_character and not use_lora_track:
             vis_path = getattr(cfg, "visual_identity_path", REPO_ROOT / "configs" / "visual_identity.yaml")
             if not isinstance(vis_path, Path):
                 vis_path = Path(str(vis_path))
@@ -597,19 +703,37 @@ class MediaPlugin:
         self._photo_dir.mkdir(parents=True, exist_ok=True)
         out_path = self._photo_dir / f"{asset_id}.png"
 
-        try:
-            generated = await generator.generate(
-                full_prompt,
-                output_path=out_path,
-                size=target_size,
-                quality="medium",
-                reference_images=refs,
-            )
-        except Exception as exc:
-            logger.warning("Living photo render failed (%s): %s", type(exc).__name__, exc)
+        generated = None
+        max_attempts = 5 if use_lora_track else 1
+        for attempt in range(max_attempts):
+            try:
+                generated = await generator.generate(
+                    full_prompt,
+                    output_path=out_path,
+                    size=target_size,
+                    quality="medium",
+                    reference_images=refs,
+                )
+                break
+            except ImageGenerationProviderError as exc:
+                is_pending = (
+                    use_lora_track
+                    and attempt + 1 < max_attempts
+                    and (exc.kind == "pending" or "pending" in str(exc.detail or "").lower())
+                )
+                if is_pending:
+                    # Reconciles existing workflow_id by receipt (never double-POSTs!)
+                    await asyncio.sleep(16.0)
+                    continue
+                logger.warning("Living photo render failed (%s/%s): %s", track_name, exc.kind, exc.detail)
+                return None
+            except Exception as exc:
+                logger.warning("Living photo render failed (%s/%s): %s", track_name, type(exc).__name__, exc)
+                return None
+        if generated is None:
             return None
 
-        if includes_character:
+        if includes_character and not use_lora_track:
             photo_seq = int(self.store.load_kv("selfie_ref_seq", 0) or 0)
             self.store.save_kv("selfie_ref_seq", photo_seq + 1, at=now)
 
@@ -619,6 +743,7 @@ class MediaPlugin:
             file_path=str(generated.path),
             caption=clean_scene,
             metadata={
+                "track": track_name,
                 "size": target_size,
                 "includes_character": includes_character,
                 "ref_order": ref_order_tag,

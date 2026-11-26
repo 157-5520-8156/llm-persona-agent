@@ -946,3 +946,242 @@ async def test_rich_inbound_video_forward_file_and_bilibili_enrichment(tmp_path:
     assert "BV1ab411c7mD" in qq.active_shared_copresence(now + timedelta(seconds=5))
     store.close()
 
+
+@pytest.mark.asyncio
+async def test_dual_track_civitai_lora_photo_routing(tmp_path: Path) -> None:
+    """Verify Track 1 everyday SFW vs Track 2 Civitai Celia LoRA routing (including pending reconcile & hard safety block)."""
+    from companion_daemon.image_generation import GeneratedImage, ImageGenerationProviderError
+
+    cfg = _make_config(tmp_path)
+    store = MindV3Store(":memory:")
+    sfw_calls: list[str] = []
+    lora_calls: list[str] = []
+
+    class FakeSFWGen:
+        async def generate(self, prompt: str, *, output_path: Path, **_: Any) -> GeneratedImage:
+            sfw_calls.append(prompt)
+            output_path.write_bytes(b"\x89PNG\r\n\x1a\nfake-sfw")
+            return GeneratedImage(path=output_path, prompt=prompt, content_type="image/png")
+
+    class FakeCivitaiLoraGen:
+        def __init__(self) -> None:
+            self.attempts = 0
+
+        async def generate(self, prompt: str, *, output_path: Path, **_: Any) -> GeneratedImage:
+            self.attempts += 1
+            lora_calls.append(prompt)
+            if self.attempts == 1:
+                raise ImageGenerationProviderError(
+                    provider="civitai_template", kind="pending", detail="image_provider_pending:wf-1"
+                )
+            output_path.write_bytes(b"\xff\xd8\xff\xe0fake-lora-jpg")
+            return GeneratedImage(path=output_path, prompt=prompt, content_type="image/jpeg")
+
+    fake_lora = FakeCivitaiLoraGen()
+    media = MediaPlugin(
+        cfg,
+        store,
+        image_generator=FakeSFWGen(),  # type: ignore[arg-type]
+        civitai_image_generator=fake_lora,  # type: ignore[arg-type]
+        photo_dir=tmp_path / "photos",
+    )
+
+    # Patch asyncio.sleep so pending reconciliation runs instantly in test
+    orig_sleep = asyncio.sleep
+    async def _fast_sleep(_sec: float) -> None:
+        await orig_sleep(0)
+
+    import companion_daemon.mind_v3.media_plugin as mp_mod
+    mp_mod.asyncio.sleep = _fast_sleep  # type: ignore[assignment]
+    try:
+        # 1. Everyday photo -> Track 1 SFW
+        p_sfw = await media.render_living_photo(
+            "图书馆靠窗书桌前随手自拍，举着热拿铁微笑",
+            appearance="米白针织衫",
+            weather="上海晴 15°C",
+        )
+        assert p_sfw is not None and p_sfw.is_file()
+        assert len(sfw_calls) == 1 and len(lora_calls) == 0
+
+        # 2. Private/suggestive scene -> Track 2 Civitai LoRA (reconciles pending cleanly!)
+        p_lora = await media.render_living_photo(
+            "刚洗完澡穿着吊带睡衣在床边自拍，只给你看",
+            appearance="米白色真丝吊带睡裙",
+            weather="上海夜里 11°C",
+        )
+        assert p_lora is not None and p_lora.is_file()
+        assert len(lora_calls) == 2 and fake_lora.attempts == 2
+        assert "Celia" in lora_calls[0]
+
+        # 3. Hard illegal safety block ALWAYS refuses across all tracks
+        p_blocked = await media.render_living_photo(
+            "暴力血腥 gore 场面自拍",
+            appearance="",
+            weather="",
+        )
+        assert p_blocked is None
+
+        assets = store.recent_media_assets(limit=10, kind="living_photo")
+        tracks = {a["metadata"].get("track") for a in assets}
+        assert tracks == {"sfw_everyday", "civitai_lora"}
+    finally:
+        mp_mod.asyncio.sleep = orig_sleep
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_qq_startup_backfill_fresh_anchor_and_downtime_recovery(tmp_path: Path) -> None:
+    """Verify QQ backfill never replays pre-save chats on fresh DB, and recovers missed bursts after downtime."""
+    cfg = _make_config(tmp_path)
+    store = MindV3Store(":memory:")
+    stub_mind = StubMindCore(actions=[MindAction(inner_thought="收到补录消息", messages=["刚看到，刚才电脑睡着了"])])
+    stub_target = StubOneBotReplyTarget()
+    rt = MindV3Runtime(
+        cfg,
+        store=store,
+        memory=StubMemoryRiver(),
+        llm=StubLLMClient(),
+        feeds=SimpleNamespace(),
+        world=StubWorldEngine(),
+        mind=stub_mind,
+        reply_target_factory=lambda: stub_target,
+        pacing_enabled=False,
+    )
+    t0 = datetime(2026, 11, 26, 10, 0, tzinfo=SHANGHAI_TZ)
+
+    # 1. Fresh empty DB: sets anchor, never fetches or replays pre-save history
+    called = 0
+    async def fetcher_should_not_run() -> list[dict[str, Any]]:
+        nonlocal called
+        called += 1
+        return []
+
+    rep_fresh = await rt.backfill_missed_qq_messages(now=t0, history_fetcher=fetcher_should_not_run)
+    assert rep_fresh["status"] == "fresh_anchor_set"
+    assert called == 0
+
+    # 2. Simulate existing chat at 10:00, daemon offline until 11:00, 2 missed user bubbles at 10:30 & 10:31
+    store.add_message(ChatMessage(id=None, speaker="user", text="早安", at=t0, platform_msg_id="old-1"))
+    t_back = t0 + timedelta(hours=1)
+    async def fetcher_downtime() -> list[dict[str, Any]]:
+        return [
+            {
+                "message_id": "old-1",
+                "message_type": "private",
+                "sender": {"user_id": 123456789},
+                "time": int(t0.timestamp()),
+                "message": [{"type": "text", "data": {"text": "早安"}}],
+            },
+            {
+                "message_id": "missed-1",
+                "message_type": "private",
+                "sender": {"user_id": 123456789},
+                "time": int((t0 + timedelta(minutes=30)).timestamp()),
+                "message": [{"type": "text", "data": {"text": "在吗"}}],
+            },
+            {
+                "message_id": "missed-2",
+                "message_type": "private",
+                "sender": {"user_id": 123456789},
+                "time": int((t0 + timedelta(minutes=31)).timestamp()),
+                "message": [{"type": "text", "data": {"text": "中午吃啥"}}],
+            },
+        ]
+
+    rep = await rt.backfill_missed_qq_messages(now=t_back, history_fetcher=fetcher_downtime)
+    assert rep["status"] == "ok"
+    assert rep["replayed"] == 2
+    assert len(stub_mind.calls) == 1
+    assert "在吗" in stub_mind.calls[0]["query_hint"] and "中午吃啥" in stub_mind.calls[0]["query_hint"]
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_real_world_interactions_and_gardenia_dashboard_endpoints(tmp_path: Path) -> None:
+    """Verify transfer / takeaway / parcel / custom interactions + Gardenia Dashboard HTTP endpoints."""
+    cfg = _make_config(tmp_path)
+    store = MindV3Store(":memory:")
+    stub_mind = StubMindCore(
+        actions=[
+            MindAction(inner_thought="居然转了52块让我喝奶茶，有点不好意思又好笑", messages=["干嘛突然转账啦"]),
+            MindAction(inner_thought="把子肉送到楼下了！", messages=["哇外卖到了我马上下楼拿"]),
+        ]
+    )
+    stub_target = StubOneBotReplyTarget()
+    rt = MindV3Runtime(
+        cfg,
+        store=store,
+        memory=StubMemoryRiver(),
+        llm=StubLLMClient(),
+        feeds=SimpleNamespace(),
+        world=StubWorldEngine(),
+        mind=stub_mind,
+        reply_target_factory=lambda: stub_target,
+        pacing_enabled=False,
+    )
+    t0 = datetime(2026, 11, 26, 12, 0, tzinfo=SHANGHAI_TZ)
+
+    # 1. Instant transfer (eta=0) -> immediate causal WorldEvent + MindCore wakeup + reaction stored
+    ix_t = await rt.dispatch_real_world_interaction(
+        kind="transfer",
+        title="请喝热桂花拿铁",
+        amount_cny=52.0,
+        sender_note="天气凉了喝点热的",
+        eta_minutes=0,
+        now=t0,
+        deliver_immediately_in_background=False,
+    )
+    assert ix_t["status"] == "delivered"
+    assert ix_t["amount_cny"] == 52.0
+    assert "干嘛突然转账啦" in ix_t["character_reaction"]
+    assert any("¥52.00" in ev.summary for ev in store.recent_world_events(5))
+
+    # 2. Delayed takeaway (eta=15) -> stays in_transit, fires via process_due_wakes at t0 + 16m!
+    ix_d = await rt.dispatch_real_world_interaction(
+        kind="instant_delivery",
+        title="把子肉盖饭 + 热汤",
+        target_place="华东师大宿舍楼下",
+        eta_minutes=15,
+        now=t0,
+    )
+    assert ix_d["status"] == "in_transit"
+    assert len(store.pending_wakes()) == 1
+    fired = await rt.process_due_wakes(now=t0 + timedelta(minutes=16))
+    assert fired == 1
+    assert any("把子肉盖饭" in ev.summary for ev in store.recent_world_events(5))
+
+    # 3. Gardenia Midnight-Aurora Dashboard & Interaction HTTP endpoints
+    app = create_mind_v3_app(runtime=rt, start_scheduler=False)
+    with TestClient(app) as client:
+        html_resp = client.get("/dashboard")
+        assert html_resp.status_code == 200
+        assert "沈知栀" in html_resp.text
+        assert "转账/红包" in html_resp.text
+        assert "自由交互" in html_resp.text
+
+        data_resp = client.get("/mind-v3/dashboard/data")
+        assert data_resp.status_code == 200
+        dj = data_resp.json()
+        assert len(dj["interactions"]) == 2
+        assert len(dj["turn_studio"]) >= 2
+        assert "usage_7d" in dj
+
+        post_resp = client.post(
+            "/mind-v3/interactions",
+            json={
+                "kind": "custom",
+                "title": "上海当代艺术博物馆特展电子票",
+                "sender_note": "周末一起去看",
+                "eta_minutes": 10,
+            },
+        )
+        assert post_resp.status_code == 200
+        new_id = post_resp.json()["interaction"]["interaction_id"]
+
+        deliver_resp = client.post(f"/mind-v3/interactions/{new_id}/deliver")
+        assert deliver_resp.status_code == 200
+        assert deliver_resp.json()["interaction"]["status"] == "delivered"
+
+    store.close()
+
+

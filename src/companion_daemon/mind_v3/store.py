@@ -226,6 +226,13 @@ class MindV3Store:
                 return None
             return to_shanghai(r[0])
 
+    def latest_message_at(self) -> datetime | None:
+        with self._lock:
+            r = self._conn.execute("SELECT MAX(at) FROM messages").fetchone()
+            if not r or not r[0]:
+                return None
+            return to_shanghai(r[0])
+
     def message_exists_by_platform_id(self, platform_msg_id: str) -> bool:
         if not platform_msg_id:
             return False
@@ -625,6 +632,51 @@ class MindV3Store:
                 ),
             )
 
+    def recent_media_assets(
+        self, limit: int = 24, *, kind: str | None = None
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            if kind:
+                rows = self._conn.execute(
+                    "SELECT * FROM media_assets WHERE kind=? ORDER BY created_at DESC LIMIT ?",
+                    (kind, limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM media_assets ORDER BY created_at DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+        return [
+            {
+                "asset_id": str(r["asset_id"]),
+                "kind": str(r["kind"]),
+                "file_path": str(r["file_path"]),
+                "caption": str(r["caption"]),
+                "metadata": json.loads(r["metadata_json"] or "{}"),
+                "created_at": str(r["created_at"]),
+            }
+            for r in rows
+        ]
+
+    def get_media_asset(self, asset_id: str) -> dict[str, Any] | None:
+        if not asset_id:
+            return None
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT * FROM media_assets WHERE asset_id=? LIMIT 1",
+                (asset_id,),
+            ).fetchone()
+        if not r:
+            return None
+        return {
+            "asset_id": str(r["asset_id"]),
+            "kind": str(r["kind"]),
+            "file_path": str(r["file_path"]),
+            "caption": str(r["caption"]),
+            "metadata": json.loads(r["metadata_json"] or "{}"),
+            "created_at": str(r["created_at"]),
+        }
+
     # -------------------- Model Usage --------------------
     def record_usage(self, tel: CallTelemetry) -> None:
         with self._lock:
@@ -672,6 +724,80 @@ class MindV3Store:
             "completion_tokens": ct,
             "avg_latency_ms": round(sum(lats) / len(lats), 1) if lats else 0.0,
             "cost_cny": round(cost, 4),
+        }
+
+    def usage_breakdown(self, *, hours: float = 168.0, recent_limit: int = 24) -> dict[str, Any]:
+        cutoff = (now_shanghai() - timedelta(hours=hours)).isoformat()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM model_usage WHERE recorded_at >= ? ORDER BY id DESC",
+                (cutoff,),
+            ).fetchall()
+        by_model: dict[str, dict[str, Any]] = {}
+        by_purpose: dict[str, dict[str, Any]] = {}
+        by_day: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            model = f"{r['provider']}/{r['model']}"
+            purpose = str(r["purpose"] or "unknown")
+            day = str(r["recorded_at"] or "")[:10]
+            cost = float(r["cost_cny"] or 0.0)
+            pt = int(r["prompt_tokens"] or 0)
+            hit = int(r["cache_hit_tokens"] or 0)
+            is_fg = "inbound" in purpose or "living_checkin" in purpose or "world_event" in purpose
+            for bucket, key in ((by_model, model), (by_purpose, purpose)):
+                entry = bucket.setdefault(key, {"calls": 0, "cost_cny": 0.0, "prompt_tokens": 0, "cache_hit_tokens": 0})
+                entry["calls"] += 1
+                entry["cost_cny"] += cost
+                entry["prompt_tokens"] += pt
+                entry["cache_hit_tokens"] += hit
+            d_entry = by_day.setdefault(day, {"day": day, "calls": 0, "fg_cny": 0.0, "bg_cny": 0.0, "total_cny": 0.0})
+            d_entry["calls"] += 1
+            d_entry["total_cny"] += cost
+            if is_fg:
+                d_entry["fg_cny"] += cost
+            else:
+                d_entry["bg_cny"] += cost
+        return {
+            "window_hours": hours,
+            "by_model": [
+                {
+                    "name": k,
+                    "calls": v["calls"],
+                    "cost_cny": round(v["cost_cny"], 4),
+                    "cache_hit_pct": round(100.0 * v["cache_hit_tokens"] / max(1, v["prompt_tokens"]), 1)
+                    if v["prompt_tokens"]
+                    else 0.0,
+                }
+                for k, v in sorted(by_model.items(), key=lambda kv: kv[1]["cost_cny"], reverse=True)
+            ],
+            "by_purpose": [
+                {"name": k, "calls": v["calls"], "cost_cny": round(v["cost_cny"], 4)}
+                for k, v in sorted(by_purpose.items(), key=lambda kv: kv[1]["cost_cny"], reverse=True)
+            ],
+            "by_day": [
+                {
+                    "day": v["day"],
+                    "calls": v["calls"],
+                    "fg_cny": round(v["fg_cny"], 4),
+                    "bg_cny": round(v["bg_cny"], 4),
+                    "total_cny": round(v["total_cny"], 4),
+                }
+                for v in sorted(by_day.values(), key=lambda item: item["day"])
+            ],
+            "recent_calls": [
+                {
+                    "recorded_at": str(r["recorded_at"]),
+                    "provider": str(r["provider"]),
+                    "model": str(r["model"]),
+                    "purpose": str(r["purpose"]),
+                    "latency_ms": int(r["latency_ms"] or 0),
+                    "prompt_tokens": int(r["prompt_tokens"] or 0),
+                    "cache_hit_tokens": int(r["cache_hit_tokens"] or 0),
+                    "cost_cny": round(float(r["cost_cny"] or 0.0), 5),
+                    "error": str(r["error"] or ""),
+                }
+                for r in rows[:recent_limit]
+            ],
         }
 
     # -------------------- KV State --------------------

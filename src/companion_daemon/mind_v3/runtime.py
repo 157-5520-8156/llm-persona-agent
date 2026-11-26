@@ -22,6 +22,17 @@ from uuid import uuid4
 
 from .channel_qq import _BILIBILI_BV_RE, _BILIBILI_SHORT_RE, QQChannelPlugin
 from .config import MindV3Config, load_mind_v3_config
+from .interactions import (
+    INTERACTION_KINDS,
+    INTERACTION_PRESETS,
+    build_interaction_world_event,
+    build_receive_feedback_world_event,
+    compute_eta_progress,
+    create_interaction,
+    get_interaction,
+    list_interactions,
+    update_interaction,
+)
 from .media_plugin import MediaPlugin
 from .memory_river import _cjk_bigrams
 from .models import (
@@ -162,6 +173,34 @@ class MindV3Runtime:
         self._last_checkin_at: datetime | None = None
         self._last_organic_trigger_at: datetime | None = None
         self._last_bookkeep_at: datetime | None = None
+        self._last_backfill_report: dict[str, Any] | None = None
+        self._backfill_task: asyncio.Task[None] | None = None
+
+    def _record_turn_studio(
+        self,
+        *,
+        at: datetime,
+        wakeup_kind: str,
+        user_text: str,
+        action: MindAction,
+    ) -> None:
+        """Persist bounded last-40 turn studio entries (`<想>` + bubbles) for Dashboard Inner Voice."""
+        raw = self.store.load_kv("recent_turn_studio", [])
+        items = list(raw) if isinstance(raw, list) else []
+        items.append(
+            {
+                "at": at.astimezone(SHANGHAI_TZ).isoformat(),
+                "wakeup_kind": wakeup_kind,
+                "user_text": str(user_text or "")[:320],
+                "inner_thought": str(action.inner_thought or "")[:600],
+                "self_messages": [str(m)[:320] for m in (action.messages or [])][:8],
+                "voice_text": str(action.voice_text or "")[:240],
+                "sticker": str(action.sticker or "")[:60],
+                "photo_scene": str(action.photo_scene or "")[:240],
+                "life_intention": str(action.life_intention or "")[:160],
+            }
+        )
+        self.store.save_kv("recent_turn_studio", items[-40:], at=at)
 
     # -------------------- OneBot Event Ingress & Coalescing --------------------
     async def ingest_onebot_event(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -456,6 +495,12 @@ class MindV3Runtime:
                 if sent_bubbles:
                     self._sync_shared_events_from_outbound(MindAction(messages=sent_bubbles))
             await self._reconcile_world_from_action(action, now=turn_now)
+            self._record_turn_studio(
+                at=turn_now,
+                wakeup_kind="inbound_qq",
+                user_text=query_hint,
+                action=action,
+            )
             self._enqueue_bookkeep_turn(
                 at=turn_now,
                 wakeup_kind="inbound_qq",
@@ -524,6 +569,12 @@ class MindV3Runtime:
                 self._sync_shared_events_from_outbound(action)
 
             await self._reconcile_world_from_action(action, now=turn_now)
+            self._record_turn_studio(
+                at=turn_now,
+                wakeup_kind=wakeup_kind,
+                user_text=hint,
+                action=action,
+            )
             self._enqueue_bookkeep_turn(
                 at=turn_now,
                 wakeup_kind=wakeup_kind,
@@ -877,10 +928,276 @@ class MindV3Runtime:
                     wakeup_kind="come_back",
                 )
                 fired += 1
+            elif wake.kind == "world_interaction":
+                self.store.mark_wake_status(wake.wake_id, "fired")
+                await self.deliver_real_world_interaction(wake.note, now=turn_now)
+                fired += 1
             else:
                 self.store.mark_wake_status(wake.wake_id, "cancelled")
 
         return fired
+
+    # -------------------- Real-World Interactions (Transfer / Takeaway / Parcel / Custom) --------------------
+    async def dispatch_real_world_interaction(
+        self,
+        *,
+        kind: str,
+        title: str,
+        detail: str = "",
+        sender_note: str = "",
+        target_place: str = "",
+        amount_cny: float | str | None = None,
+        eta_minutes: int = 0,
+        now: datetime | None = None,
+        deliver_immediately_in_background: bool = False,
+    ) -> dict[str, Any]:
+        """Create a real-world interaction; deliver immediately if eta_minutes == 0."""
+        turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        rec = create_interaction(
+            self.store,
+            kind=kind,
+            title=title,
+            detail=detail,
+            sender_note=sender_note,
+            target_place=target_place,
+            amount_cny=amount_cny,
+            eta_minutes=eta_minutes,
+            now=turn_now,
+        )
+        if int(rec.get("eta_minutes") or 0) <= 0:
+            if deliver_immediately_in_background:
+                asyncio.create_task(self.deliver_real_world_interaction(rec["interaction_id"]))
+            else:
+                delivered = await self.deliver_real_world_interaction(rec["interaction_id"], now=turn_now)
+                if delivered is not None:
+                    return delivered
+        return compute_eta_progress(rec, now=turn_now)
+
+    async def deliver_real_world_interaction(
+        self,
+        interaction_id: str,
+        *,
+        now: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        """Settle arrival of a real-world interaction into WorldEngine + MemoryRiver + MindCore."""
+        turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        item = get_interaction(self.store, interaction_id)
+        if item is None:
+            return None
+        if item.get("status") in {"delivered", "received"}:
+            return compute_eta_progress(item, now=turn_now)
+
+        # Cancel any still-pending scheduled wake for this interaction
+        self.store.mark_wake_status(f"wix-{interaction_id}", "fired")
+
+        ev = build_interaction_world_event(
+            item,
+            counterpart_name=self.config.counterpart_name,
+            now=turn_now,
+        )
+        if hasattr(self.world, "add_event"):
+            self.world.add_event(ev)
+        else:
+            self.store.add_world_event(ev)
+        if hasattr(self.memory, "add_episodic"):
+            try:
+                await self.memory.add_episodic(
+                    kind="episodic_world",
+                    text=ev.summary,
+                    occurred_at=ev.occurred_at,
+                    known_by={"self", "user"},
+                    embed=True,
+                )
+            except Exception as exc:
+                logger.warning("Failed persisting interaction WorldEvent to MemoryRiver: %s", exc)
+
+        updated = update_interaction(
+            self.store,
+            interaction_id,
+            {
+                "status": "delivered",
+                "delivered_at": turn_now.isoformat(),
+                "world_event_id": ev.event_id,
+            },
+            now=turn_now,
+        )
+
+        # Wake MindCore organically (respects sleep physics if asleep)
+        reaction_summary = ""
+        try:
+            action = await self.run_living_checkin(
+                now=turn_now,
+                hint=ev.summary,
+                wakeup_kind="world_event",
+            )
+            if action is not None:
+                if action.messages:
+                    reaction_summary = " / ".join(action.messages)
+                elif action.voice_text:
+                    reaction_summary = f"[语音] {action.voice_text}"
+                elif action.inner_thought:
+                    reaction_summary = f"（默记在心）{action.inner_thought}"
+        except Exception as exc:
+            logger.warning("Interaction delivery wakeup failed: %s", exc)
+
+        if reaction_summary:
+            updated = update_interaction(
+                self.store,
+                interaction_id,
+                {"character_reaction": reaction_summary[:320]},
+                now=turn_now,
+            )
+        return compute_eta_progress(updated or item, now=turn_now)
+
+    async def receive_companion_interaction(
+        self,
+        interaction_id: str,
+        *,
+        receiver_note: str = "",
+        now: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        """Record counterpart's unboxing/receipt of a companion-sent parcel and wake her."""
+        turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        item = get_interaction(self.store, interaction_id)
+        if item is None:
+            return None
+        ev = build_receive_feedback_world_event(
+            item,
+            counterpart_name=self.config.counterpart_name,
+            receiver_note=receiver_note,
+            now=turn_now,
+        )
+        if hasattr(self.world, "add_event"):
+            self.world.add_event(ev)
+        else:
+            self.store.add_world_event(ev)
+        updated = update_interaction(
+            self.store,
+            interaction_id,
+            {
+                "status": "received",
+                "received_at": turn_now.isoformat(),
+                "receiver_note": str(receiver_note or "").strip()[:180],
+                "world_event_id": ev.event_id,
+            },
+            now=turn_now,
+        )
+        try:
+            action = await self.run_living_checkin(
+                now=turn_now,
+                hint=ev.summary,
+                wakeup_kind="world_event",
+            )
+            if action is not None and (action.messages or action.inner_thought):
+                reaction = " / ".join(action.messages) if action.messages else action.inner_thought
+                updated = update_interaction(
+                    self.store,
+                    interaction_id,
+                    {"character_reaction": reaction[:320]},
+                    now=turn_now,
+                )
+        except Exception as exc:
+            logger.warning("Companion parcel receive wakeup failed: %s", exc)
+        return compute_eta_progress(updated or item, now=turn_now)
+
+    # -------------------- Startup QQ History Backfill (Downtime Recovery) --------------------
+    async def backfill_missed_qq_messages(
+        self,
+        *,
+        count: int = 20,
+        window_hours: float = 48.0,
+        now: datetime | None = None,
+        history_fetcher: Callable[[], Any] | None = None,
+    ) -> dict[str, Any]:
+        """Recover private QQ messages missed during daemon downtime/sleep without replaying pre-save history."""
+        turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        target_uid = (self.config.target_user_id or "").strip()
+        if not target_uid and history_fetcher is None:
+            report = {"status": "skipped", "reason": "no_target_user_id", "fetched": 0, "replayed": 0}
+            self._last_backfill_report = report
+            return report
+
+        latest_msg_at = (
+            self.store.latest_message_at() if hasattr(self.store, "latest_message_at") else None
+        )
+        anchor_raw = self.store.load_kv("last_backfill_anchor_at")
+        anchor_at = to_shanghai(anchor_raw) if anchor_raw else None
+
+        # Brand-new empty save: record anchor cleanly and NEVER replay old pre-save QQ chats!
+        if latest_msg_at is None and anchor_at is None:
+            self.store.save_kv("last_backfill_anchor_at", turn_now.isoformat(), at=turn_now)
+            report = {"status": "fresh_anchor_set", "fetched": 0, "replayed": 0}
+            self._last_backfill_report = report
+            return report
+
+        baseline_at = latest_msg_at or anchor_at
+        window_cutoff = turn_now - timedelta(hours=max(1.0, float(window_hours)))
+        cutoff = max(window_cutoff, baseline_at) if baseline_at is not None else window_cutoff
+
+        try:
+            if history_fetcher is not None:
+                raw_msgs = await history_fetcher()
+            else:
+                from companion_daemon.onebot_adapter import get_onebot_friend_msg_history
+
+                raw_msgs = await asyncio.wait_for(
+                    get_onebot_friend_msg_history(
+                        self.config.onebot_api_url,
+                        user_id=target_uid,
+                        count=count,
+                        access_token=self.config.onebot_access_token,
+                    ),
+                    timeout=8.0,
+                )
+        except Exception as exc:
+            logger.info("QQ history backfill unavailable (%s); continuing live push only", type(exc).__name__)
+            report = {"status": "unavailable", "error": type(exc).__name__, "fetched": 0, "replayed": 0}
+            self._last_backfill_report = report
+            return report
+
+        from companion_daemon.world_v2.qq_history_backfill import history_message_to_onebot_event
+
+        ordered = sorted(
+            [m for m in (raw_msgs or []) if isinstance(m, dict)],
+            key=lambda item: float(item.get("time") or 0.0),
+        )
+        missed: list[ChatMessage] = []
+        deduped = 0
+        skipped = 0
+        for raw in ordered:
+            ev = history_message_to_onebot_event(raw, recipient_id=target_uid)
+            if ev is None:
+                skipped += 1
+                continue
+            parsed = self.qq.parse_onebot_event(ev)
+            if parsed is None or parsed.get("kind") != "message":
+                skipped += 1
+                continue
+            chat_msg: ChatMessage = parsed["message"]
+            if chat_msg.at <= cutoff:
+                skipped += 1
+                continue
+            if chat_msg.platform_msg_id and self.store.message_exists_by_platform_id(chat_msg.platform_msg_id):
+                deduped += 1
+                continue
+            self.store.add_message(chat_msg)
+            missed.append(chat_msg)
+
+        self.store.save_kv("last_backfill_anchor_at", turn_now.isoformat(), at=turn_now)
+        if missed:
+            logger.info("QQ history backfill recovered %d missed message(s); dispatching coalesced burst", len(missed))
+            await self.handle_inbound_burst(missed, now=turn_now)
+
+        report = {
+            "status": "ok",
+            "fetched": len(ordered),
+            "replayed": len(missed),
+            "deduplicated": deduped,
+            "skipped": skipped,
+            "at": turn_now.isoformat(),
+        }
+        self._last_backfill_report = report
+        return report
 
     @staticmethod
     async def _fetch_bilibili_title(bvid: str) -> str:
@@ -1116,12 +1433,24 @@ class MindV3Runtime:
 
     # -------------------- Background Scheduler Lifecycle --------------------
     async def start(self) -> None:
-        """Start the background asyncio scheduler loop (idempotent)."""
+        """Start the background asyncio scheduler loop & best-effort QQ downtime backfill (idempotent)."""
         if self._scheduler_task is not None and not self._scheduler_task.done():
             return
         self._stop_event.clear()
         self._started_at = now_shanghai()
         self._scheduler_task = asyncio.create_task(self._scheduler_loop())
+        if (self.config.target_user_id or "").strip():
+            self._backfill_task = asyncio.create_task(self._run_startup_backfill())
+
+    async def _run_startup_backfill(self) -> None:
+        try:
+            await asyncio.sleep(2.0)
+            if not self._stop_event.is_set():
+                await self.backfill_missed_qq_messages()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Startup QQ history backfill failed (non-blocking)")
 
     async def stop(self) -> None:
         """Stop background scheduler, cancel pending timers, and flush pending bookkeeper turns cleanly."""
@@ -1154,6 +1483,13 @@ class MindV3Runtime:
             except asyncio.CancelledError:
                 pass
         self._scheduler_task = None
+        if self._backfill_task is not None and not self._backfill_task.done():
+            self._backfill_task.cancel()
+            try:
+                await self._backfill_task
+            except asyncio.CancelledError:
+                pass
+        self._backfill_task = None
 
     async def aclose(self) -> None:
         await self.stop()
@@ -1313,4 +1649,83 @@ class MindV3Runtime:
                 for w in wakes
             ],
             "usage_24h": self.store.usage_summary(hours=24.0),
+        }
+
+    def dashboard_snapshot(self) -> dict[str, Any]:
+        """Rich loopback read model powering the Midnight-Aurora Gardenia Mind v3 Dashboard."""
+        now_cst = now_shanghai()
+        base = self.state_snapshot()
+        health = self.health_snapshot()
+        turn_studio = self.store.load_kv("recent_turn_studio", [])
+        macro_horizon = (
+            self.world.load_macro_horizon() if hasattr(self.world, "load_macro_horizon") else {}
+        )
+        passive_feed = (
+            self.world.get_passive_feed() if hasattr(self.world, "get_passive_feed") else []
+        )
+        chapters = (
+            self.memory.recent_chapters(now_cst, limit=10)
+            if hasattr(self.memory, "recent_chapters")
+            else []
+        )
+        photos = (
+            self.store.recent_media_assets(limit=18, kind="living_photo")
+            if hasattr(self.store, "recent_media_assets")
+            else []
+        )
+        # Discover delivered voice files safely
+        voice_items: list[dict[str, Any]] = []
+        vdir = getattr(self.media, "_voice_dir", None)
+        if vdir is not None and vdir.is_dir():
+            audio_files = sorted(
+                (p for p in vdir.iterdir() if p.is_file() and p.suffix.lower() in {".wav", ".mp3", ".ogg"}),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )[:12]
+            for p in audio_files:
+                voice_items.append(
+                    {
+                        "filename": p.name,
+                        "url": f"/mind-v3/voice/{p.name}",
+                        "size_kb": round(p.stat().st_size / 1024.0, 1),
+                        "modified_at": datetime.fromtimestamp(p.stat().st_mtime, tz=SHANGHAI_TZ).isoformat(),
+                    }
+                )
+
+        raw_interactions = list_interactions(self.store)
+        interactions = [compute_eta_progress(it, now=now_cst) for it in raw_interactions]
+
+        from .world_engine import compute_biographical_stage
+
+        bio = compute_biographical_stage(now_cst)
+        usage_7d = (
+            self.store.usage_breakdown(hours=168.0, recent_limit=24)
+            if hasattr(self.store, "usage_breakdown")
+            else {}
+        )
+        return {
+            **base,
+            "health": health,
+            "counterpart_name": self.config.counterpart_name,
+            "bio": bio,
+            "turn_studio": list(turn_studio)[-30:] if isinstance(turn_studio, list) else [],
+            "macro_horizon": macro_horizon if isinstance(macro_horizon, dict) else {},
+            "life_chapters": chapters,
+            "passive_feed": list(passive_feed)[:12],
+            "photos": [
+                {
+                    "asset_id": p["asset_id"],
+                    "caption": p["caption"],
+                    "track": (p.get("metadata") or {}).get("track", "sfw_everyday"),
+                    "created_at": p["created_at"],
+                    "url": f"/mind-v3/media/{p['asset_id']}",
+                }
+                for p in photos
+            ],
+            "voices": voice_items,
+            "interactions": interactions,
+            "interaction_kinds": INTERACTION_KINDS,
+            "interaction_presets": list(INTERACTION_PRESETS),
+            "usage_7d": usage_7d,
+            "backfill": self._last_backfill_report,
         }
