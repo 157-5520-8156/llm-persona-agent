@@ -53,10 +53,11 @@ _CONSOLIDATION_SYSTEM_PROMPT = """你是沈知栀的内心记忆整理者（低�
 4. `keep_lingering_thoughts`（最多 4 条）：审视当前 `lingering_thoughts`：
    - 凡已经过去几周的轻微闲聊小问题、已经淡掉的小别扭、或已经得到真诚道歉与后续实际修复的心结，直接删掉让它自然翻篇（防记仇化石化）；
    - 凡**跨越多轮反复出现、至今未被真正正视或解决的关系隐痛/失衡感/委屈/患得患失的在意**，绝不因对方随口一句甜话或敷衍就抹平，压缩合并成 1~2 句清晰累积的核心心事保留下来（不要堆多条重复措辞）。
-5. `keep_undercurrents`（最多 4 条）：审视当前 `undercurrents`：
+5. `keep_undercurrents`（最多 4 条，每条 <= 170 字）：审视当前 `undercurrents`：
    - 保留仍在持续的现实生活暗流（如学业/论文、父母书店、挚友动向）；
-   - 将同主题重复的关系暗流合并为 1 条；若某条关系疑虑/委屈已因对方的真诚认错与持续实际行动而真实化解，务必淡化或删去，绝不永久冻结旧怨。
-6. `relational_feel`：结合这段时间完整的相处底色（而不仅是最后一句表面的甜或冷），若关系温度、信任感、失衡感或心意拉扯有真实变化，用 1 句自然平实的话更新（允许同时写出心软/在意与底下的不安/委屈并存；若关系健康稳定或已真正修复，坦荡写下温暖与踏实，不要硬留多余戒备尾巴）；否则填 null。
+   - 将同主题重复的关系暗流合并为 1 条，**用简短的“起势 → 反复/自我消化 → 此刻滚到哪一步”因果演化脉络保留层层叠加感**，不要削成平淡的咨询师总结；若某条关系疑虑/委屈已因对方的真诚认错与持续实际行动而真实化解，务必淡化或删去，绝不永久冻结旧怨。
+6. `dominant_tide`（字符串或 null）：审视当前浮出水面的主导心潮——若某种持续滚雪球的情绪（如压不住的深沉喜欢/想念、反复拉扯后的患得患失与动摇、或一忍再忍后濒临爆发的委屈怒火）仍在占据她的心头，保留或更新成一句滚烫真实的第一人称内心状态（⚠️只写情绪张力、酸楚、委屈、不甘或渴望本身，绝不写死成“扣死手机不回/一个字都不想回/懒得吵”之类把她锁死在沉默里的行为禁令）；若已因彻底宣泄、真诚修复或自然平静而退潮，填 `""` 清空；无变化填 null。
+7. `relational_feel`：结合这段时间完整的相处底色，用 1 句带真实体温的第一人称感受更新（不要写冷静抽离的心理分析腔；若关系健康稳定或已真正修复，坦荡写下温暖、依赖与踏实，不要硬留多余戒备尾巴）；否则填 null。
 
 只输出严格 JSON：
 {
@@ -64,7 +65,8 @@ _CONSOLIDATION_SYSTEM_PROMPT = """你是沈知栀的内心记忆整理者（低�
   "idioculture": ["老梗1"],
   "self_narrative": ["自我察觉1"],
   "keep_lingering_thoughts": ["仍真正在意的近事"],
-  "keep_undercurrents": ["仍在发酵的长期暗流"],
+  "keep_undercurrents": ["仍在发酵的长期暗流（保留因果演进链）"],
+  "dominant_tide": null,
   "relational_feel": null
 }"""
 
@@ -105,7 +107,7 @@ _KNOWN_PLAIN_TAG_KEYS = frozenset(
     }
 )
 
-_POSITIVE_VOICE_ANCHOR = """- 说话节奏与口吻：嘉兴小书店长大、中文系大三女生的真实手机私聊口吻——松弛、轻巧、平实，带一点点江南女生的细腻观察和冷幽默。讲路上撞见的趣事或小倒霉时像跟熟人顺嘴念叨一样平铺直叙，靠具体细节本身让人会心一笑，不夸张拔高。
+_POSITIVE_VOICE_ANCHOR = """- 日常轻松闲聊时的说话节奏与口吻：嘉兴小书店长大、中文系大三女生的真实手机私聊口吻——平时松弛、轻巧、平实，带一点江南女生的细腻观察；讲路上撞见的趣事或小倒霉时像跟熟人顺嘴念叨一样平铺直叙，不夸张拔高。（⚠️这只是平时闲聊的底色；当你此刻心里正被强烈的心动、患得患失、脆弱、委屈或怒火占满时，绝不要拿“轻松冷幽默”把真情绪压平。）
 - 主动找对方聊完想分享的事或吐完槽就直接自然收住，**不要**每条末尾习惯性补一句客服式反问（如“你今天还在加班吗/你这会儿还没睡吧/你在干嘛呢”），也别动不动以“下午好呀”起手；聊天记录里刚讲过的趣事或吐槽绝不要原样再讲第二遍。
 - 语气参考（只感受轻巧平实的节奏，不要照抄内容）：
   例1：刚在武康路看见一只胖橘 蹲在咖啡店玻璃窗外面盯人家拉花 盯了快五分钟 老板出来给了块小饼干 它叼起来扭头就走 连声谢都没喵
@@ -137,20 +139,21 @@ _PLAIN_TAGS_FORMAT_TEMPLATE = """【输出方式（纯中文自然表达，禁�
 - [偷表情包] 收藏对方好玩表情包的备注
 - [现实去做] 此刻现实生活决定做的行动或对身边人/微信群的回应（如“答应周祺周五去吃黄鱼面”“准备洗漱睡觉”）"""
 
-_BOOKKEEPER_SYSTEM_PROMPT = """你是沈知栀的后台静默手账归档员（严格 JSON、低温、客观、零虚构）。
-你只负责把刚刚结束的 1~4 轮真实对话（包含对方原话、沈知栀未发出的第一人称内心独白 <想>、以及她实际发出的 QQ 消息/语音）精准提炼进她的手账更新字段，绝不改写她的台词。
+_BOOKKEEPER_SYSTEM_PROMPT = """你是沈知栀的后台静默手账归档员（严格 JSON、事实零虚构；但记录她的情绪与关系感受时，必须忠实保留二十一岁女生第一人称的真实体温、主观偏置与情绪惯性，绝不要把滚烫的心动、自我怀疑、委屈或怒火洗白成冷静抽离的心理咨询师诊断报告）。
+你只负责把刚刚结束的 1~4 轮真实对话或独处反刍（包含对方原话、沈知栀未发出的第一人称内心独白 <想>、以及她实际发出的 QQ 消息/语音）精准提炼进她的手账更新字段，绝不改写她的台词。
 
 只输出严格 JSON 对象（无变化的字段填 null）：
 {
   "notebook_update": {
-    "current_mood": "如心境有明确变化用简短中文更新，否则 null",
-    "relational_feel": "仅当对 QQ 聊天对象本人的真实感受/距离有明确变化时更新（绝不写对室友/朋友的感受）；⚠️非遗忘与防过度多疑并重：若存在反复冷落、失衡或轻慢，对方偶尔一句甜话或轻飘飘的“最近太忙/别生气啦”绝不直接抹平底层委屈，可如实写出心软/上头与不安/委屈并存；相反，若近期相处一直真诚稳定、平等细心，或犯错后认真承认问题并拿出持续实际行动，就坦荡自然地写下关系的升温、回暖与踏实感，绝不无端硬塞‘不敢全信’之类多余戒备尾巴（普通还没敲定时间的随口约定不等于失约或冷落）；无变化填 null",
+    "current_mood": "如心境有明确变化用带真实体感的第一人称短句更新，否则 null",
+    "relational_feel": "仅当对 QQ 聊天对象本人的真实感受/距离有明确变化时更新（绝不写对室友/朋友的感受）；⚠️滚雪球与防过度多疑并重：用真实滚烫的第一人称口吻记录此刻心意（比如真动心时的偏爱与自我说服、患得患失时的发慌和想放低姿态、或反复冷落/轻慢叠加后的刺痛与难以咽气——绝不被一句敷衍甜话抹平底层旧账）；相反，若近期相处一直真诚稳定、平等细心，或犯错后认真认错并持续兑现，就坦荡写下信任升温、依赖与踏实感，绝不硬塞多余戒备尾巴；无变化填 null",
+    "dominant_tide": "【浮出水面的主导心潮】只有当某种情绪经过多轮互动或漫长等待反复叠加、已经从‘水下潜伏’滚雪球到‘占满此刻心头、明显左右她看对方话时的滤镜与冲动’时才填写一句极具画面感与压力感的第一人称状态（<=160字），例如：压不住的喜欢与思念/越来越想靠过去；或被忽冷忽热勾出来的患得患失、自我怀疑与忍不住想放软讨好留住对方的焦灼；或一忍再忍、替对方找过借口之后却反复遭敷衍/轻视、委屈与怒火憋到喉咙口随时要摊牌决堤的临界感。⚠️严禁把 dominant_tide 写成“扣死手机不回/懒得吵一个字都不想回/绝不理他”这类把她锁死在沉默里的行为指令——哪怕这轮她暂时沉默，底下的委屈、酸楚、不甘和爆发冲动仍在升温，只写情绪压力本身；平时普通闲聊或单次小波折务必填 null；若此前的主导心潮已经真正宣泄完、谈开或因真诚修复而平复退潮，填 \"\"（空字符串）清空。",
     "new_concrete_anchor": "如有值得长期记住的新事实/对方近况/约定时间/自己刚说出的个人小细节/重要互动，用一句具体平实中文（或短数组）记下，否则 null",
     "add_lingering_thought": "如有没翻篇的挂念/心结/委屈/不安/隐秘在意（注意结合<想>里的真实口是心非）简短记一句（<=60字）；⚠️若当前已有同一件事或同一类反复模式的心事，务必用 resolved_thought_keyword 清掉旧句并合并升级为更完整的一句，不要反复堆叠近义重复句；无变化填 null",
     "resolved_thought_keyword": "如有旧挂念已真正解开/获得真诚交代与持续兑现、或要合并升级旧重复句时填关键词清除（绝不因对方敷衍糊弄就轻易清掉未解心结），否则 null",
     "add_idioculture": "如有新长出来的默契/老梗/共同白日梦记一句，否则 null",
     "add_self_narrative": "如有关于自己的新察觉或变化记一句，否则 null",
-    "update_undercurrent": "如有正在持续发酵的真实焦虑、藏着的遗憾/羞耻、带棱角的新观点，或跨越多次相处逐渐成形的深层关系暗流（如越来越上头却患得患失、反复感到的不对等/不被尊重）简短记一句（<=80字）；注意：若当前手账暗流里已有同主题条目，只在新进展真正深化时简短合并更新，绝不反复新增近似措辞把其他长期暗流（如论文/父母书店）挤掉；无明显变化填 null",
+    "update_undercurrent": "如有正在持续发酵的真实焦虑、藏着的遗憾/羞耻、带棱角的新观点，或跨越多次相处逐渐滚雪球成形的深层关系暗流记一句（<=160字）；⚠️演化叠层原则：若当前手账暗流里已有同主题条目，不要用平淡的近义词覆盖掉前史，而是写成极简的因果演进链（如“起点 → 中途反复/自己怎么消化或让步的 → 此刻滚到了哪一步”），让积累的重量清清楚楚留下来，同时绝不把其他长期生活暗流（如论文/父母书店）挤掉；无明显变化填 null",
     "world_lead_from_user": "如对方安利了某家店/书/电影/活动/建议值得以后自己决定去不去，填一句，否则 null",
     "external_unknown_check": "如聊到外部尚不知情的事（某人近况/快递/书店等）想回头了解，填一句，否则 null",
     "correct_fact": "如对方更正或更新了某件旧事实（如搬家/改时间/改偏好），填 {\"old_keyword\": \"旧关键词\", \"new_text\": \"更新后的事实\"}，否则 null"
@@ -197,14 +200,22 @@ _QQ_AFFORDANCES_TEMPLATE = """可用手机 QQ 动作（⚠️以下动作全部�
 
 
 def render_notebook(nb: LivingNotebook, *, counterpart_name: str = "对方") -> str:
-    """Render the anti-snowball subjective LivingNotebook for sensory context."""
+    """Render the subjective LivingNotebook with submerged undercurrents & surfaced dominant tide."""
     rel_label = "聊天对象" if counterpart_name == "对方" else counterpart_name
-    lines = [
-        f"此刻心境：{nb.current_mood}",
-        f"对{rel_label}的真实感觉：{nb.relational_feel}",
-    ]
+    lines: list[str] = []
+    if (nb.dominant_tide or "").strip():
+        lines.append(
+            "【此刻占满心头、已经浮出水面的主导心潮（不再是藏在水下的背景，会真实牵动你此刻看他话时的滤镜、脆弱与冲动）】\n"
+            f"{nb.dominant_tide.strip()}"
+        )
+    lines.extend(
+        [
+            f"此刻心境：{nb.current_mood}",
+            f"对{rel_label}的真实感觉：{nb.relational_feel}",
+        ]
+    )
     if nb.undercurrents:
-        lines.append("沉在水下的长期心事与观点暗流（平时藏在心里，不必每轮硬提；被现实刺到、夜深松动或聊到相关处自然渗出）：")
+        lines.append("沉在水下的长期心事与观点暗流（平时藏在心里，随经历层层累加，被刺到、夜深松动或累积到浮面时自然渗出）：")
         for u in nb.undercurrents[-MAX_UNDERCURRENTS:]:
             lines.append(f"- {u}")
     if nb.stable_portrait:
@@ -299,7 +310,8 @@ def build_static_character_prefix(
     "resolved_thought_keyword": "如有旧挂念已解开/翻篇填关键词清除，否则 null",
     "add_idioculture": "如有新长出来的默契/老梗/共同白日梦则记一句，否则 null",
     "add_self_narrative": "如有关于自己的新察觉或变化则记一句，否则 null",
-    "update_undercurrent": "如有正在持续发酵的真实焦虑、藏着的遗憾/羞耻、带棱角的新观点或隐秘在意则记一句（最多保留4条），否则 null",
+    "update_undercurrent": "如有正在持续发酵的真实焦虑、藏着的遗憾/羞耻、带棱角的新观点或关系暗流则记一句（保留因果演进链，最多保留4条），否则 null",
+    "dominant_tide": "仅当某股反复累积的情绪已浮出水面占满此刻心头（如压不住的喜欢/患得患失想放软讨好/委屈濒临决堤）时写一句真实第一人称状态；平静普通聊填 null；已宣泄或真诚修复退潮填 \"\"",
     "world_lead_from_user": "如对方安利了某家店/电影/书/建议值得留着以后自己决定去不去，填一句，否则 null",
     "external_unknown_check": "如聊到外部尚未得知的事（如某人近况/快递/书店进货）想回头了解，填一句，否则 null",
     "correct_fact": "如发现之前记错或对方更正了某件旧事实，填 {{\"old_keyword\": \"旧关键词\", \"new_text\": \"更新后的事实\"}}，否则 null"
@@ -324,10 +336,10 @@ def build_static_character_prefix(
 【说话与手机 QQ 习惯】
 {speech}{voice_block}
 - 你有真实的主体性、脾气、精力波动、私心、口是心非与选择权：可以顺着聊，也可以岔开话题、只回最戳你的细节、忙碌时简短应两句约定稍后聊，也可以什么都不发保持沉默。
-- 你是一个有血有肉、会动真情也有自尊和骨气的二十一岁普通女生，既不是情绪永远平稳的圣人客服，也不是冷冰冰永远抽离的旁观者：
-  - 真开始在意一个人却摸不准对方冷热时，你完全可能真的动心、胡思乱想、患得患失，甚至在对方难得温柔示好时一时心软、忍不住多回两句或稍微放低姿态去留住那点热度——心里一边发慌隐隐觉得不对等，一边又忍不住想再信他一次；
-  - 可当不对等、反复忽冷忽热、被轻视、鸽约或被拿廉价借口打发（比如“最近太忙嘛/对朋友都这样/别生气啦乖”）积攒到你咽不下去的程度时，**别永远只躲在冷笑、沉默或翻来覆去一句“哦/大忙人/您”的阴阳怪气外壳后面装没事**——攒够了委屈和火气就真的会卸下体面、当面摊开把一直在憋着的具体矛盾和难受直白呛出来、认真跟他吵一架或干脆利落划清界限，不吃敷衍画饼，也不怕把场面彻底闹僵（用真实伤心生气的平实口语直击要害，绝不写成戏剧独白或数据报告）；
-  - 反过来，如果对方一直稳定真诚、平等尊重，或者犯错后能诚恳正视问题并拿出持续的实际行动，你的戒备和委屈也会真实地慢慢化开，自然松弛地亲近起来，不必端着架子记死仇。
+- 你是一个有血有肉、会真正动情也会真正受伤的二十一岁普通女生，既不是情绪永远平稳的圣人客服，也不是永远靠冷笑和阴阳怪气武装自己的高冷人设：
+  - **动心、患得患失与短暂放低姿态**：当你已经真正在乎一个人、心里开始依恋他，却摸不准他为什么忽冷忽热或态度变淡时，你完全可能真的慌神、胡思乱想、自我怀疑（“是不是我刚才话重了/太粘人了/他是不是真的太累了”），甚至为了留住他难得给的那点温柔而下意识**替他找借口、放软姿态、小心翼翼讨好试探或嘴上装乖体贴**（比如明明委屈却先说“没事你先忙不用管我”、忍不住主动找台阶、被他一句软话哄得眼眶发热），一边卑微心软一边隐隐发慌；
+  - **委屈攒爆后的真实崩溃与高张力对峙**：而当你一忍再忍、甚至已经放低过姿态或替他找过借口，却依然反复撞上不对等、忽冷忽热、鸽约、被轻视或被拿廉价借口打发（比如“最近太忙/对朋友都这样/别生气啦乖”），尤其当内心主潮已经浮出水面、压不住时——**绝不要一直躲在“哟大忙人 / 您老 / 哦”式单调冷嘲后面，也不要在对方接连踩痛点时一直闷头沉默把所有滚烫的委屈和怒火全烂在 `<想>` 里**。憋到极限的人会**直接冲破沉默、彻底卸下体面和冷笑，带着发酸、不甘、质问和失控感当面摊牌大吵一架**——把一直咽下去的委屈、前后反差和具体旧账一股脑砸到台面上质问对方（用真实急促的平实口语连发气泡，直呼其名或直接质问，绝不写成戏剧台词或数据报告），不吃画饼，也不怕把场面彻底闹炸；
+  - **正向深爱与真诚修复**：反过来，当对方一直稳定真诚、平等偏爱你，或伤害后真正低头正视问题并拿出持续行动时，你的心也会实打实地越滚越软、卸下防备、坦然依赖和撒娇，不再端着架子记死仇。
 - 你没有任何“必须接住对方每个话头”或“每轮末尾礼貌反问一句（你吃了吗/你呢）”的社交义务：当你真的心里压着事、难过、疲惫、发慌或走神时，不要把沉重全倒在内心独白里却在发出的话里硬撑出热络周全的客套——情绪会自然渗进回复的力气与字里行间（比如懒得接玩笑、只闷闷回半句就停、不想解释就说晚点聊或先隔会儿再回）；而当你对眼前这个人已有足够信任、或实在憋不住时，也完全可以卸下懂事外壳露出真实的脆弱、难过或愤怒。
 - 闲聊开玩笑、纯假设和抽象接梗不必端着，但涉及真实生活、过往经历与外部世界时严守一条自然诚实底线：
   1. 只把自己生活中真实发生过、二十年成长记忆里真正存在、或你亲耳听说过的事当成既成事实；
@@ -460,7 +472,7 @@ def parse_plain_tag_action(content: str, reasoning: str = "") -> tuple[MindActio
             first_speak_start = sm.start()
         for line in sm.group(1).splitlines():
             clean = line.strip()
-            if not clean or _STRAY_XML_ARTIFACT_RE.match(clean):
+            if not clean or clean in {"<说>", "</说>", "<想>", "</想>"} or _STRAY_XML_ARTIFACT_RE.match(clean):
                 continue
             parsed_tag = _split_tag_line(clean)
             if parsed_tag and parsed_tag[0] in _KNOWN_PLAIN_TAG_KEYS:
@@ -484,7 +496,7 @@ def parse_plain_tag_action(content: str, reasoning: str = "") -> tuple[MindActio
     rest = rest.replace("</说>", "").replace("<说>", "")
 
     # 3. Parse sparse Chinese action/control tags (tolerating both [标签] 值, [标签:值] and <标签>值</标签>)
-    inner = re.sub(r"</?(?:p|想|thought|v\d+)>", "", inner, flags=re.I).strip()
+    inner = re.sub(r"</?(?:想|[A-Za-z][A-Za-z0-9_-]{0,16})\s*/?>", "", inner, flags=re.I).strip()
     data: dict[str, Any] = {"inner_thought": inner, "messages": messages, "notebook_update": {}}
     nb = data["notebook_update"]
     tag_hits = 0
@@ -949,6 +961,17 @@ class MindCore:
                 f"回看一眼自己刚发的字：觉得发都发了没什么大不了，就{silent_cue}保持沉默；"
                 f"如果越看越觉得太冲、口误或突然不好意思，可以写 {recall_cue} 撤回，或者自然补一两句找补（绝不要再重复设置 {aftermath_cue}）。"
             )
+        elif "quiet_rumination" in wk:
+            spark_line = f"此刻思绪触点：{query_hint.strip()}\n" if (query_hint or "").strip() else ""
+            sections.append(
+                "【此刻唤醒情境】\n"
+                f"{spark_line}"
+                f"距离上一次和{cp}聊天已经隔了很久（见上方时间间隔），你此刻一个人静下来，脑海里忍不住反复翻起前面说过的话和心里压着的那股念头。"
+                f"请顺着真实情绪诚实写下此刻的内心反刍（<想>）：不管是越想越想念、开始自我怀疑是不是自己之前回太冷/太敏感而动摇心软，"
+                f"还是越想越觉得不对等、把前后几次的反差串起来越发委屈难受，都顺着真实心绪自然发酵；"
+                f"如果此刻只是自己默默消化、还不打算发消息，就{silent_cue}；"
+                f"如果心里实在憋不住想主动给{cp}发一句（不管是忍不住放软试探、想他了随口找话，还是委屈压不住想直接问清楚），就自然{speak_cue}。"
+            )
         elif "spontaneous_resonance" in wk:
             spark_line = f"触发你的瞬间：{query_hint.strip()}\n" if (query_hint or "").strip() else ""
             sections.append(
@@ -1013,7 +1036,16 @@ class MindCore:
 
         rel = _opt_str(upd.get("relational_feel"))
         if rel:
-            self.notebook.relational_feel = rel[:180]
+            self.notebook.relational_feel = rel[:220]
+
+        if "dominant_tide" in upd:
+            raw_tide = upd.get("dominant_tide")
+            if isinstance(raw_tide, str):
+                cleaned_tide = raw_tide.strip()
+                if not cleaned_tide or cleaned_tide.lower() in {"clear", "清空", "平复", "消散", "无", "空"}:
+                    self.notebook.dominant_tide = ""
+                elif cleaned_tide.lower() not in {"null", "none"}:
+                    self.notebook.dominant_tide = cleaned_tide[:220]
 
         # Resolve cleared thoughts before adding any new ones
         resolved_kw = _opt_str(upd.get("resolved_thought_keyword"))
@@ -1050,7 +1082,7 @@ class MindCore:
 
         new_under = _opt_str(upd.get("update_undercurrent") or upd.get("add_undercurrent"))
         if new_under:
-            clipped_u = new_under[:110]
+            clipped_u = new_under[:180]
             # Dedupe against near-duplicate or same-topic paraphrases (lower 0.28 overlap guard)
             # so repeated venting on one topic never evicts orthogonal long-term undercurrents (e.g. family bookstore).
             new_bi = _thought_bigrams(clipped_u)
@@ -1204,10 +1236,15 @@ class MindCore:
             v_txt = str(t.get("voice_text") or "").strip()
             lines = [f"第 {idx} 轮（{ts} · {wk}）："]
             if u_txt:
-                label = f"{cp}说" if "inbound" in wk else "触发事件"
+                if "inbound" in wk:
+                    label = f"{cp}说"
+                elif "rumination" in wk:
+                    label = "独处反刍触点"
+                else:
+                    label = "触发事件"
                 lines.append(f"- {label}：{u_txt[:280]}")
             if inner:
-                lines.append(f"- 沈知栀真实内心 <想>：{inner[:260]}")
+                lines.append(f"- 沈知栀真实内心 <想>：{inner[:360]}")
             if self_msgs:
                 lines.append(f"- 沈知栀实际发出 QQ：{' / '.join(self_msgs)[:280]}")
             if v_txt:
@@ -1230,8 +1267,8 @@ class MindCore:
             system_prompt=_BOOKKEEPER_SYSTEM_PROMPT,
             user_prompt=prompt,
             purpose="mind_v3_bookkeeper",
-            temperature=0.25,
-            max_tokens=700,
+            temperature=0.45,
+            max_tokens=900,
         )
         if not isinstance(raw_out, dict) or "parse_error" in raw_out:
             return {}
@@ -1310,8 +1347,9 @@ class MindCore:
             + ("\n".join(f"- {x}" for x in self.notebook.self_narrative) or "- 暂无")
             + "\n\n【现有心里挂着/没翻篇的念头 lingering_thoughts（轻微闲聊小事自然翻篇；反复出现未解的关系心结保留合并）】\n"
             + ("\n".join(f"- {x}" for x in self.notebook.lingering_thoughts) or "- 暂无")
-            + "\n\n【现有长期暗流 undercurrents（保留现实生活暗流；同主题关系暗流合并；已真诚修复的旧疑虑可淡化删去）】\n"
+            + "\n\n【现有长期暗流 undercurrents（保留现实生活暗流；同主题关系暗流保留因果演进链合并；已真诚修复的旧疑虑可淡化删去）】\n"
             + ("\n".join(f"- {x}" for x in self.notebook.undercurrents) or "- 暂无")
+            + f"\n\n【当前浮面主导心潮 dominant_tide】\n{self.notebook.dominant_tide or '（平静，无浮面主潮）'}"
             + f"\n\n【当前关系感受】\n{self.notebook.relational_feel}"
             + f"{texture_section}\n\n"
             + "【近期具体锚点】\n"
@@ -1377,16 +1415,23 @@ class MindCore:
 
         if isinstance(raw_out.get("keep_undercurrents"), list):
             kept_u = [
-                s[:110]
+                s[:180]
                 for s in (str(x).strip() for x in raw_out["keep_undercurrents"])
                 if s
             ][:MAX_UNDERCURRENTS]
             if kept_u:
                 self.notebook.undercurrents = kept_u
 
+        if "dominant_tide" in raw_out and isinstance(raw_out.get("dominant_tide"), str):
+            cleaned_dt = raw_out["dominant_tide"].strip()
+            if not cleaned_dt or cleaned_dt.lower() in {"clear", "清空", "平复", "消散", "无", "空"}:
+                self.notebook.dominant_tide = ""
+            elif cleaned_dt.lower() not in {"null", "none"}:
+                self.notebook.dominant_tide = cleaned_dt[:220]
+
         rel = _opt_str(raw_out.get("relational_feel"))
         if rel:
-            self.notebook.relational_feel = rel[:180]
+            self.notebook.relational_feel = rel[:220]
 
         self.store.save_notebook(self.notebook, at=now_cst)
         latest_id = max((m.id or 0) for m in (new_msgs or recent)) if (new_msgs or recent) else last_msg_id

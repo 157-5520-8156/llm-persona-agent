@@ -1266,9 +1266,10 @@ async def test_consolidation_keeps_and_clears_undercurrents() -> None:
 def test_plain_tag_parser_handles_misplaced_tags_thought_and_forgotten_speak() -> None:
     """Verify misplaced control tags inside <说>, <thought> tags, stray XML, and forgotten <说> retry."""
     raw = (
-        "<thought>心里火大但懒得装客气</thought>\n"
+        "<thought>心里火大但懒得装客气</q></thought>\n"
         "<说>\n"
         "您继续忙吧。\n"
+        "<说>\n"
         "</v1>\n"
         "[表情包:meme:cat_eyeroll]\n"
         "</说>"
@@ -1290,4 +1291,103 @@ def test_plain_tag_parser_handles_misplaced_tags_thought_and_forgotten_speak() -
     act_s, ok_s = parse_plain_tag_action(silence)
     assert act_s.messages == []
     assert ok_s is True
+
+
+@pytest.mark.asyncio
+async def test_dominant_tide_snowball_render_and_clearance() -> None:
+    """Verify LivingNotebook.dominant_tide backwards compatibility, prominent rendering, causal
+    undercurrent length, and clean discharge back to empty upon resolution/consolidation."""
+    from companion_daemon.mind_v3.mind_core import render_notebook
+    from companion_daemon.mind_v3.models import LivingNotebook, MindAction
+
+    # 1. Backwards-compatible load from legacy JSON lacking dominant_tide
+    legacy = LivingNotebook.from_dict({"current_mood": "平静", "relational_feel": "聊得来"})
+    assert legacy.dominant_tide == ""
+    assert "主导心潮" not in render_notebook(legacy, counterpart_name="林哲")
+
+    # 2. Setting dominant_tide surfaces it prominently at top of notebook; causal chain preserves up to 180 chars
+    cfg = _make_config()
+    store = MindV3Store(":memory:")
+    try:
+        river = MemoryRiver(cfg, store)
+        fake_llm = FakeLLMClient(
+            [
+                {
+                    "stable_portrait": ["林哲在认真认错后持续兑现，相处踏实"],
+                    "idioculture": [],
+                    "self_narrative": [],
+                    "keep_lingering_thoughts": [],
+                    "keep_undercurrents": [
+                        "大三论文选题还没定下来",
+                        "从冷落委屈 → 他翻记录认真认错并提前报备订票 → 心里那股酸彻底化开，重新踏实下来",
+                    ],
+                    "dominant_tide": "",
+                    "relational_feel": "心里的委屈彻底化开了，踏实下来",
+                }
+            ]
+        )
+        mind = MindCore(cfg, store, river, fake_llm)  # type: ignore[arg-type]
+        t0 = _cst(2026, 5, 13, 23, 55)
+        chain = "从昨晚说满脑子都是我的甜 → 隔一天只回嗯刚看到 → 认真质问只换来哈哈行吧 → 今天说好的约会又被一句改天再约抹掉，委屈和火全顶到喉咙口"
+        await mind._apply_notebook_update(
+            MindAction(
+                messages=["你今天不把话说清楚谁也别睡"],
+                notebook_update={
+                    "dominant_tide": "一整天的委屈和火彻底炸开，手指发抖，必须当面问清楚",
+                    "update_undercurrent": chain,
+                },
+            ),
+            now_cst=t0,
+            wakeup_kind="inbound_qq",
+        )
+        rendered = render_notebook(mind.notebook, counterpart_name="林哲")
+        assert "浮出水面的主导心潮" in rendered
+        assert rendered.index("主导心潮") < rendered.index("此刻心境")
+        assert chain in mind.notebook.undercurrents[-1]
+
+        # 3. Consolidation cleanly discharges dominant_tide back to "" upon genuine repair
+        t1 = _cst(2026, 5, 19, 22, 0)
+        store.add_message(ChatMessage(id=None, speaker="user", text="周日票订好了全听你安排", at=t1))
+        ran = await mind.consolidate_long_term_memory(now=t1, force=True)
+        assert ran is True
+        assert mind.notebook.dominant_tide == ""
+        assert "主导心潮" not in render_notebook(mind.notebook, counterpart_name="林哲")
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_quiet_rumination_organic_trigger_fires_on_prolonged_silence() -> None:
+    """Verify prolonged silence (>=18h) with dominant_tide triggers quiet_rumination with 20h dedupe."""
+    from companion_daemon.mind_v3.models import EmbodiedState
+    from companion_daemon.mind_v3.runtime import MindV3Runtime
+
+    class _NoopFeeds:
+        async def fetch_all(self, *_a: Any, **_kw: Any) -> list[str]:
+            return []
+
+    cfg = _make_config()
+    store = MindV3Store(":memory:")
+    fake_llm = FakeLLMClient([{"inner_thought": "翻来覆去睡不着", "messages": []}])
+    rt = MindV3Runtime(cfg, store=store, llm=fake_llm, feeds=_NoopFeeds(), pacing_enabled=False)  # type: ignore[arg-type]
+    try:
+        t0 = _cst(2026, 5, 4, 23, 0)
+        t_silent = _cst(2026, 5, 5, 21, 0)  # 22h silence!
+        store.add_message(ChatMessage(id=None, speaker="user", text="满脑子都是你", at=t0))
+        store.add_message(ChatMessage(id=None, speaker="self", text="你今天喝了什么甜东西呀", at=t0 + timedelta(minutes=2)))
+        rt.mind.notebook.dominant_tide = "昨晚那句甜话还烫着，今天一整天没动静，心里空落落发慌"
+        store.save_notebook(rt.mind.notebook, at=t0 + timedelta(minutes=2))
+        rt.world.save_embodied(EmbodiedState(asleep=False, awake_hours=8.0, updated_at=t_silent))
+
+        triggered = await rt.run_organic_triggers(now=t_silent)
+        assert triggered == "quiet_rumination"
+        assert len(fake_llm.calls) == 1
+        assert "反复翻起前面说过的话" in fake_llm.calls[0]["user_prompt"]
+
+        # Second check 2 hours later must dedupe cleanly (no spam!)
+        triggered2 = await rt.run_organic_triggers(now=t_silent + timedelta(hours=2))
+        assert triggered2 is None
+    finally:
+        await rt.aclose()
+        store.close()
 

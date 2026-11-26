@@ -741,22 +741,36 @@ class MindV3Runtime:
                 )
                 return "circadian_winddown"
 
-        # 5. Prolonged unresolved silence (>=18h) -> 6D CCRT rumination
-        if silence_h >= 18.0 and nb.lingering_thoughts and hasattr(self.memory, "detect_organic_resonance"):
-            spark = self.memory.detect_organic_resonance(
-                "",
-                now=turn_now,
-                silence_gap_hours=silence_h,
-                lingering_thoughts=nb.lingering_thoughts,
-                idioculture=nb.idioculture,
-            )
-            if spark and self._claim_organic_dedupe(str(spark["dedupe_key"]), now=turn_now, ttl_hours=12.0):
-                await self.run_living_checkin(
+        # 5. Prolonged unresolved silence (>=18h) -> 6D CCRT resonance or quiet inner rumination
+        if silence_h >= 18.0 and (nb.lingering_thoughts or nb.dominant_tide):
+            if nb.lingering_thoughts and hasattr(self.memory, "detect_organic_resonance"):
+                spark = self.memory.detect_organic_resonance(
+                    "",
                     now=turn_now,
-                    hint=str(spark["spark"]),
-                    wakeup_kind="spontaneous_resonance",
+                    silence_gap_hours=silence_h,
+                    lingering_thoughts=nb.lingering_thoughts,
+                    idioculture=nb.idioculture,
                 )
-                return "spontaneous_resonance"
+                if spark and self._claim_organic_dedupe(str(spark["dedupe_key"]), now=turn_now, ttl_hours=12.0):
+                    await self.run_living_checkin(
+                        now=turn_now,
+                        hint=str(spark["spark"]),
+                        wakeup_kind="spontaneous_resonance",
+                    )
+                    return "spontaneous_resonance"
+            if not self._has_unanswered_self_streak(count=2):
+                rum_key = f"quiet_rumination:{turn_now.date().isoformat()}"
+                if self._claim_organic_dedupe(rum_key, now=turn_now, ttl_hours=20.0):
+                    hint = (
+                        nb.dominant_tide
+                        or (nb.lingering_thoughts[-1] if nb.lingering_thoughts else "")
+                    )
+                    await self.run_living_checkin(
+                        now=turn_now,
+                        hint=hint,
+                        wakeup_kind="quiet_rumination",
+                    )
+                    return "quiet_rumination"
 
         return None
 
