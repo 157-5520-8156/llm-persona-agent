@@ -1354,9 +1354,9 @@ async def test_outreach_governor_pressure_decay_2stage_afterglow_hot_lull_and_ra
     assert any("拍一拍" in n for n in gov.factual_tool_mirror(now=t0 + timedelta(minutes=3)))
     gov.record_delivered_tools(["photo:123"], now=t0 + timedelta(minutes=5))
     photo_notes = gov.factual_tool_mirror(now=t0 + timedelta(minutes=10))
-    assert any("随手拍" in n for n in photo_notes)
+    assert any("照片" in n for n in photo_notes)
     # 2 hours later, single older photo no longer clutters mirror
-    assert not any("随手拍" in n for n in gov.factual_tool_mirror(now=t0 + timedelta(hours=2)))
+    assert not any("照片" in n for n in gov.factual_tool_mirror(now=t0 + timedelta(hours=2)))
 
     # 4. End-to-end 2-stage afterglow (Wave 1 silent reflection -> Wave 2 deeper follow-up) & rare hot_lull
     store2 = MindV3Store(":memory:")

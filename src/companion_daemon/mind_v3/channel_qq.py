@@ -777,6 +777,15 @@ class QQChannelPlugin:
                             if m.seen_before_recall
                             else "[撤回了一条消息，我没来得及看清内容]"
                         )
+                elif m.speaker == "self" and m.modality == "photo":
+                    # Fold own sent photos to a brief memory trace so lush photography prose in history
+                    # doesn't act as an autoregressive few-shot magnet for consecutive `[拍照]` turns.
+                    if (total - idx) > 6:
+                        body = "（之前发过一张照片）"
+                    else:
+                        raw_p = re.sub(r"^\[发(?:来|了)一张(?:随手拍|照片)[：:]\s*|\]$", "", m.text or "").strip()
+                        gist = (raw_p[:16] + "…") if len(raw_p) > 16 else raw_p
+                        body = f"（发了张照片：{gist}）" if gist else "（发了张照片）"
                 elif m.speaker == "self" and m.modality == "text":
                     tid = turn_id_by_idx.get(idx, -1)
                     # Physical Fuzzy-Trace working-memory attenuation when statistical self-echo
@@ -1166,7 +1175,7 @@ class QQChannelPlugin:
                             ChatMessage(
                                 id=None,
                                 speaker="self",
-                                text=f"[发来一张随手拍：{scene}]",
+                                text=f"[发了一张照片：{scene[:60]}]",
                                 at=emit_at,
                                 modality="photo",
                                 platform_msg_id=platform_id,

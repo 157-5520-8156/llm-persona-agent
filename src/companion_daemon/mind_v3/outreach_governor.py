@@ -446,11 +446,13 @@ class OutreachGovernor:
                 mins_ago = int(max(0.0, (now_cst - latest_photo).total_seconds()) // 60)
                 if mins_ago <= 45:
                     notes.append(
-                        f"大约 {max(1, mins_ago)} 分钟前刚刚发过一张随手拍"
-                        f"（最近 3 小时已发 {len(recent_3h)} 张）"
+                        f"大约 {max(1, mins_ago)} 分钟前刚刚发过一张照片"
+                        f"（最近 3 小时已发 {len(recent_3h)} 张），这轮直接打字聊天更自然，不必连续配图"
                     )
                 elif len(recent_3h) >= 2:
-                    notes.append(f"最近 3 小时已经发过 {len(recent_3h)} 张随手拍")
+                    notes.append(
+                        f"最近 3 小时已经发过 {len(recent_3h)} 张照片，日常聊天只打字更自然"
+                    )
 
         return notes
 

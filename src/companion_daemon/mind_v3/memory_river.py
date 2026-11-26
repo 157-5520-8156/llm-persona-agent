@@ -449,7 +449,7 @@ class MemoryRiver:
         who_tag = "" if "user" in rec.known_by else "（私下经历，对方按理不知情）"
 
         if rec.kind == "prehistory":
-            body = rec.text[:180] + ("…" if len(rec.text) > 180 else "")
+            body = rec.text if len(rec.text) <= 360 else (rec.text[:359] + "…")
             return f"[过往记忆·{occ_cst.year}年]{who_tag} {body}"
         if rec.kind == "life_chapter":
             stamp = occ_cst.strftime("%Y年%m月" if age_days > 45.0 else "%m月%d日")
