@@ -193,6 +193,31 @@ def _is_near_duplicate_thought(a: str, b: str) -> bool:
     return overlap >= 0.42
 
 
+_PROMPT_META_TAG_RE = re.compile(r"^(?:-\s*)?(?:\[[^\]]{1,36}\]\s*|(?:【[^】]{1,24}】|（[^）]{1,24}）)\s*)+")
+
+
+def _strip_prompt_line_tags(line: str) -> str:
+    return _PROMPT_META_TAG_RE.sub("", (line or "").strip()).strip()
+
+
+def _line_covered_by_existing(candidate: str, existing_bodies: list[tuple[str, set[str]]]) -> bool:
+    """Return True if a memory/recall line duplicates content already shown in notebook/world_block."""
+    clean = _strip_prompt_line_tags(candidate)
+    if len(clean) < 6:
+        return False
+    cand_bi = _thought_bigrams(clean)
+    for ex_clean, ex_bi in existing_bodies:
+        if not ex_clean:
+            continue
+        if clean == ex_clean or clean in ex_clean or (len(ex_clean) >= 10 and ex_clean in clean):
+            return True
+        if cand_bi and ex_bi:
+            overlap = len(cand_bi & ex_bi) / max(1, min(len(cand_bi), len(ex_bi)))
+            if overlap >= 0.50:
+                return True
+    return False
+
+
 _QQ_AFFORDANCES_TEMPLATE = """可用手机 QQ 动作（⚠️以下动作全部仅发送给手机另一头的 QQ 聊天对象【{counterpart_name}】，绝不是跟身边面对面的室友/朋友说话，也不是发微信群；不想给{counterpart_name}发 QQ 就保持沉默）：
 - messages: 发给【{counterpart_name}】的 QQ 私聊气泡数组（不设死板条数和字数框框：随口应一声可以就一两个字，真聊兴起了、吐槽、讲一段完整往事或认真掰扯想法时按真人习惯自然展开；聊刚经历的事时用活人口语讲自己的反应和最抓人的半截，绝不把世界事件原文像新闻播报一样逐句照抄拆泡；若真想分享手机里刷到的某个 B 站视频，直接把原视频的 https://www.bilibili.com/video/BV... 链接放进一条气泡即可自动发成 B 站小程序卡片，绝不编造不存在的 BV 号；如果你此刻其实是在回应身边的人、在微信群里说话，或者暂时不想找{counterpart_name}聊天，务必填 []，把现实中的互动写进 life_intention 或 inner_thought）
 - sticker: 可选表情包名称（克制使用：绝大多数回合填 null 只打字，不要连续几轮都附带表情包；偶尔想抛一张收尾或缓和气氛时再挑，如 摊会儿/猫猫探头/无语沉默/得意偷笑/举锤敲打/猫猫问号/哼/行叭/忍住不哭/墙角沮丧/送你花花）
@@ -874,6 +899,15 @@ class MindCore:
             else []
         )
 
+        # Cross-section semantic dedup pool (prevents paying 3x-4x uncached tokens for the same event
+        # already printed verbatim in notebook.concrete_anchors or world_block!).
+        covered_pool: list[tuple[str, set[str]]] = []
+        for block_txt in (nb_block, world_block or ""):
+            for raw_ln in block_txt.splitlines():
+                stripped = _strip_prompt_line_tags(raw_ln)
+                if len(stripped) >= 8:
+                    covered_pool.append((stripped, _thought_bigrams(stripped)))
+
         mem_lines: list[str] = []
         if prospective:
             mem_lines.append(
@@ -885,17 +919,39 @@ class MindCore:
                 "走过的阶段章节记忆（跨月时间纵深，含生活与关系里真正留下印记的转折，类似处境重演或触景时自然浮现）：\n"
                 + "\n".join(f"- {ch}" for ch in recent_chapters)
             )
+            for ch in recent_chapters:
+                cs = _strip_prompt_line_tags(ch)
+                if len(cs) >= 8:
+                    covered_pool.append((cs, _thought_bigrams(cs)))
         if recent_facts:
-            mem_lines.append(
-                "近 48 小时记住的具体事（完整原貌）：\n"
-                + "\n".join(f"- {f}" for f in recent_facts)
-            )
-        if recalled:
-            seen = set(recent_facts) | set(recent_chapters)
-            uniq = [r for r in recalled if r not in seen]
-            if uniq:
+            uniq_facts: list[str] = []
+            for f in recent_facts:
+                if _line_covered_by_existing(f, covered_pool):
+                    continue
+                clipped_f = f if len(f) <= 130 else (f[:129] + "…")
+                uniq_facts.append(clipped_f)
+                fs = _strip_prompt_line_tags(f)
+                if len(fs) >= 8:
+                    covered_pool.append((fs, _thought_bigrams(fs)))
+                if len(uniq_facts) >= 8:
+                    break
+            if uniq_facts:
                 mem_lines.append(
-                    "此刻脑海里自然浮现的联想记忆：\n" + "\n".join(f"- {r}" for r in uniq)
+                    "近 48 小时记住的具体事：\n"
+                    + "\n".join(f"- {f}" for f in uniq_facts)
+                )
+        if recalled:
+            uniq_recalled: list[str] = []
+            for r in recalled:
+                if _line_covered_by_existing(r, covered_pool):
+                    continue
+                uniq_recalled.append(r)
+                rs = _strip_prompt_line_tags(r)
+                if len(rs) >= 8:
+                    covered_pool.append((rs, _thought_bigrams(rs)))
+            if uniq_recalled:
+                mem_lines.append(
+                    "此刻脑海里自然浮现的联想记忆：\n" + "\n".join(f"- {r}" for r in uniq_recalled)
                 )
         if is_inbound:
             mismatch = self.memory.detect_prior_knowledge_mismatch(query_hint)

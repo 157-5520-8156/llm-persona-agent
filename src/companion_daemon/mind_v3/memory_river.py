@@ -449,7 +449,8 @@ class MemoryRiver:
         who_tag = "" if "user" in rec.known_by else "（私下经历，对方按理不知情）"
 
         if rec.kind == "prehistory":
-            return f"[过往记忆·{occ_cst.year}年]{who_tag} {rec.text}"
+            body = rec.text[:180] + ("…" if len(rec.text) > 180 else "")
+            return f"[过往记忆·{occ_cst.year}年]{who_tag} {body}"
         if rec.kind == "life_chapter":
             stamp = occ_cst.strftime("%Y年%m月" if age_days > 45.0 else "%m月%d日")
             return f"[过往阶段章节·{stamp}]{who_tag} {rec.text[:140]}"
@@ -471,8 +472,8 @@ class MemoryRiver:
         now: datetime,
         silence_gap_hours: float = 0.0,
         unresolved_texts: list[str] | None = None,
-        top_k_prehistory: int = 3,
-        top_k_episodic: int = 4,
+        top_k_prehistory: int = 2,
+        top_k_episodic: int = 3,
     ) -> list[str]:
         """Hybrid 6D CCRT resonance + 1024-dim BGE-M3 cosine + CJK morphological bigrams."""
         q = (query or "").strip()
@@ -566,7 +567,7 @@ class MemoryRiver:
             r_bi = _cjk_bigrams(rec.text)
             lex = len(q_bi & r_bi) / max(1, min(len(q_bi), 8)) if (q_bi and r_bi) else 0.0
             score = (0.72 * dense + 0.28 * lex) if has_dense else lex
-            threshold = 0.38 if has_dense else 0.14
+            threshold = 0.42 if has_dense else 0.14
             if score >= threshold or (has_dense and lex >= 0.25):
                 pre_scored.append((score, rec))
 
@@ -577,12 +578,38 @@ class MemoryRiver:
         # Deduplicate while preserving order
         return list(dict.fromkeys(out))
 
-    def recent_memories_lines(self, now: datetime, *, hours: float = 48.0) -> list[str]:
-        """Unfiltered recent episodic memories from MindV3Store within the last `hours`."""
+    def recent_memories_lines(
+        self,
+        now: datetime,
+        *,
+        hours: float = 48.0,
+        limit: int = 12,
+    ) -> list[str]:
+        """Recent episodic memories from MindV3Store within `hours`, deduplicated newest-first."""
         now_cst = to_shanghai(now) or now_shanghai()
         cutoff = now_cst - timedelta(hours=hours)
-        items = self.store.recent_memories(since=cutoff, limit=20)
-        return [self.format_with_fading(rec, now_cst) for rec in items]
+        items = self.store.recent_memories(since=cutoff, limit=max(limit * 2, 20))
+        kept_rev: list[EpisodicMemory] = []
+        kept_bis: list[set[str]] = []
+        for rec in reversed(items):
+            bi = _cjk_bigrams(rec.text)
+            is_dup = False
+            for existing, ex_bi in zip(kept_rev, kept_bis):
+                if rec.text == existing.text or rec.text in existing.text or existing.text in rec.text:
+                    is_dup = True
+                    break
+                if bi and ex_bi:
+                    overlap = len(bi & ex_bi) / max(1, min(len(bi), len(ex_bi)))
+                    if overlap >= 0.55:
+                        is_dup = True
+                        break
+            if is_dup:
+                continue
+            kept_rev.append(rec)
+            kept_bis.append(bi)
+            if len(kept_rev) >= limit:
+                break
+        return [self.format_with_fading(rec, now_cst) for rec in reversed(kept_rev)]
 
     def recent_chapters(self, now: datetime, *, limit: int = 6) -> list[str]:
         """Return chronological cross-month life/relational chapter memories (0ms SQLite scan)."""

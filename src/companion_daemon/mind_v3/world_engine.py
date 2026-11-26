@@ -376,6 +376,38 @@ def _contains_premature_sleep_settlement(text: str) -> bool:
     return any(marker in text for marker in _PREMATURE_SLEEP_SETTLEMENT_MARKERS)
 
 
+def _compact_feed_item_for_prompt(item: str, *, max_chars: int = 84) -> str:
+    """Trim verbose passive-feed excerpts for LLM prompts while strictly preserving Bilibili URLs."""
+    text = str(item or "").strip()
+    if len(text) <= max_chars:
+        return text
+    url = ""
+    if "https://www.bilibili.com/video/" in text:
+        idx = text.find("https://www.bilibili.com/video/")
+        url = text[idx:].split()[0].strip()
+        head = text[:idx].strip()
+    else:
+        head = text
+    budget = max(32, max_chars - (len(url) + 1 if url else 0))
+    if len(head) > budget:
+        head = head[: budget - 1].rstrip(" ｜|，、。") + "…"
+    return f"{head} {url}".strip() if url else head
+
+
+def _select_prompt_feed_items(items: list[str], *, limit: int = 5) -> list[str]:
+    """Select compact prompt feed items while ensuring Bilibili items stay visible."""
+    if len(items) <= limit:
+        return list(items)
+    bili = [x for x in items if "bilibili.com/video/" in x or x.startswith("[B站")]
+    others = [x for x in items if x not in bili]
+    picked = list(bili[:2])
+    for item in others:
+        if len(picked) >= limit:
+            break
+        picked.append(item)
+    return picked[:limit]
+
+
 class WorldEngine:
     """Independent external reality engine persisted via MindV3Store."""
 
@@ -386,7 +418,7 @@ class WorldEngine:
         llm: Any | None = None,
         feeds: ExternalFeedsClient | None = None,
         *,
-        world_step_interval_minutes: float = 45.0,
+        world_step_interval_minutes: float = 90.0,
         texture_seed_probability: float = 0.65,
     ) -> None:
         self.config = config
@@ -756,7 +788,12 @@ class WorldEngine:
         return False, None
 
     def _should_run_world_step(self, local: datetime, meta: dict[str, Any]) -> bool:
-        min_gap = timedelta(minutes=self._world_step_interval_minutes)
+        eff_minutes = (
+            min(self._world_step_interval_minutes, 30.0)
+            if self.get_pending_intention()
+            else self._world_step_interval_minutes
+        )
+        min_gap = timedelta(minutes=eff_minutes)
         last_step_at = to_shanghai(meta.get("last_world_step_at"))
         if last_step_at is not None and (local - last_step_at) < min_gap:
             return False
@@ -777,6 +814,7 @@ class WorldEngine:
         needs_daily_outfit: bool = False,
         texture_seed: tuple[str, str] | None = None,
     ) -> str:
+        """Cache-ordered world step prompt: stable background FIRST, volatile timestamp LAST."""
         hhmm = local.strftime("%Y-%m-%d %H:%M")
         wday = _WEEKDAYS_ZH[local.weekday()]
         daypart = _daypart_zh(local.hour)
@@ -784,20 +822,99 @@ class WorldEngine:
         horizon = self.load_macro_horizon()
         base_note = str(horizon.get("current_base_note") or bio["typical_base"])
         emb = self.load_embodied()
-        sections = [
-            f"【目标推进时刻（你要写的现状是这一刻！）】\n{hhmm}（{wday}·{daypart}，北京时间；{bio['season']}{bio['decade']}）｜天气：{emb.weather}｜已清醒约 {_format_awake_hours(emb.awake_hours)} 小时",
+
+        # 1. Stable prefix (high DeepSeek KV cache hit across consecutive ticks!)
+        sections: list[str] = [
             f"【当前所在城市与生活据点（地点演进务必严格遵守！）】\n{bio['age']} 岁｜{bio['life_stage']}｜据点：{base_note}",
-            "",
-            f"【上一个已知旧状态（距目标时刻已过去约 {elapsed_hours:.1f} 小时，请勿当作当前现状照抄！）】",
-            f"当时地点与活动：{prev_location or emb.location}｜{prev_activity or emb.current_activity}",
-            f"当时穿着与身边人：{emb.appearance}｜{emb.co_presence or '独处'}",
-            "",
-            "【世界背景与近期记录】",
-            self.render_present_world(local),
-            "",
-            "【近7天生活节奏参考】",
-            self.recent_7d_variety_summary(local),
         ]
+        npcs = self.store.all_npcs()
+        if npcs:
+            sections.append("\n【身边熟悉的人】")
+            for npc in npcs:
+                extra = (
+                    f"；近期挂念：{' / '.join(npc.open_notes[-3:])}"
+                    if npc.open_notes
+                    else ""
+                )
+                sections.append(f"- {npc.name}（{npc.relation}）：{npc.recent_state}{extra}")
+
+        life_arcs = horizon.get("life_arcs") if isinstance(horizon.get("life_arcs"), list) else []
+        milestones = horizon.get("settled_milestones") if isinstance(horizon.get("settled_milestones"), list) else []
+        if life_arcs or milestones:
+            sections.append("\n【近期跨周/跨月人生主线】")
+            for arc in life_arcs[:3]:
+                if isinstance(arc, dict) and arc.get("arc"):
+                    nxt = f"（下一步：{arc['next_inflection']}）" if arc.get("next_inflection") else ""
+                    sections.append(f"- 【{arc['arc']}】{arc.get('stage', '')}{nxt}")
+            for ms in milestones[-4:]:
+                sections.append(f"- [已落定] {ms}")
+
+        cues = self.special_date_cues(local)
+        if cues:
+            sections.append("\n【日历与时间节点】\n" + "\n".join(f"- {c}" for c in cues))
+
+        leads = self.get_user_leads()
+        if leads:
+            sections.append("\n【对方曾随口安利过的线索（去不去全看自己兴致）】\n" + "\n".join(f"- {ld}" for ld in leads[-5:]))
+
+        # 2. Semi-stable recent state & open arcs (rendered ONCE — zero duplication!)
+        open_arcs = self.store.open_causal_events(limit=4)
+        if open_arcs:
+            sections.append(
+                "\n【尚未尘埃落定的重大生活线（若角色意图触及或时机合适可自然推进下一阶段，已结案则把 event_id 放入 resolved_event_ids）】"
+            )
+            for arc in open_arcs:
+                st = arc.occurred_at.astimezone(SHANGHAI_TZ).strftime("%m-%d %H:%M")
+                sections.append(
+                    f"- ({arc.event_id}) [{st}] {arc.summary[:140]}｜未决边界：{arc.unknown_boundary[:80]}"
+                )
+
+        recent_evs = self.store.recent_world_events(limit=5)
+        if recent_evs:
+            sections.append("\n【最近真实发生的事】")
+            for idx, ev in enumerate(recent_evs):
+                st = ev.occurred_at.astimezone(SHANGHAI_TZ).strftime("%m-%d %H:%M")
+                summ = ev.summary if idx >= len(recent_evs) - 2 else (ev.summary[:100] + ("…" if len(ev.summary) > 100 else ""))
+                sections.append(f"- [{st}] {summ}")
+
+        passive_feed = _select_prompt_feed_items(self.get_passive_feed(), limit=5)
+        if passive_feed:
+            sections.append(
+                "\n【手机后台随手滑到过的内容（可选灵感）】\n"
+                + "\n".join(f"- {_compact_feed_item_for_prompt(x, max_chars=84)}" for x in passive_feed)
+            )
+
+        sections.extend(
+            [
+                "\n【近7天生活节奏参考】",
+                self.recent_7d_variety_summary(local),
+            ]
+        )
+
+        nb = self.store.load_notebook()
+        mood_bits = [f"当前心境：{nb.current_mood}"]
+        if nb.lingering_thoughts:
+            mood_bits.append(f"心里挂着的事：{nb.lingering_thoughts[-1]}")
+        recent_chat = self.store.recent_messages(3)
+        if recent_chat:
+            chat_brief = " / ".join(
+                f"{'她' if m.speaker == 'self' else '对方'}：{m.text[:36]}"
+                for m in recent_chat
+                if not (m.recalled and not m.seen_before_recall)
+            )
+            if chat_brief:
+                mood_bits.append(f"最近聊天动向：{chat_brief}")
+        sections.append("\n【角色内心与近期动向参考（只读，保持世界与聊天连贯）】\n" + "\n".join(mood_bits))
+
+        # 3. Volatile tick-specific timestamp & directives LAST (maximizes KV cache hit!)
+        sections.extend(
+            [
+                f"\n【上一个已知旧状态（距目标时刻已过去约 {elapsed_hours:.1f} 小时，请勿当作当前现状照抄！）】",
+                f"当时地点与活动：{prev_location or emb.location}｜{prev_activity or emb.current_activity}",
+                f"当时穿着与身边人：{emb.appearance}｜{emb.co_presence or '独处'}",
+                f"\n【目标推进时刻（你要写的现状是这一刻！）】\n{hhmm}（{wday}·{daypart}，北京时间；{bio['season']}{bio['decade']}）｜天气：{emb.weather}｜已清醒约 {_format_awake_hours(emb.awake_hours)} 小时",
+            ]
+        )
         if just_woke_up:
             h_txt = f"约 {slept_hours:.1f} 小时" if slept_hours is not None else "一夜"
             sections.append(
@@ -826,7 +943,7 @@ class WorldEngine:
                 f"- {texture_seed[1]}"
             )
         # Anti-dorm-lockin nudge when recent awake ticks all stayed inside the dorm room
-        recent_evs_for_loc = self.store.recent_world_events(limit=3)
+        recent_evs_for_loc = recent_evs[-3:]
         if (
             9 <= local.hour <= 21
             and len(recent_evs_for_loc) >= 3
@@ -837,31 +954,6 @@ class WorldEngine:
             sections.append(
                 "\n【空间呼吸提示】近几拍一直待在寝室，此刻是白天/傍晚，请自然安排她走出寝室（食堂、校园、上海街巷、书店、咖啡馆或影院），别一直锁在书桌前。"
             )
-        nb = self.store.load_notebook()
-        mood_bits = [f"当前心境：{nb.current_mood}"]
-        if nb.lingering_thoughts:
-            mood_bits.append(f"心里挂着的事：{nb.lingering_thoughts[-1]}")
-        recent_chat = self.store.recent_messages(3)
-        if recent_chat:
-            chat_brief = " / ".join(
-                f"{'她' if m.speaker == 'self' else '对方'}：{m.text[:36]}"
-                for m in recent_chat
-                if not (m.recalled and not m.seen_before_recall)
-            )
-            if chat_brief:
-                mood_bits.append(f"最近聊天动向：{chat_brief}")
-        sections.append("\n【角色内心与近期动向参考（只读，保持世界与聊天连贯）】\n" + "\n".join(mood_bits))
-
-        open_arcs = self.store.open_causal_events(limit=4)
-        if open_arcs:
-            sections.append(
-                "\n【尚未尘埃落定的重大生活线（不会被日常琐事顶掉；若角色意图触及或时机合适可自然推进下一阶段，已结案则把 event_id 放入 resolved_event_ids）】"
-            )
-            for arc in open_arcs:
-                st = arc.occurred_at.astimezone(SHANGHAI_TZ).strftime("%m-%d %H:%M")
-                sections.append(
-                    f"- ({arc.event_id}) [{st}] {arc.summary}｜未决边界：{arc.unknown_boundary}"
-                )
 
         pending = self.get_pending_world_checks()
         if pending:
@@ -1341,31 +1433,42 @@ class WorldEngine:
                 lines.append(f"- {cue}")
 
         cp = self.config.counterpart_name
-        events = self.store.recent_world_events(limit=8)
+        events = self.store.recent_world_events(limit=5)
         recent_ids = {ev.event_id for ev in events}
         older_open_arcs = [
-            arc for arc in self.store.open_causal_events(limit=4) if arc.event_id not in recent_ids
+            arc for arc in self.store.open_causal_events(limit=3) if arc.event_id not in recent_ids
         ]
         if older_open_arcs:
             lines.append("\n前几天尚未尘埃落定的事（仍在心上）：")
             for arc in older_open_arcs:
                 st = arc.occurred_at.astimezone(SHANGHAI_TZ).strftime("%m-%d %H:%M")
                 arc_tag = "【已聊过】" if arc.shared_with_user else f"【私下发生·尚未向{cp}提过】"
-                lines.append(f"- [{st}]{arc_tag} {arc.summary}")
-                lines.append(f"  （客观未知边界：{arc.unknown_boundary}）")
+                arc_sum = arc.summary[:120] + ("…" if len(arc.summary) > 120 else "")
+                arc_unk = arc.unknown_boundary[:70] + ("…" if len(arc.unknown_boundary) > 70 else "")
+                lines.append(f"- [{st}]{arc_tag} {arc_sum}")
+                if arc_unk:
+                    lines.append(f"  （客观未知边界：{arc_unk}）")
         if events:
             lines.append("\n今天与近期真实发生的事：")
-            for ev in events:
+            ev_total = len(events)
+            for idx, ev in enumerate(events):
                 st = ev.occurred_at.astimezone(SHANGHAI_TZ).strftime("%m-%d %H:%M")
                 tag = "【已聊过】" if ev.shared_with_user else f"【私下发生·尚未向{cp}提过】"
-                lines.append(f"- [{st}]{tag} {ev.summary}")
+                is_recent_two = idx >= ev_total - 2
+                ev_sum = ev.summary if is_recent_two or len(ev.summary) <= 100 else (ev.summary[:99] + "…")
+                lines.append(f"- [{st}]{tag} {ev_sum}")
                 if ev.unknown_boundary:
-                    lines.append(f"  （客观未知边界：{ev.unknown_boundary}）")
+                    unk = (
+                        ev.unknown_boundary
+                        if is_recent_two or len(ev.unknown_boundary) <= 64
+                        else (ev.unknown_boundary[:63] + "…")
+                    )
+                    lines.append(f"  （客观未知边界：{unk}）")
 
         npcs = self.store.all_npcs()
         if npcs:
             lines.append(
-                f"\n身边熟悉的人（你的现实熟人，非陌生人；除非你曾在 QQ 上介绍过，否则{cp}并不认识他们也不了解其近况）："
+                f"\n身边熟悉的人（现实熟人，除非曾聊过否则{cp}并不认识）："
             )
             for npc in npcs:
                 extra = (
@@ -1377,12 +1480,12 @@ class WorldEngine:
 
         passive_feed = self.get_passive_feed()
         if passive_feed:
-            shown = passive_feed[:8]
+            shown = _select_prompt_feed_items(passive_feed, limit=5)
             lines.append(
-                f"\n手机后台随手滑到过的内容（共 {len(passive_feed)} 条，含真实豆瓣书评/知乎长文/热映电影/B站热门视频，仅作非强制背景见闻，合兴致时可真读进去或顺手分享，完全不必硬提）："
+                f"\n手机后台随手滑到过的内容（{len(shown)}/{len(passive_feed)} 条，仅作非强制背景见闻，合兴致可随手分享，不必硬提）："
             )
             for item in shown:
-                lines.append(f"- {item}")
+                lines.append(f"- {_compact_feed_item_for_prompt(item, max_chars=84)}")
 
         leads = self.get_user_leads()
         if leads:

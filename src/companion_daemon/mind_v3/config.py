@@ -53,7 +53,7 @@ class MindV3Config:
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     openrouter_model: str = "google/gemini-3.5-flash-lite"
     mind_output_mode: str = "json"
-    bookkeeper_debounce_seconds: float = 15.0
+    bookkeeper_debounce_seconds: float = 45.0
     bookkeeper_max_pending_turns: int = 4
 
 
@@ -122,9 +122,9 @@ def load_mind_v3_config(
     ).strip()
     output_mode = _resolve_output_mode(provider)
     try:
-        debounce_s = max(0.0, float(os.getenv("MIND_V3_BOOKKEEPER_DEBOUNCE_SECONDS") or "15.0"))
+        debounce_s = max(0.0, float(os.getenv("MIND_V3_BOOKKEEPER_DEBOUNCE_SECONDS") or "45.0"))
     except ValueError:
-        debounce_s = 15.0
+        debounce_s = 45.0
 
     return MindV3Config(
         primary_provider=provider,

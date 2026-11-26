@@ -747,3 +747,50 @@ async def test_ephemeral_life_texture_pulse_anti_collapse_and_daily_outfit_once_
     assert "【本拍偶发生活发散切面" not in stub_llm.calls[2]["user_prompt"]
     store.close()
 
+
+@pytest.mark.asyncio
+async def test_world_step_cache_ordering_90m_cadence_intention_fastpath_and_feed_compaction() -> None:
+    """Verify cost/hygiene optimizations:
+    1. Stable NPC/base blocks strictly precede volatile timestamp in `world_engine_step` for KV cache hits.
+    2. Default 90m idle cadence skips 60m tick, while explicit `life_intention` fast-paths at 35m!
+    3. Compact prompt passive_feed preserves Bilibili canonical URLs while trimming 240-char Zhihu walls.
+    """
+    from companion_daemon.mind_v3.world_engine import _compact_feed_item_for_prompt
+
+    long_zhihu = "[知乎日报] 现代人能吃得惯古代普通老百姓家里的菜吗？｜" + ("长文摘要内容" * 40)
+    compacted_zhihu = _compact_feed_item_for_prompt(long_zhihu, max_chars=84)
+    assert len(compacted_zhihu) <= 84 and compacted_zhihu.endswith("…")
+
+    long_bili = (
+        "[B站热门] 这是一个超级长但依然需要保留完整链接的秋日上海散步记录视频（散步bot）"
+        "｜视频摘要也很长很长很长 https://www.bilibili.com/video/BV1nov26xyz"
+    )
+    compacted_bili = _compact_feed_item_for_prompt(long_bili, max_chars=84)
+    assert "https://www.bilibili.com/video/BV1nov26xyz" in compacted_bili
+
+    store = MindV3Store(":memory:")
+    cfg = _make_config()
+    stub_llm = _StubLLM(
+        [
+            {"embodied_update": {"location": "华东师大图书馆"}, "event": None},
+            {"embodied_update": {"location": "愚园路旧书店"}, "event": None},
+        ]
+    )
+    engine = WorldEngine(cfg, store, llm=stub_llm)
+    t0 = datetime(2026, 11, 26, 10, 0, tzinfo=SHANGHAI_TZ)
+    await engine.tick(now=t0)
+    assert len(stub_llm.calls) == 1
+    up = stub_llm.calls[0]["user_prompt"]
+    assert up.index("【身边熟悉的人】") < up.index("【目标推进时刻")
+
+    # 60m later without intention: skipped under 90m idle cadence
+    await engine.tick(now=t0 + timedelta(minutes=60))
+    assert len(stub_llm.calls) == 1
+
+    # Explicit self-intention fast-paths at 35m (>= 30m)!
+    engine.apply_self_intention("出门去愚园路旧书店逛逛", now=t0 + timedelta(minutes=65))
+    await engine.tick(now=t0 + timedelta(minutes=70))
+    assert len(stub_llm.calls) == 2
+    store.close()
+
+

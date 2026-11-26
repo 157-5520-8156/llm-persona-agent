@@ -1756,5 +1756,42 @@ async def test_vocabulary_free_self_echo_lockin_detection_feed_folding_and_recen
         store.close()
 
 
+@pytest.mark.asyncio
+async def test_sensory_prompt_cross_section_semantic_dedup_and_recent_memory_dedup() -> None:
+    """Verify duplicate episodic memories already shown in notebook/world_block are not billed 3x-4x."""
+    cfg = _make_config()
+    store = MindV3Store(":memory:")
+    try:
+        river = MemoryRiver(cfg, store)
+        now = _cst(2026, 11, 26, 20, 45)
+        dup_a = "翻班群原消息确认：选题意向表只需填姓名、学号、大致方向，11月30日周一下午五点前交纸质表"
+        dup_b = "翻班群原文件确认：选题意向表只填姓名、学号、大致方向，11月30日周一下午五点前交教务办"
+        uniq_c = "晚上顺路去校门口打印店把古代文学课的讲义装订成了小册子"
+        await river.add_episodic(kind="episodic_world", text=dup_a, occurred_at=now - timedelta(hours=8), known_by={"self", "user"}, embed=False)
+        await river.add_episodic(kind="episodic_world", text=dup_b, occurred_at=now - timedelta(hours=7), known_by={"self", "user"}, embed=False)
+        await river.add_episodic(kind="episodic_chat", text=uniq_c, occurred_at=now - timedelta(hours=1), known_by={"self", "user"}, embed=False)
+
+        # 1. recent_memories_lines collapses near-duplicate episodic rows automatically
+        recent_lines = river.recent_memories_lines(now, hours=48.0)
+        assert sum(1 for ln in recent_lines if "选题意向表" in ln) == 1
+        assert any("打印店" in ln for ln in recent_lines)
+
+        # 2. _build_sensory_prompt skips facts already covered by world_block, while keeping unique ones!
+        mind = MindCore(cfg, store, river, FakeLLMClient([]))  # type: ignore[arg-type]
+        world_block = f"今天与近期真实发生的事：\n- [11-26 12:30]【已聊过】 {dup_a}"
+        prompt = await mind._build_sensory_prompt(
+            now_cst=now,
+            wakeup_kind="inbound_qq",
+            world_block=world_block,
+            qq_feed_block="[11-26 20:44] 小林：今晚干嘛呢",
+            query_hint="选题意向表交了吗",
+        )
+        assert prompt.count("选题意向表") == 1
+        assert "打印店" in prompt
+    finally:
+        store.close()
+
+
+
 
 
