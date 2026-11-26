@@ -916,13 +916,20 @@ class MindV3Runtime:
             or ((turn_now.hour >= 23 or turn_now.hour < 4) and embodied.awake_hours >= 13.0)
         )
         if is_late_drowsy:
+            # Skip circadian_winddown if she already spoke on QQ within the last 45m (avoids same-second
+            # double-firing right after a late-night world_event or active goodbye chat).
+            recent_self_late = self.store.recent_own_messages(3)
+            recently_spoke_late = any(
+                abs((turn_now - m.at.astimezone(SHANGHAI_TZ)).total_seconds()) < 2700.0
+                for m in recent_self_late
+            )
             night_date = (
                 (turn_now - timedelta(days=1)).date().isoformat()
                 if turn_now.hour < 6
                 else turn_now.date().isoformat()
             )
             wind_key = f"circadian_winddown:{night_date}"
-            if self._claim_organic_dedupe(wind_key, now=turn_now, ttl_hours=18.0):
+            if not recently_spoke_late and self._claim_organic_dedupe(wind_key, now=turn_now, ttl_hours=18.0):
                 await self.run_living_checkin(
                     now=turn_now,
                     hint="夜深了有点犯困，准备慢慢收尾这一天。",

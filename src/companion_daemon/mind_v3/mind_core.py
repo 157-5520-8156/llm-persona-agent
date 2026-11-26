@@ -74,12 +74,12 @@ _CONSOLIDATION_SYSTEM_PROMPT = """你是沈知栀的内心记忆整理者（低�
 
 _LEADING_STAMP_RE = re.compile(r"^(?:\[\d{2}-\d{2}\s+\d{2}:\d{2}\]\s*)+")
 _CJK_NOISE_RE = re.compile(r"[的了着过吧呢嘛呀啊哦嗯哈就都也还又在把被让给和与跟\s，。！？?!；;、]")
-_SPEAK_BLOCK_RE = re.compile(r"<说>\s*(.*?)\s*</说>", re.S)
+_SPEAK_BLOCK_RE = re.compile(r"<[说說]>\s*(.*?)\s*</[说說]>", re.S)
 _THINK_BLOCK_RE = re.compile(r"<(?:想|thought)>\s*(.*?)\s*</(?:想|thought)>", re.S | re.I)
-_THINK_UNCLOSED_RE = re.compile(r"<(?:想|thought)>\s*(.*?)\s*(?=<说>|\[|【|</说>|$)", re.S | re.I)
+_THINK_UNCLOSED_RE = re.compile(r"<(?:想|thought)>\s*(.*?)\s*(?=<[说說]>|\[|【|</[说說]>|$)", re.S | re.I)
 _BRACKET_TAG_RE = re.compile(r"^\s*[\[【]([^\]】]+)[\]】]\s*[:：]?\s*(.*)$")
 _XML_TAG_RE = re.compile(r"^\s*<([^/>\s]+)>\s*(.*?)\s*</\1>\s*$")
-_STRAY_XML_ARTIFACT_RE = re.compile(r"^\s*</?[A-Za-z][A-Za-z0-9_-]{0,16}\s*/?>\s*$")
+_STRAY_XML_ARTIFACT_RE = re.compile(r"^\s*</?(?:[A-Za-z][A-Za-z0-9_-]{0,16}|[说說想])\s*/?>\s*$")
 _KNOWN_PLAIN_TAG_KEYS = frozenset(
     {
         "语音",
@@ -529,14 +529,14 @@ def parse_plain_tag_action(content: str, reasoning: str = "") -> tuple[MindActio
                     continue
                 messages.append(clean)
     else:
-        # Tolerate missing closing `</说>` at EOF (common minor formatting slip in plain_tags mode)
-        m_open = re.search(r"<说>\s*(.*)$", text_wo_think, re.S)
+        # Tolerate missing closing `</说>`/`</說>` at EOF (common minor formatting slip in plain_tags mode)
+        m_open = re.search(r"<[说說]>\s*(.*)$", text_wo_think, re.S)
         if m_open:
             first_speak_start = m_open.start()
             unclosed_speak_span = (m_open.start(), m_open.end())
             for line in m_open.group(1).splitlines():
-                clean = line.strip()
-                if not clean or clean in {"<说>", "</说>", "<想>", "</想>"} or _STRAY_XML_ARTIFACT_RE.match(clean):
+                clean = re.sub(r"</?[说說想]\s*/?>", "", line).strip()
+                if not clean or _STRAY_XML_ARTIFACT_RE.match(clean):
                     continue
                 parsed_tag = _split_tag_line(clean)
                 if parsed_tag and parsed_tag[0] in _KNOWN_PLAIN_TAG_KEYS:
@@ -559,8 +559,8 @@ def parse_plain_tag_action(content: str, reasoning: str = "") -> tuple[MindActio
         rest = text_wo_think[: unclosed_speak_span[0]]
     else:
         rest = _SPEAK_BLOCK_RE.sub("", text_wo_think)
-    # Remove any stray orphaned </说> (e.g. if model accidentally closed <想> with </说>)
-    rest = rest.replace("</说>", "").replace("<说>", "")
+    # Remove any stray orphaned </说>/<說> (e.g. if model accidentally closed <想> with </说> or used Traditional 說)
+    rest = re.sub(r"</?[说說]\s*/?>", "", rest)
 
     # 3. Parse sparse Chinese action/control tags (tolerating both [标签] 值, [标签:值] and <标签>值</标签>)
     inner = re.sub(r"</?(?:想|[A-Za-z][A-Za-z0-9_-]{0,16})\s*/?>", "", inner, flags=re.I).strip()

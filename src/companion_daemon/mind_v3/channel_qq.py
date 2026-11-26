@@ -624,7 +624,18 @@ class QQChannelPlugin:
 
         last_msg = recent[-1]
         silence_s = max(0.0, (now_local - last_msg.at.astimezone(SHANGHAI_TZ)).total_seconds())
-        was_hot_before_silence = hot_streak_turns >= 3
+        # Detect mutually settled natural partings/goodbyes in the final 3 messages so a scheduled
+        # "going to eat / study / sleep / talk tomorrow" farewell isn't misread as sudden drop-off.
+        tail_txt = " ".join(str(m.text or "") for m in recent[-3:])
+        ended_with_parting = bool(
+            re.search(
+                r"(?:晚安|先睡|去睡|早点睡|明天见|明晚聊|明天聊|回聊|回头聊|晚点聊|"
+                r"先去了|先去忙|先去吃|先去预习|先去洗|去洗澡|去吃饭|去干饭|先炫|"
+                r"先撤|拜拜|溜了|不打扰你|先忙你的|放过你)",
+                tail_txt,
+            )
+        )
+        was_hot_before_silence = (hot_streak_turns >= 3) and not ended_with_parting
         avg_reply_s = round(sum(inter_gaps) / len(inter_gaps), 1) if inter_gaps else None
 
         if cadence.heat == "hot" or (was_hot_before_silence and silence_s <= 1800.0):
@@ -1031,7 +1042,7 @@ class QQChannelPlugin:
                 for m in recent_own
                 if not m.recalled
                 and m.modality == "text"
-                and 0.0 <= (emit_at - m.at.astimezone(SHANGHAI_TZ)).total_seconds() <= 90.0
+                and abs((emit_at - m.at.astimezone(SHANGHAI_TZ)).total_seconds()) <= 90.0
             }
             recent_norm.discard("")
             if recent_norm:

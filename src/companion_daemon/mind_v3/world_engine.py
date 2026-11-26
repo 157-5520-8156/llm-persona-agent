@@ -418,7 +418,7 @@ class WorldEngine:
         llm: Any | None = None,
         feeds: ExternalFeedsClient | None = None,
         *,
-        world_step_interval_minutes: float = 90.0,
+        world_step_interval_minutes: float = 120.0,
         texture_seed_probability: float = 0.65,
     ) -> None:
         self.config = config
@@ -803,7 +803,7 @@ class WorldEngine:
 
     def _should_run_world_step(self, local: datetime, meta: dict[str, Any]) -> bool:
         eff_minutes = (
-            min(self._world_step_interval_minutes, 30.0)
+            min(self._world_step_interval_minutes, 45.0)
             if self.get_pending_intention()
             else self._world_step_interval_minutes
         )
