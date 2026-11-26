@@ -629,7 +629,7 @@ class QQChannelPlugin:
         tail_txt = " ".join(str(m.text or "") for m in recent[-3:])
         ended_with_parting = bool(
             re.search(
-                r"(?:晚安|先睡|去睡|早点睡|明天见|明晚聊|明天聊|回聊|回头聊|晚点聊|"
+                r"(?:晚安|先睡|去睡|早点睡|明天见|明儿见|回见|明晚聊|明天聊|明天再聊|改天聊|下回聊|回聊|回头聊|晚点聊|"
                 r"先去了|先去忙|先去吃|先去预习|先去洗|去洗澡|去吃饭|去干饭|先炫|"
                 r"先撤|拜拜|溜了|不打扰你|先忙你的|放过你)",
                 tail_txt,
