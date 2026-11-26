@@ -513,18 +513,36 @@ def parse_plain_tag_action(content: str, reasoning: str = "") -> tuple[MindActio
     messages: list[str] = []
     misplaced_tag_lines: list[str] = []
     first_speak_start: int | None = None
-    for sm in _SPEAK_BLOCK_RE.finditer(text_wo_think):
-        if first_speak_start is None:
-            first_speak_start = sm.start()
-        for line in sm.group(1).splitlines():
-            clean = line.strip()
-            if not clean or clean in {"<说>", "</说>", "<想>", "</想>"} or _STRAY_XML_ARTIFACT_RE.match(clean):
-                continue
-            parsed_tag = _split_tag_line(clean)
-            if parsed_tag and parsed_tag[0] in _KNOWN_PLAIN_TAG_KEYS:
-                misplaced_tag_lines.append(clean)
-                continue
-            messages.append(clean)
+    speak_matches = list(_SPEAK_BLOCK_RE.finditer(text_wo_think))
+    unclosed_speak_span: tuple[int, int] | None = None
+    if speak_matches:
+        for sm in speak_matches:
+            if first_speak_start is None:
+                first_speak_start = sm.start()
+            for line in sm.group(1).splitlines():
+                clean = line.strip()
+                if not clean or clean in {"<说>", "</说>", "<想>", "</想>"} or _STRAY_XML_ARTIFACT_RE.match(clean):
+                    continue
+                parsed_tag = _split_tag_line(clean)
+                if parsed_tag and parsed_tag[0] in _KNOWN_PLAIN_TAG_KEYS:
+                    misplaced_tag_lines.append(clean)
+                    continue
+                messages.append(clean)
+    else:
+        # Tolerate missing closing `</说>` at EOF (common minor formatting slip in plain_tags mode)
+        m_open = re.search(r"<说>\s*(.*)$", text_wo_think, re.S)
+        if m_open:
+            first_speak_start = m_open.start()
+            unclosed_speak_span = (m_open.start(), m_open.end())
+            for line in m_open.group(1).splitlines():
+                clean = line.strip()
+                if not clean or clean in {"<说>", "</说>", "<想>", "</想>"} or _STRAY_XML_ARTIFACT_RE.match(clean):
+                    continue
+                parsed_tag = _split_tag_line(clean)
+                if parsed_tag and parsed_tag[0] in _KNOWN_PLAIN_TAG_KEYS:
+                    misplaced_tag_lines.append(clean)
+                    continue
+                messages.append(clean)
     # Capture untagged pre-<说> inner monologue cleanly into inner_thought (NEVER into messages!)
     if not had_think_tag and not inner and first_speak_start is not None:
         pre_speak = text_wo_think[:first_speak_start].strip()
@@ -537,7 +555,10 @@ def parse_plain_tag_action(content: str, reasoning: str = "") -> tuple[MindActio
         ]
         if pre_lines:
             inner = " ".join(pre_lines)[:320]
-    rest = _SPEAK_BLOCK_RE.sub("", text_wo_think)
+    if unclosed_speak_span is not None:
+        rest = text_wo_think[: unclosed_speak_span[0]]
+    else:
+        rest = _SPEAK_BLOCK_RE.sub("", text_wo_think)
     # Remove any stray orphaned </说> (e.g. if model accidentally closed <想> with </说>)
     rest = rest.replace("</说>", "").replace("<说>", "")
 
@@ -1228,8 +1249,21 @@ class MindCore:
                 if is_shared
                 else f"[{stamp}·私下未提] {clean_anchor[:104]}"
             )
-            if dated_entry not in self.notebook.concrete_anchors:
-                self.notebook.concrete_anchors.append(dated_entry)
+            # Deduplicate near-identical concrete anchors in-place (prevents bookkeeper repeating
+            # the same fact across consecutive turns with slightly different wording/timestamps).
+            dup_idx: int | None = None
+            for idx_a, existing_a in enumerate(self.notebook.concrete_anchors):
+                ex_body = _strip_prompt_line_tags(existing_a)
+                if ex_body and (
+                    clean_anchor == ex_body
+                    or _is_near_duplicate_thought(clean_anchor, ex_body)
+                ):
+                    dup_idx = idx_a
+                    break
+            if dup_idx is not None:
+                self.notebook.concrete_anchors[dup_idx] = dated_entry
+                continue
+            self.notebook.concrete_anchors.append(dated_entry)
             prospective_dt = extract_prospective_datetime(clean_anchor, now_cst)
             await self.memory.add_episodic(
                 kind="episodic_chat" if is_shared else "episodic_world",

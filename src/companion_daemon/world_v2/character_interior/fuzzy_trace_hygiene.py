@@ -447,7 +447,7 @@ def detect_opener_and_phrase_lockin(
         for seg in (leading_clean_segment(raw),)
         if len(seg) >= 2
     ]
-    window = cleaned_openers[-6:]
+    window = cleaned_openers[-8:]
     w_len = len(window)
 
     # Deduplicate adjacent identical bubbles before scoring general lexical repetition
@@ -496,19 +496,43 @@ def detect_opener_and_phrase_lockin(
         elif top1_qualifies:
             locked_opener, locked_hits = top1, cnt1
 
-    # Detect statistically over-represented content 2-grams across recent bubbles (>=3 bubbles)
+    # Detect statistically over-represented content 2-grams & 3-grams across recent bubbles
+    # (window=18 bubbles covers ~6-7 multi-bubble turns so 1-per-turn catchphrase loops get caught!).
     bg_counter: Counter[str] = Counter()
-    for body in cleaned_bubbles[-10:]:
+    tg_counter: Counter[str] = Counter()
+    for body in cleaned_bubbles[-18:]:
         seen_bg: set[str] = set()
-        for bg in _content_bigrams(body):
-            if bg[0] in _CORE_GRAMMAR_CHARS and bg[1] in _CORE_GRAMMAR_CHARS:
-                continue
-            if locked_opener and bg.startswith(locked_opener):
-                continue
-            seen_bg.add(bg)
+        seen_tg: set[str] = set()
+        for seg in _CLEAN_SEGMENT_RE.findall(body):
+            if len(seg) >= 2:
+                for idx in range(len(seg) - 1):
+                    bg = seg[idx : idx + 2]
+                    if bg[0] in _CORE_GRAMMAR_CHARS and bg[1] in _CORE_GRAMMAR_CHARS:
+                        continue
+                    if locked_opener and bg.startswith(locked_opener):
+                        continue
+                    seen_bg.add(bg)
+            if len(seg) >= 3:
+                for idx in range(len(seg) - 2):
+                    tg = seg[idx : idx + 3]
+                    if all(ch in _CORE_GRAMMAR_CHARS for ch in tg):
+                        continue
+                    if locked_opener and tg.startswith(locked_opener):
+                        continue
+                    seen_tg.add(tg)
         for bg in seen_bg:
             bg_counter[bg] += 1
-    repeated_bgs = tuple(bg for bg, cnt in bg_counter.most_common(3) if cnt >= 3)
+        for tg in seen_tg:
+            tg_counter[tg] += 1
+
+    # Prefer full 3-gram catchphrases (e.g., 3-char idioms/suffixes) over their overlapping 2-gram fragments
+    top_tgs = [tg for tg, cnt in tg_counter.most_common(3) if cnt >= 3]
+    top_bgs = [
+        bg
+        for bg, cnt in bg_counter.most_common(6)
+        if cnt >= 3 and not any(bg in tg for tg in top_tgs)
+    ]
+    repeated_bgs = tuple((top_tgs + top_bgs)[:3])
 
     lockin_active = bool(locked_opener) or rep.attenuation_active or bool(repeated_bgs)
     severe = (locked_hits >= 4) or (rep.attenuation_level >= 0.55)

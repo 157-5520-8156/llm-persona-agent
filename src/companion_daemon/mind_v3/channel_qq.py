@@ -987,9 +987,43 @@ class QQChannelPlugin:
             except Exception as exc:
                 logger.warning("send_poke failed: %s", exc)
 
-        # 5. Text bubbles with realistic thumb-typing inter-bubble pacing + 90s exact-duplicate guard
+        # 5. Text bubbles with factual BV-URL grounding guard, realistic pacing, & 90s exact-duplicate guard
         emit_at = max(now_local, now_shanghai()) if self.pacing_enabled else now_local
-        clean_messages = [str(m).strip() for m in (action.messages or []) if str(m).strip()]
+        raw_clean = [str(m).strip() for m in (action.messages or []) if str(m).strip()]
+        # Factual transport guard: prevent sending fabricated placeholder Bilibili BV URLs
+        # (e.g. classic LLM hallucination BV1xx411c7mR) that never appeared in any grounded source.
+        if any(_BILIBILI_BV_RE.search(b) for b in raw_clean):
+            grounded_bvids: set[str] = set()
+            feed_raw = self.store.load_kv("passive_feed")
+            if isinstance(feed_raw, list):
+                for item in feed_raw:
+                    grounded_bvids.update(_BILIBILI_BV_RE.findall(str(item)))
+            for ev in self.store.recent_world_events(limit=24):
+                grounded_bvids.update(_BILIBILI_BV_RE.findall(ev.summary or ""))
+            for msg in self.store.recent_messages(limit=30):
+                grounded_bvids.update(_BILIBILI_BV_RE.findall(msg.text or ""))
+            sanitized_clean: list[str] = []
+            for bubble in raw_clean:
+                found_bvs = _BILIBILI_BV_RE.findall(bubble)
+                if found_bvs and any(bv not in grounded_bvids for bv in found_bvs):
+                    cleaned_b = bubble
+                    for bv in found_bvs:
+                        if bv not in grounded_bvids:
+                            logger.warning("Stripped ungrounded/fabricated Bilibili BV link: %s", bv)
+                            cleaned_b = re.sub(
+                                rf"https?://(?:www\.|m\.)?bilibili\.com/video/{re.escape(bv)}[^\s]*|{re.escape(bv)}",
+                                "",
+                                cleaned_b,
+                                flags=re.I,
+                            )
+                    cleaned_b = cleaned_b.strip()
+                    if cleaned_b:
+                        sanitized_clean.append(cleaned_b)
+                else:
+                    sanitized_clean.append(bubble)
+            clean_messages = sanitized_clean
+        else:
+            clean_messages = raw_clean
         if clean_messages and not action.recall_own_last:
             recent_own = self.store.recent_own_messages(6)
             recent_norm = {

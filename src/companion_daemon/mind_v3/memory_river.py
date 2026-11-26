@@ -694,9 +694,14 @@ class MemoryRiver:
         return None
 
     def prospective_trigger_candidates(self, now: datetime) -> list[dict[str, str]]:
-        """Pure-CPU prospective countdown trigger candidates (pre-event 15-75m, post-event 20-120m)."""
+        """Pure-CPU prospective countdown trigger candidates (pre-event 15-75m, post-event 20-120m).
+
+        Deduplicates multiple near-identical memories pointing to the same target hour so one upcoming
+        class/appointment never spams multiple reminders back-to-back.
+        """
         now_cst = to_shanghai(now) or now_shanghai()
         out: list[dict[str, str]] = []
+        seen_slots: list[tuple[datetime, set[str]]] = []
         for rec in self.store.prospective_memories():
             if "user" not in rec.known_by:
                 continue
@@ -704,10 +709,28 @@ class MemoryRiver:
             if target is None:
                 continue
             delta_min = int(round((target - now_cst).total_seconds() / 60.0))
+            if not (15 <= delta_min <= 75 or -120 <= delta_min <= -20):
+                continue
+            rec_bi = _cjk_bigrams(rec.text)
+            is_dup = False
+            for prev_t, prev_bi in seen_slots:
+                if abs((target - prev_t).total_seconds()) <= 45 * 60:
+                    ov = len(rec_bi & prev_bi) / max(1, min(len(rec_bi), len(prev_bi))) if (rec_bi and prev_bi) else 1.0
+                    if ov >= 0.30:
+                        is_dup = True
+                        break
+            if is_dup:
+                continue
+            seen_slots.append((target, rec_bi))
+            # Shared event-level key across pre/post window for the same hour prevents nagging twice
+            # when the user hasn't replied yet; distinct days/hours still fire cleanly.
+            slot_key = f"prosp_slot:{target.strftime('%Y%m%d%H')}"
             if 15 <= delta_min <= 75:
                 out.append(
                     {
                         "dedupe_key": f"prosp_pre:{rec.mem_id}",
+                        "slot_key": slot_key,
+                        "phase": "pre",
                         "hint": f"之前记挂的事快到点了（还有约 {_format_hm_duration(delta_min)}）：{rec.text}",
                     }
                 )
@@ -715,6 +738,8 @@ class MemoryRiver:
                 out.append(
                     {
                         "dedupe_key": f"prosp_post:{rec.mem_id}",
+                        "slot_key": slot_key,
+                        "phase": "post",
                         "hint": f"之前记挂的事原定时间刚过去约 {_format_hm_duration(-delta_min)}：{rec.text}",
                     }
                 )

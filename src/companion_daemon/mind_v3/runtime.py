@@ -837,10 +837,21 @@ class MindV3Runtime:
                             )
                             return "circadian_wake"
 
-        # 2. Prospective countdown triggers (pre-event / post-event)
+        # 2. Prospective countdown triggers (pre-event / post-event; respect unanswered streak & event slot!)
         if hasattr(self.memory, "prospective_trigger_candidates"):
             for cand in self.memory.prospective_trigger_candidates(turn_now):
+                # Never stack multiple prospective reminders back-to-back when user hasn't replied yet
+                if self._has_unanswered_self_streak(count=2):
+                    continue
+                slot_key = str(cand.get("slot_key") or cand["dedupe_key"])
+                # For post-event check-ins, skip if pre-event for the exact same slot already fired
+                # while user still hasn't replied since.
+                if cand.get("phase") == "post" and self._has_unanswered_self_streak(count=1):
+                    dedupe_map = self.store.load_kv("organic_wake_dedupe") or {}
+                    if isinstance(dedupe_map, dict) and slot_key in dedupe_map:
+                        continue
                 if self._claim_organic_dedupe(cand["dedupe_key"], now=turn_now, ttl_hours=24.0):
+                    self._claim_organic_dedupe(slot_key, now=turn_now, ttl_hours=6.0)
                     await self.run_living_checkin(
                         now=turn_now,
                         hint=cand["hint"],
@@ -898,9 +909,11 @@ class MindV3Runtime:
                         )
                         return "spontaneous_resonance"
 
-        # 4. Late-night drowsiness transition (once per night -> natural winddown / self-chosen sleep)
-        is_late_drowsy = embodied.awake_hours >= 15.5 or (
-            (turn_now.hour >= 23 or turn_now.hour < 4) and embodied.awake_hours >= 13.0
+        # 4. Late-night drowsiness transition (ONLY during genuine late-night hours 22:00-03:59, never at 10 AM!)
+        is_night_window = turn_now.hour >= 22 or turn_now.hour < 4
+        is_late_drowsy = is_night_window and (
+            embodied.awake_hours >= 15.5
+            or ((turn_now.hour >= 23 or turn_now.hour < 4) and embodied.awake_hours >= 13.0)
         )
         if is_late_drowsy:
             night_date = (

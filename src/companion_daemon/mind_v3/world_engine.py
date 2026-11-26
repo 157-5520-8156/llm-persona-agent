@@ -772,9 +772,23 @@ class WorldEngine:
         if prev_at is not None and dt_hours > 0:
             embodied.awake_hours = round(min(24.0, embodied.awake_hours + dt_hours), 2)
 
-        # Express genuine physiological drowsiness without forcing a 2 AM knockout:
-        # she decides herself via life_intention when to sleep; only extreme >20h exhaustion backstops.
-        if (2 <= local.hour < 6) and embodied.awake_hours >= 20.0:
+        # Express genuine physiological drowsiness without forcing a rigid midnight knockout:
+        # she decides herself via life_intention when to sleep, while quiet deep-night hours
+        # (01:30-05:59 after >=11h awake with no recent user chat in 90m, or >20h exhaustion)
+        # naturally settle her into sleep so she doesn't stay magically awake all night until 10 AM.
+        recent_user_chat_active = False
+        if 1 <= local.hour < 6:
+            recent_msgs = self.store.recent_messages(limit=4)
+            user_times = [m.at for m in recent_msgs if m.speaker == "user"]
+            if user_times and 0.0 <= (local - max(user_times)).total_seconds() <= 5400.0:
+                recent_user_chat_active = True
+        deep_night_settle = (
+            (local.hour >= 2 or (local.hour == 1 and local.minute >= 30))
+            and local.hour < 6
+            and embodied.awake_hours >= 10.5
+            and not recent_user_chat_active
+        )
+        if ((2 <= local.hour < 6) and embodied.awake_hours >= 20.0) or deep_night_settle:
             embodied.asleep = True
             embodied.current_activity = "睡觉中"
             embodied.physical_friction = "正在睡觉，没看手机"
