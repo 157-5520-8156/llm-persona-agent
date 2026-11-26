@@ -219,6 +219,13 @@ class MindV3Store:
             r = self._conn.execute("SELECT MAX(id) FROM messages").fetchone()
             return int(r[0] or 0) if r else 0
 
+    def earliest_message_at(self) -> datetime | None:
+        with self._lock:
+            r = self._conn.execute("SELECT MIN(at) FROM messages").fetchone()
+            if not r or not r[0]:
+                return None
+            return to_shanghai(r[0])
+
     def message_exists_by_platform_id(self, platform_msg_id: str) -> bool:
         if not platform_msg_id:
             return False

@@ -39,6 +39,7 @@ logger = logging.getLogger(__name__)
 
 _QQ_RECALL_WINDOW_SECONDS = 120.0
 _BILIBILI_BV_RE = re.compile(r"(?<![A-Za-z0-9])(BV1[A-Za-z0-9]{9})(?![A-Za-z0-9])")
+_BILIBILI_SHORT_RE = re.compile(r"https?://b23\.tv/[0-9A-Za-z_-]{4,24}")
 
 _QQ_FACE_ID_TO_NAME: dict[str, str] = {
     "5": "撇嘴",
@@ -324,10 +325,51 @@ class QQChannelPlugin:
                                 "path": str(data.get("path") or "").strip(),
                             }
                         )
+                    elif seg_type == "video":
+                        attachments.append(
+                            {
+                                "kind": "video",
+                                "file": str(data.get("file") or "").strip(),
+                                "url": str(data.get("url") or "").strip(),
+                                "path": str(data.get("path") or "").strip(),
+                                "file_id": str(data.get("file_id") or "").strip(),
+                                "name": str(data.get("name") or "").strip(),
+                            }
+                        )
+                    elif seg_type == "forward":
+                        fid = str(data.get("id") or data.get("resid") or data.get("file_name") or "").strip()
+                        if fid:
+                            attachments.append({"kind": "forward", "id": fid})
+                    elif seg_type == "file":
+                        attachments.append(
+                            {
+                                "kind": "file",
+                                "file": str(data.get("file") or "").strip(),
+                                "url": str(data.get("url") or "").strip(),
+                                "path": str(data.get("path") or "").strip(),
+                                "file_id": str(data.get("file_id") or "").strip(),
+                                "name": str(data.get("name") or data.get("file_name") or data.get("file") or "").strip(),
+                                "file_size": data.get("file_size") or data.get("size"),
+                            }
+                        )
                     elif seg_type == "json":
                         card_text = _extract_json_card_summary(data)
                         if card_text:
                             text_parts.append(card_text)
+                        raw_json_str = data.get("data") if isinstance(data.get("data"), str) else ""
+                        if raw_json_str and "multimsg" in raw_json_str.lower() and "resid" in raw_json_str:
+                            try:
+                                parsed_card = json.loads(raw_json_str)
+                                detail = (
+                                    (parsed_card.get("meta") or {}).get("detail")
+                                    if isinstance(parsed_card, dict)
+                                    else None
+                                )
+                                resid = str((detail or {}).get("resid") or "").strip() if isinstance(detail, dict) else ""
+                                if resid:
+                                    attachments.append({"kind": "forward", "id": resid})
+                            except Exception:
+                                pass
             elif isinstance(raw_segments, str) and raw_segments.strip():
                 text_parts.append(raw_segments.strip())
             elif isinstance(payload.get("raw_message"), str) and str(payload["raw_message"]).strip():
@@ -338,6 +380,9 @@ class QQChannelPlugin:
 
             has_images = any(a.get("kind") == "image" for a in attachments)
             has_records = any(a.get("kind") == "record" for a in attachments)
+            has_videos = any(a.get("kind") == "video" for a in attachments)
+            has_forwards = any(a.get("kind") == "forward" for a in attachments)
+            has_files = any(a.get("kind") == "file" for a in attachments)
 
             if combined_text:
                 modality = "text"
@@ -347,6 +392,16 @@ class QQChannelPlugin:
             elif has_records:
                 modality = "voice"
                 combined_text = "[发来一条语音]"
+            elif has_videos:
+                modality = "video"
+                combined_text = "[发来一段短视频]"
+            elif has_forwards:
+                modality = "forward"
+                combined_text = "[发来一条合并转发聊天记录]"
+            elif has_files:
+                modality = "file"
+                first_name = next((str(a.get("name") or "").strip() for a in attachments if a.get("kind") == "file"), "")
+                combined_text = f"[发来一个文件：{first_name}]" if first_name else "[发来一个文件]"
             else:
                 return None
 

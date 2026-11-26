@@ -20,7 +20,7 @@ import time
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from .channel_qq import _BILIBILI_BV_RE, QQChannelPlugin
+from .channel_qq import _BILIBILI_BV_RE, _BILIBILI_SHORT_RE, QQChannelPlugin
 from .config import MindV3Config, load_mind_v3_config
 from .media_plugin import MediaPlugin
 from .memory_river import _cjk_bigrams
@@ -287,46 +287,92 @@ class MindV3Runtime:
             # Prepare native multimodal image data URLs (zero vision approval detour!).
             resolved_images: list[str] = [u for u in (image_data_urls or []) if u]
             latest_user_attachment = resolved_images[-1] if resolved_images else ""
+            load_images_from_atts = not resolved_images
 
-            if not resolved_images:
-                for m in messages:
-                    if m.recalled and not m.seen_before_recall:
-                        continue
-                    for att in m.attachments or []:
-                        if att.get("kind") == "image" and len(resolved_images) < 4:
-                            candidate = str(att.get("url") or att.get("path") or att.get("file") or "").strip()
-                            if candidate:
-                                data_url = await self.media.load_image_as_data_url(
-                                    candidate,
-                                    onebot_api_url=self.config.onebot_api_url,
-                                    access_token=self.config.onebot_access_token,
-                                )
-                                if data_url:
-                                    resolved_images.append(data_url)
-                                    latest_user_attachment = data_url
-                                elif not latest_user_attachment:
-                                    latest_user_attachment = candidate
-                        elif att.get("kind") == "record":
-                            transcript = await self.media.transcribe_inbound_voice(
-                                att,
+            for m in messages:
+                if m.recalled and not m.seen_before_recall:
+                    continue
+                for att in m.attachments or []:
+                    if load_images_from_atts and att.get("kind") == "image" and len(resolved_images) < 4:
+                        candidate = str(att.get("url") or att.get("path") or att.get("file") or "").strip()
+                        if candidate:
+                            data_url = await self.media.load_image_as_data_url(
+                                candidate,
                                 onebot_api_url=self.config.onebot_api_url,
                                 access_token=self.config.onebot_access_token,
                             )
-                            if transcript:
-                                m.text = transcript
-                                if m.id:
-                                    self.store.update_message_text(m.id, transcript)
+                            if data_url:
+                                resolved_images.append(data_url)
+                                latest_user_attachment = data_url
+                            elif not latest_user_attachment:
+                                latest_user_attachment = candidate
+                    elif att.get("kind") == "record":
+                        transcript = await self.media.transcribe_inbound_voice(
+                            att,
+                            onebot_api_url=self.config.onebot_api_url,
+                            access_token=self.config.onebot_access_token,
+                        )
+                        if transcript:
+                            m.text = transcript
+                            if m.id:
+                                self.store.update_message_text(m.id, transcript)
+                rich_atts = [
+                    a
+                    for a in (m.attachments or [])
+                    if isinstance(a, dict) and a.get("kind") in {"video", "forward", "file"}
+                ]
+                if rich_atts and hasattr(self.media, "enrich_inbound_rich_attachments"):
+                    try:
+                        enriched_rich = await asyncio.wait_for(
+                            self.media.enrich_inbound_rich_attachments(
+                                text=m.text or "",
+                                attachments=rich_atts,
+                                onebot_api_url=self.config.onebot_api_url,
+                                access_token=self.config.onebot_access_token,
+                            ),
+                            timeout=18.0,
+                        )
+                        if enriched_rich:
+                            m.text = enriched_rich
+                            if m.id:
+                                self.store.update_message_text(m.id, enriched_rich)
+                    except Exception as exc:
+                        logger.warning("Inbound rich attachment enrichment skipped: %s", exc)
 
-            # Resolve Bilibili video title asynchronously (best-effort, 3s timeout, never blocks!)
+            # Resolve & watch inbound Bilibili video (BV1... or b23.tv shortlink; fail-open, bounded timeout)
             for m in reversed(messages):
                 if m.recalled and not m.seen_before_recall:
                     continue
-                bvids = _BILIBILI_BV_RE.findall(m.text or "")
-                if bvids:
-                    bvid = bvids[0]
-                    title = await self._fetch_bilibili_title(bvid)
-                    desc = f"B站视频《{title}》（{bvid}）" if title else f"B站视频 {bvid}"
-                    self.qq.set_shared_copresence(desc, at=turn_now)
+                msg_text = m.text or ""
+                bvids = _BILIBILI_BV_RE.findall(msg_text)
+                has_shortlink = bool(_BILIBILI_SHORT_RE.search(msg_text))
+                if bvids or has_shortlink:
+                    bvid = bvids[0] if bvids else ""
+                    summary = ""
+                    if hasattr(self.media, "enrich_inbound_bilibili"):
+                        try:
+                            bili_res = await asyncio.wait_for(
+                                self.media.enrich_inbound_bilibili(msg_text),
+                                timeout=18.0,
+                            )
+                            if bili_res is not None:
+                                bvid = bili_res[0] or bvid
+                                summary = bili_res[1] or ""
+                        except Exception as exc:
+                            logger.warning("Inbound Bilibili watch skipped: %s", exc)
+                    if summary and "【对方分享的B站视频实看：" not in msg_text:
+                        updated_txt = f"{msg_text}\n【对方分享的B站视频实看：{summary}】"[:4000]
+                        m.text = updated_txt
+                        if m.id:
+                            self.store.update_message_text(m.id, updated_txt)
+                    if bvid:
+                        title = "" if summary else await self._fetch_bilibili_title(bvid)
+                        desc = (
+                            f"B站视频（{bvid}）"
+                            if summary
+                            else (f"B站视频《{title}》（{bvid}）" if title else f"B站视频 {bvid}")
+                        )
+                        self.qq.set_shared_copresence(desc, at=turn_now)
                     break
 
             world_block = self.world.render_present_world(turn_now)
@@ -654,19 +700,25 @@ class MindV3Runtime:
             except Exception as exc:
                 logger.warning("Long-term memory consolidation failed (non-blocking): %s", exc)
 
-        # 1. Morning wake transition (once per calendar day within 90m of waking)
+        # 1. Morning wake transition (once per calendar day within 90m of waking; skip if she already spoke after waking)
         world_meta = self.store.load_kv("world_meta")
         if isinstance(world_meta, dict):
             woke_at = to_shanghai(world_meta.get("last_woke_up_at"))
             if woke_at is not None and 0.0 <= (turn_now - woke_at).total_seconds() <= 5400.0:
                 wake_key = f"circadian_wake:{turn_now.date().isoformat()}"
                 if self._claim_organic_dedupe(wake_key, now=turn_now, ttl_hours=18.0):
-                    await self.run_living_checkin(
-                        now=turn_now,
-                        hint="早上刚醒来，新的一天刚开始。",
-                        wakeup_kind="circadian_wake",
+                    recent_after_wake = self.store.recent_messages(limit=6)
+                    already_spoke = any(
+                        m.speaker == "self" and m.at >= (woke_at - timedelta(minutes=15))
+                        for m in recent_after_wake
                     )
-                    return "circadian_wake"
+                    if not already_spoke:
+                        await self.run_living_checkin(
+                            now=turn_now,
+                            hint="早上刚醒来，新的一天刚开始。",
+                            wakeup_kind="circadian_wake",
+                        )
+                        return "circadian_wake"
 
         # 2. Prospective countdown triggers (pre-event / post-event)
         if hasattr(self.memory, "prospective_trigger_candidates"):

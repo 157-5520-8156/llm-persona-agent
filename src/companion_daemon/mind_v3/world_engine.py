@@ -145,7 +145,7 @@ _LIFE_TEXTURE_SEEDS: tuple[tuple[str, tuple[int, int], str], ...] = (
     (
         "culture_digest",
         (10, 24),
-        "真读进去一条活水精神食粮：从下方真实豆瓣书评、热映电影或知乎日报正文里挑一条她花时间读完或看完的，写出具体哪句话/哪段让她不服气、发笑、审美触动或照见自己（标 causal）",
+        "真读进去一条活水精神食粮：从下方真实豆瓣书评、热映电影、知乎日报或B站热门视频里挑一条她花时间读完或看完的，写出具体哪句话/哪段让她不服气、发笑、审美触动或照见自己（若为B站视频顺手保留原BV链接，标 causal）",
     ),
     (
         "absurd_human",
@@ -1379,7 +1379,7 @@ class WorldEngine:
         if passive_feed:
             shown = passive_feed[:8]
             lines.append(
-                f"\n手机后台随手滑到过的内容（共 {len(passive_feed)} 条，优先呈现真实豆瓣书评/知乎长文/热映电影，仅作非强制背景见闻，合兴致时可真读进去，完全不必硬提）："
+                f"\n手机后台随手滑到过的内容（共 {len(passive_feed)} 条，含真实豆瓣书评/知乎长文/热映电影/B站热门视频，仅作非强制背景见闻，合兴致时可真读进去或顺手分享，完全不必硬提）："
             )
             for item in shown:
                 lines.append(f"- {item}")

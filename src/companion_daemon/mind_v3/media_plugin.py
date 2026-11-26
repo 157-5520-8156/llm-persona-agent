@@ -739,3 +739,120 @@ class MediaPlugin:
         except Exception as exc:
             logger.warning("Inbound voice transcription failed: %s", exc)
             return None
+
+    # -------------------- Inbound Bilibili & Rich Media Enrichment --------------------
+    async def enrich_inbound_bilibili(
+        self,
+        text: str,
+        *,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> tuple[str, str] | None:
+        """Resolve BV1.../b23.tv link and watch/inspect video (subtitles/danmaku/comments/Qwen-Omni)."""
+        raw = str(text or "").strip()
+        if not raw or ("BV1" not in raw and "b23.tv/" not in raw):
+            return None
+        try:
+            from companion_daemon.world_v2.external_world_perception.bilibili import (
+                extract_or_resolve_bvid,
+                inspect_bilibili_video_by_bvid,
+            )
+
+            bvid = await extract_or_resolve_bvid(raw, http_client=http_client)
+            if not bvid:
+                return None
+            s = self._get_settings()
+            qwen_key = str(getattr(s, "qwen_api_key", "") or "").strip()
+            summary = await inspect_bilibili_video_by_bvid(
+                bvid,
+                http_client=http_client,
+                vision_api_key=qwen_key or None,
+            )
+            if summary:
+                return bvid, summary[:1200]
+            return bvid, ""
+        except Exception as exc:
+            logger.warning("Inbound Bilibili enrichment failed (fail-open): %s", exc)
+            return None
+
+    async def enrich_inbound_rich_attachments(
+        self,
+        *,
+        text: str,
+        attachments: list[dict[str, Any]],
+        onebot_api_url: str = "",
+        access_token: str | None = None,
+        http_client: httpx.AsyncClient | None = None,
+        forward_fetcher: Callable[..., Awaitable[dict[str, Any]]] | None = None,
+        file_fetcher: Callable[..., Awaitable[dict[str, Any]]] | None = None,
+    ) -> str | None:
+        """Enrich inbound QQ forwards, short videos, and files by reusing qq_inbound_enrichment."""
+        rich_kinds = {"video", "forward", "file"}
+        rich_atts = [a for a in (attachments or []) if isinstance(a, dict) and a.get("kind") in rich_kinds]
+        if not rich_atts:
+            return None
+
+        from dataclasses import dataclass
+
+        @dataclass(frozen=True)
+        class _MiniFragment:
+            text: str
+            content_shape: str = "mixed"
+
+        segments: list[dict[str, Any]] = []
+        for att in rich_atts:
+            kind = str(att.get("kind") or "")
+            seg_data = {k: v for k, v in att.items() if k != "kind" and v not in (None, "")}
+            segments.append({"type": kind, "data": seg_data})
+        raw_event: dict[str, Any] = {"message": segments}
+
+        api_url = (onebot_api_url or self.config.onebot_api_url or "").strip()
+        token = access_token if access_token is not None else self.config.onebot_access_token
+        qwen_key = str(getattr(self._get_settings(), "qwen_api_key", "") or "").strip()
+
+        try:
+            from companion_daemon.world_v2.qq_inbound_enrichment import (
+                _enrich_forward_messages,
+                _enrich_inbound_files,
+                _enrich_inbound_videos,
+            )
+
+            async def _run(client: httpx.AsyncClient) -> str:
+                cur: Any = _MiniFragment(text=text or "")
+                cur = await _enrich_forward_messages(
+                    cur,
+                    raw_event=raw_event,
+                    api_url=api_url,
+                    access_token=token,
+                    forward_fetcher=forward_fetcher,
+                )
+                cur = await _enrich_inbound_videos(
+                    cur,
+                    raw_event=raw_event,
+                    api_url=api_url,
+                    access_token=token,
+                    qwen_api_key=qwen_key,
+                    http_client=client,
+                    file_fetcher=file_fetcher,
+                )
+                cur = await _enrich_inbound_files(
+                    cur,
+                    raw_event=raw_event,
+                    api_url=api_url,
+                    access_token=token,
+                    qwen_api_key=qwen_key,
+                    http_client=client,
+                    file_fetcher=file_fetcher,
+                )
+                return str(cur.text or "")
+
+            if http_client is not None:
+                enriched = await _run(http_client)
+            else:
+                async with httpx.AsyncClient(trust_env=False, timeout=18.0) as client:
+                    enriched = await _run(client)
+            if enriched and enriched != (text or ""):
+                return enriched
+            return None
+        except Exception as exc:
+            logger.warning("Inbound rich attachment enrichment failed (fail-open): %s", exc)
+            return None

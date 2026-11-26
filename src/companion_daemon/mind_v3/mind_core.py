@@ -119,7 +119,7 @@ _POSITIVE_VOICE_ANCHOR = """- 日常轻松闲聊时的说话节奏与口吻：�
 _PLAIN_TAGS_FORMAT_TEMPLATE = """【输出方式（纯中文自然表达，禁止输出 JSON、花括号或英文键名）】
 ⚠️发声边界：凡包在 <说>...</说> 里的内容，都会原样作为 QQ 私聊气泡发给手机另一头的【{counterpart_name}】（绝不是跟身边面对面的室友/朋友说话，也不是发微信群）。
 1. 先用 <想>...</想> 简短写一句此刻真实的第一人称内心念头与真实感受（允许口是心非；绝不会发给对方）。
-2. 如果此刻真要给【{counterpart_name}】发 QQ 文字气泡，把每条气泡各占一行包在 <说> 和 </说> 之间（自然口语，不设死板条数和字数框框；聊刚经历的事用活人口语讲自己的反应和最抓人的半截，绝不把世界事件原文逐句照抄拆泡）。如果你此刻是在回应身边人/微信群、决定保持沉默、用语音代替打字、或直觉对方话还没说完想先等他，就**不要写 <说> 块**。
+2. 如果此刻真要给【{counterpart_name}】发 QQ 文字气泡，把每条气泡各占一行包在 <说> 和 </说> 之间（自然口语，不设死板条数和字数框框；聊刚经历的事用活人口语讲自己的反应和最抓人的半截，绝不把世界事件原文逐句照抄拆泡；若真想顺手分享手机里刷到的某个 B 站视频，直接把原视频的 https://www.bilibili.com/video/BV... 链接放进一条气泡，QQ 会自动转成 B 站小程序卡片，绝不编造不存在的 BV 号）。如果你此刻是在回应身边人/微信群、决定保持沉默、用语音代替打字、或直觉对方话还没说完想先等他，就**不要写 <说> 块**。
 示例：
 <想>刚才那句听着有点好笑，随口回一句</想>
 <说>
@@ -166,6 +166,7 @@ _BOOKKEEPER_SYSTEM_PROMPT = """你是沈知栀的后台静默手账归档员（�
     "add_idioculture": "如有新长出来的默契/老梗/共同白日梦记一句，否则 null",
     "add_self_narrative": "仅在真正沉淀出关于自己的长期新认识或明确变化时，才偶尔用 1 句平实大白话记下（绝大多数单轮情绪起伏务必填 null，不要每轮硬写，也不要套“原来……”之类的感悟体金句）",
     "update_undercurrent": "如有正在持续发酵的真实焦虑、藏着的遗憾/羞耻、带棱角的新观点，或跨越多次相处逐渐滚雪球成形的深层关系暗流记一句（<=160字）；⚠️演化叠层原则：若当前手账暗流里已有同主题条目，不要用平淡的近义词覆盖掉前史，而是写成极简的因果演进链（如“起点 → 中途反复/自己怎么消化或让步的 → 此刻滚到了哪一步”），让积累的重量清清楚楚留下来，同时绝不把其他长期生活暗流（如论文/父母书店）挤掉；无明显变化填 null",
+    "resolved_undercurrent_keyword": "如当前某条长期暗流（例如悬而未决的邀约/核实/学业节点，或已得到真诚交代与实际修复的关系疑虑）已尘埃落定，填关键词立刻清除，否则 null",
     "world_lead_from_user": "如对方安利了某家店/书/电影/活动/建议值得以后自己决定去不去，填一句，否则 null",
     "external_unknown_check": "如聊到外部尚不知情的事（某人近况/快递/书店等）想回头了解，填一句，否则 null",
     "correct_fact": "如对方更正或更新了某件旧事实（如搬家/改时间/改偏好），填 {\"old_keyword\": \"旧关键词\", \"new_text\": \"更新后的事实\"}，否则 null"
@@ -193,7 +194,7 @@ def _is_near_duplicate_thought(a: str, b: str) -> bool:
 
 
 _QQ_AFFORDANCES_TEMPLATE = """可用手机 QQ 动作（⚠️以下动作全部仅发送给手机另一头的 QQ 聊天对象【{counterpart_name}】，绝不是跟身边面对面的室友/朋友说话，也不是发微信群；不想给{counterpart_name}发 QQ 就保持沉默）：
-- messages: 发给【{counterpart_name}】的 QQ 私聊气泡数组（不设死板条数和字数框框：随口应一声可以就一两个字，真聊兴起了、吐槽、讲一段完整往事或认真掰扯想法时按真人习惯自然展开；聊刚经历的事时用活人口语讲自己的反应和最抓人的半截，绝不把世界事件原文像新闻播报一样逐句照抄拆泡；如果你此刻其实是在回应身边的人、在微信群里说话，或者暂时不想找{counterpart_name}聊天，务必填 []，把现实中的互动写进 life_intention 或 inner_thought）
+- messages: 发给【{counterpart_name}】的 QQ 私聊气泡数组（不设死板条数和字数框框：随口应一声可以就一两个字，真聊兴起了、吐槽、讲一段完整往事或认真掰扯想法时按真人习惯自然展开；聊刚经历的事时用活人口语讲自己的反应和最抓人的半截，绝不把世界事件原文像新闻播报一样逐句照抄拆泡；若真想分享手机里刷到的某个 B 站视频，直接把原视频的 https://www.bilibili.com/video/BV... 链接放进一条气泡即可自动发成 B 站小程序卡片，绝不编造不存在的 BV 号；如果你此刻其实是在回应身边的人、在微信群里说话，或者暂时不想找{counterpart_name}聊天，务必填 []，把现实中的互动写进 life_intention 或 inner_thought）
 - sticker: 可选表情包名称（可从常用库挑如 无语沉默/摊会儿/猫猫探头/忍住不哭/猫猫问号/得意偷笑/举锤敲打/墙角沮丧/行叭/哼/送你花花，不用填 null）
 - voice_text: 可选发给{counterpart_name}的语音口语内容（懒得打字或语气更适合发语音时填，否则 null；若用 voice_text 说过的内容，不要在 messages 里再打字重复一遍，可令 messages 为 [] 或仅补 1 句简短文字）
 - react_emoji: 可选给{counterpart_name}最新消息贴个表情回应（如 赞/笑哭/爱心，否则 null）
@@ -333,6 +334,7 @@ def build_static_character_prefix(
     "add_idioculture": "如有新长出来的默契/老梗/共同白日梦则记一句，否则 null",
     "add_self_narrative": "如有关于自己的新察觉或变化则记一句，否则 null",
     "update_undercurrent": "如有正在持续发酵的真实焦虑、藏着的遗憾/羞耻、带棱角的新观点或关系暗流则记一句（保留因果演进链，最多保留4条），否则 null",
+    "resolved_undercurrent_keyword": "如某条已有暗流已尘埃落定或真正解开，填关键词清除，否则 null",
     "dominant_tide": "仅当某股反复累积的情绪已浮出水面占满此刻心头（如压不住的喜欢/患得患失想放软讨好/委屈濒临决堤）时写一句真实第一人称状态；平静普通聊填 null；已宣泄或真诚修复退潮填 \"\"",
     "world_lead_from_user": "如对方安利了某家店/电影/书/建议值得留着以后自己决定去不去，填一句，否则 null",
     "external_unknown_check": "如聊到外部尚未得知的事（如某人近况/快递/书店进货）想回头了解，填一句，否则 null",
@@ -1043,6 +1045,13 @@ class MindCore:
                 self.notebook.self_narrative.append(clipped)
             self.notebook.self_narrative = self.notebook.self_narrative[-MAX_SELF_NARRATIVE:]
 
+        # Resolve settled undercurrents before adding/updating active ones
+        resolved_u_kw = _opt_str(upd.get("resolved_undercurrent_keyword"))
+        if resolved_u_kw:
+            self.notebook.undercurrents = [
+                u for u in self.notebook.undercurrents if resolved_u_kw not in u
+            ]
+
         new_under = _opt_str(upd.get("update_undercurrent") or upd.get("add_undercurrent"))
         if new_under:
             clipped_u = new_under[:180]
@@ -1229,6 +1238,22 @@ class MindCore:
             if chapters
             else ""
         )
+        has_inbound = any("inbound" in str(t.get("wakeup_kind") or "").lower() for t in turns)
+        has_relational_wake = any(
+            any(
+                k in str(t.get("wakeup_kind") or "").lower()
+                for k in ("inbound", "rumination", "aftermath", "resonance")
+            )
+            for t in turns
+        )
+        routine_life_only = (not has_inbound) and (not has_relational_wake)
+        life_only_guard = (
+            "\n（⚠️防空转自激约束：本批仅为日常独处/生活事件或作息节点，期间对方并无新发言；"
+            "请只如实记录她的现实生活锚点、当下心情与生活暗流（已尘埃落定的旧暗流可用 resolved_undercurrent_keyword 清除），"
+            "切勿把同一段尚未结束的静默反复叠加写成“对方又冷落/回得慢”的新怨念，也不要重复改写 relational_feel 或 dominant_tide。）"
+            if routine_life_only
+            else ""
+        )
         prompt = (
             f"当前时间：{now_cst.strftime('%Y-%m-%d %H:%M')}\n\n"
             f"【当前手账状态】\n{render_notebook(self.notebook, counterpart_name=cp, now_cst=now_cst)}"
@@ -1236,6 +1261,7 @@ class MindCore:
             f"{texture_section}\n\n"
             f"【刚刚结束的 {len(turns)} 轮交互（含未发出的真实内心独白）】\n"
             + "\n\n".join(turn_blocks)
+            + life_only_guard
             + "\n\n请提炼本批交互需要写入的手账变动（如有口是心非以 <想> 为准），无变化字段填 null，返回严格 JSON。"
         )
         raw_out, _tel = await self.bookkeeper_llm.complete_json(
@@ -1251,6 +1277,12 @@ class MindCore:
         nb_upd = raw_out.get("notebook_update")
         if not isinstance(nb_upd, dict):
             nb_upd = {}
+        if routine_life_only and nb_upd:
+            # Structural anti-self-poisoning gate: routine campus/circadian ticks with zero user input
+            # must never amplify relational_feel or dominant_tide on an ongoing silence streak.
+            nb_upd = dict(nb_upd)
+            nb_upd.pop("relational_feel", None)
+            nb_upd.pop("dominant_tide", None)
         life_intent = _opt_str(raw_out.get("life_intention"))
         aftermath_s = _opt_int(raw_out.get("aftermath_seconds"), min_val=25, max_val=110)
 
@@ -1298,8 +1330,25 @@ class MindCore:
         recent = self.store.recent_messages(limit=48)
         new_msgs = [m for m in recent if (m.id or 0) > last_msg_id and not (m.recalled and not m.seen_before_recall)]
         if not force:
-            days_elapsed = (now_cst - last_at).total_seconds() / 86400.0 if last_at is not None else 999.0
-            due = (days_elapsed >= 5.0 and len(new_msgs) >= 6) or (len(new_msgs) >= 14)
+            anchor_at = last_at
+            if anchor_at is None:
+                if hasattr(self.store, "earliest_message_at"):
+                    anchor_at = self.store.earliest_message_at()
+                elif new_msgs:
+                    anchor_at = new_msgs[0].at
+            days_elapsed = (
+                max(0.0, (now_cst - anchor_at).total_seconds() / 86400.0)
+                if anchor_at is not None
+                else 0.0
+            )
+            user_new_count = sum(1 for m in new_msgs if m.speaker == "user")
+            due = (
+                (
+                    (days_elapsed >= 5.0 and len(new_msgs) >= 6)
+                    or (len(new_msgs) >= 14 and days_elapsed >= 1.0)
+                )
+                and user_new_count >= 3
+            )
             if not due:
                 return False
         if not new_msgs and not self.notebook.concrete_anchors:

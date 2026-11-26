@@ -421,6 +421,14 @@ def parse_bilibili_popular(payload: Any) -> list[FeedItem]:
         bvid = str(entry.get("bvid") or "").strip()
         owner = entry.get("owner")
         author = _clean_text(owner.get("name"), limit=40) if isinstance(owner, dict) else ""
+        tname = _clean_text(entry.get("tname"), limit=24)
+        raw_desc = _clean_text(entry.get("desc"), limit=120)
+        if raw_desc in {"-", title}:
+            raw_desc = ""
+        rcmd = entry.get("rcmd_reason")
+        rcmd_txt = _clean_text(rcmd.get("content"), limit=40) if isinstance(rcmd, dict) else ""
+        excerpt_parts = [p for p in (tname, rcmd_txt, raw_desc) if p]
+        excerpt = _clean_text("｜".join(excerpt_parts), limit=160) if excerpt_parts else ""
         items.append(
             FeedItem(
                 source="B站热门",
@@ -428,6 +436,7 @@ def parse_bilibili_popular(payload: Any) -> list[FeedItem]:
                 published_at=pub_dt,
                 item_id=bvid,
                 author=author,
+                excerpt=excerpt,
             )
         )
     return items
@@ -435,9 +444,14 @@ def parse_bilibili_popular(payload: Any) -> list[FeedItem]:
 
 def _format_feed_line(item: FeedItem) -> str:
     if item.source == "B站热门":
+        head = f"[B站热门] {item.title}"
         if item.author:
-            return f"[B站热门] {item.title}（{item.author}）"
-        return f"[B站热门] {item.title}"
+            head += f"（{item.author}）"
+        if item.item_id:
+            head += f" https://www.bilibili.com/video/{item.item_id}"
+        if item.excerpt:
+            head += f"｜{item.excerpt}"
+        return head
     if item.excerpt:
         return f"[{item.source}] {item.title}｜{item.excerpt}"
     return f"[{item.source}] {item.title}"
@@ -729,8 +743,42 @@ class ExternalFeedsClient:
                 else:
                     other_rss.append(item)
 
-        bili_cap = 1 if high_nutrition else 2
+        bili_cap = 2
         bili_items = raw_bili[:bili_cap]
+
+        # Live background polling (not offline mocked unit tests): best-effort enrich top 1 Bilibili
+        # video with real subtitles/danmaku/top comments/Qwen-Omni (72h SQLite cached, daily-capped, fail-open).
+        if self._http_client is None and bili_items and bili_items[0].item_id:
+            top_bili = bili_items[0]
+            try:
+                from companion_daemon.config import get_settings
+                from companion_daemon.world_v2.external_world_perception.bilibili import (
+                    inspect_bilibili_video_by_bvid,
+                )
+
+                s = get_settings()
+                use_vision = bool(getattr(s, "world_v2_bilibili_vision_enabled", True))
+                qwen_key = str(getattr(s, "qwen_api_key", "") or "").strip() if use_vision else ""
+                rich = await asyncio.wait_for(
+                    inspect_bilibili_video_by_bvid(
+                        top_bili.item_id,
+                        vision_api_key=qwen_key,
+                    ),
+                    timeout=15.0,
+                )
+                if rich:
+                    # Strip redundant leading title/link to keep concise factual watch excerpt
+                    clean_rich = _clean_text(rich, limit=260)
+                    bili_items[0] = FeedItem(
+                        source=top_bili.source,
+                        title=top_bili.title,
+                        published_at=top_bili.published_at,
+                        item_id=top_bili.item_id,
+                        author=top_bili.author,
+                        excerpt=clean_rich,
+                    )
+            except Exception as exc:
+                _LOG.debug("Bilibili rich enrichment skipped (fail-open): %s", exc)
 
         combined: list[FeedItem] = list(high_nutrition) + list(bili_items) + list(other_rss)
 

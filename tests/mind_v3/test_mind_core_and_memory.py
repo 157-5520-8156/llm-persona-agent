@@ -1513,3 +1513,124 @@ async def test_cross_month_life_chapter_archival_fading_and_recall() -> None:
         store.close()
 
 
+@pytest.mark.asyncio
+async def test_anti_self_pollution_gates_consolidation_routine_bookkeep_undercurrent_and_wake() -> None:
+    """Verify all 3 anti-self-pollution gates:
+    1. Brand-new Day 1 archive with 0 user messages MUST NOT trigger non-forced consolidation.
+    2. Routine world_event bookkeep batch with zero user input MUST NOT mutate relational_feel / dominant_tide.
+    3. `resolved_undercurrent_keyword` clears settled undercurrents immediately.
+    4. `circadian_wake` skips duplicate morning greeting when she already spoke after waking up.
+    """
+    from companion_daemon.mind_v3.models import EmbodiedState
+    from companion_daemon.mind_v3.runtime import MindV3Runtime
+
+    cfg = _make_config()
+    store = MindV3Store(":memory:")
+    fake_llm = FakeLLMClient(
+        [
+            # Bookkeeper response on routine world_event attempting to poison relational_feel & dominant_tide
+            {
+                "notebook_update": {
+                    "current_mood": "群里终于把周五定下来了，松一口气",
+                    "relational_feel": "他总是隔夜不回，越来越让人寒心",
+                    "dominant_tide": "彻底心凉了，不想再等",
+                    "resolved_undercurrent_keyword": "许桥",
+                },
+                "life_intention": None,
+                "aftermath_seconds": None,
+            },
+            # Consolidation response once real two-way >=5d conversation exists
+            {
+                "stable_portrait": ["相处节奏自然，平时爱聊书和猫"],
+                "idioculture": [],
+                "self_narrative": [],
+                "keep_lingering_thoughts": [],
+                "keep_undercurrents": ["大三学年论文选题下周一前要交"],
+                "dominant_tide": None,
+                "relational_feel": None,
+                "chapter_memory": None,
+            },
+        ]
+    )
+    try:
+        river = MemoryRiver(cfg, store)
+        mind = MindCore(cfg, store, river, fake_llm)  # type: ignore[arg-type]
+        mind.notebook.relational_feel = "刚认识不久，聊得挺舒服"
+        mind.notebook.dominant_tide = ""
+        mind.notebook.undercurrents = [
+            "周五黄鱼面馆的约，许桥一直没在群里冒头，不知道去不去",
+            "大三学年论文选题下周一前要交",
+        ]
+
+        # 1. Day 1 unilateral messages (7 self, 0 user, 16h elapsed): MUST NOT consolidate!
+        t0 = _cst(2026, 11, 25, 19, 0)
+        for i in range(7):
+            store.add_message(
+                ChatMessage(
+                    id=None,
+                    speaker="self",
+                    text=f"自言自语第{i}条",
+                    at=t0 + timedelta(hours=i * 2),
+                )
+            )
+        ran_day1 = await mind.consolidate_long_term_memory(now=t0 + timedelta(hours=16), force=False)
+        assert ran_day1 is False
+        assert len(fake_llm.calls) == 0
+
+        # Even 10 days later with only 1 user message: STILL MUST NOT consolidate!
+        store.add_message(ChatMessage(id=None, speaker="user", text="嗯刚忙完", at=t0 + timedelta(days=3)))
+        ran_one_sided = await mind.consolidate_long_term_memory(now=t0 + timedelta(days=10), force=False)
+        assert ran_one_sided is False
+        assert len(fake_llm.calls) == 0
+
+        # 2 & 3. Routine world_event bookkeep batch: blocks relational_feel/dominant_tide poison,
+        # applies current_mood AND clears settled undercurrent via resolved_undercurrent_keyword!
+        await mind.bookkeep_turns(
+            turns=[
+                {
+                    "at": (t0 + timedelta(hours=19)).isoformat(),
+                    "wakeup_kind": "world_event",
+                    "user_text": "许桥在群里回「来的。」",
+                    "inner_thought": "总算定下来了，不过对方昨晚那句还没回",
+                    "self_messages": ["群里终于定下来了"],
+                }
+            ]
+        )
+        assert "防空转自激约束" in fake_llm.calls[0]["user_prompt"]
+        assert mind.notebook.current_mood == "群里终于把周五定下来了，松一口气"
+        assert mind.notebook.relational_feel == "刚认识不久，聊得挺舒服"
+        assert mind.notebook.dominant_tide == ""
+        assert all("许桥" not in u for u in mind.notebook.undercurrents)
+        assert any("论文选题" in u for u in mind.notebook.undercurrents)
+
+        # Once real two-way >=5d conversation (>=3 user msgs) exists, consolidation runs cleanly!
+        store.add_message(ChatMessage(id=None, speaker="user", text="这周末一起逛旧书店吧", at=t0 + timedelta(days=5)))
+        store.add_message(ChatMessage(id=None, speaker="user", text="顺便去撸那只胖橘", at=t0 + timedelta(days=6)))
+        ran_real = await mind.consolidate_long_term_memory(now=t0 + timedelta(days=6, hours=2), force=False)
+        assert ran_real is True
+        assert any("爱聊书和猫" in p for p in mind.notebook.stable_portrait)
+
+        # 4. circadian_wake skips duplicate morning greeting if she already sent a message after waking!
+        class _NoopFeeds:
+            async def fetch_all(self, *_a: Any, **_kw: Any) -> list[str]:
+                return []
+
+        rt_store = MindV3Store(":memory:")
+        wake_llm = FakeLLMClient([{"inner_thought": "早", "messages": ["早呀"]}])
+        rt = MindV3Runtime(cfg, store=rt_store, llm=wake_llm, feeds=_NoopFeeds(), pacing_enabled=False)  # type: ignore[arg-type]
+        try:
+            t_wake = _cst(2026, 11, 26, 7, 2)
+            rt_store.save_kv("world_meta", {"last_woke_up_at": t_wake.isoformat()}, at=t_wake)
+            rt.world.save_embodied(EmbodiedState(asleep=False, awake_hours=0.1, updated_at=t_wake))
+            rt_store.add_message(ChatMessage(id=None, speaker="self", text="早啊，天阴着", at=t_wake))
+            trig = await rt.run_organic_triggers(now=t_wake + timedelta(minutes=5))
+            assert trig != "circadian_wake"
+            assert len(wake_llm.calls) == 0
+        finally:
+            await rt.aclose()
+            rt_store.close()
+    finally:
+        store.close()
+
+
+

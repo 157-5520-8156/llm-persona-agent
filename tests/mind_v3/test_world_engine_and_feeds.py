@@ -225,7 +225,7 @@ async def test_poll_fresh_feeds_parses_dedups_filters_stale_and_survives_errors(
 
     assert any(BILIBILI_POPULAR_URL == u for u in requested_urls)
     assert items == [
-        "[B站热门] 秋日上海梧桐街拍指南（胶片小周）",
+        "[B站热门] 秋日上海梧桐街拍指南（胶片小周） https://www.bilibili.com/video/BV1freshA",
         "[少数派] 2026秋冬桌面整理笔记",
     ]
 
@@ -436,8 +436,10 @@ async def test_tick_commits_causal_event_dynamic_npc_and_consumes_user_lead() ->
         # Verify matched user lead consumed while unrelated lead remains
         assert engine.get_user_leads() == ["静安寺附近新开的桂花拿铁"]
 
-        # Verify passive feed populated
-        assert engine.get_passive_feed() == ["[B站热门] 上海秋末街头散步实录（散步bot）"]
+        # Verify passive feed populated (preserving Bilibili canonical URL for mini-app card sharing)
+        assert engine.get_passive_feed() == [
+            "[B站热门] 上海秋末街头散步实录（散步bot） https://www.bilibili.com/video/BV1nov26"
+        ]
 
         # Verify 45-min cadence gate: 20 minutes later should NOT invoke LLM again
         ev_too_soon = await engine.tick(now=now + timedelta(minutes=20))

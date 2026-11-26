@@ -860,3 +860,89 @@ def test_fastapi_app_onebot_event_health_and_snapshot(tmp_path: Path) -> None:
     assert args.port == 8787
     assert args.provider == "gemini"
     store.close()
+
+
+@pytest.mark.asyncio
+async def test_rich_inbound_video_forward_file_and_bilibili_enrichment(tmp_path: Path) -> None:
+    """Verify OneBot video/forward/file parsing + inbound Bilibili & rich attachment enrichment."""
+    cfg = _make_config(tmp_path)
+    store = MindV3Store(":memory:")
+    media = MediaPlugin(cfg, store)
+    qq = QQChannelPlugin(cfg, store, media, pacing_enabled=False)
+
+    # 1. Parse video, forward, file, and multimsg json card without dropping
+    for seg, expected_kind, expected_marker in [
+        ({"type": "video", "data": {"file": "clip.mp4", "url": "https://cdn.example/clip.mp4"}}, "video", "短视频"),
+        ({"type": "forward", "data": {"id": "fwd-42"}}, "forward", "合并转发"),
+        ({"type": "file", "data": {"file": "notes.txt", "name": "notes.txt", "file_size": 128}}, "file", "notes.txt"),
+    ]:
+        parsed = qq.parse_onebot_event(
+            {
+                "post_type": "message",
+                "message_type": "private",
+                "self_id": 55555,
+                "user_id": 123456789,
+                "message_id": f"m-{expected_kind}",
+                "message": [seg],
+            }
+        )
+        assert parsed is not None
+        assert parsed["message"].modality == expected_kind
+        assert expected_marker in parsed["message"].text
+        assert parsed["attachments"][0]["kind"] == expected_kind
+
+    # 2. Runtime enriches forward & b23.tv Bilibili shortlink cleanly into stored message & sensory feed
+    async def fake_rich(**kwargs: Any) -> str:
+        return f"{kwargs['text']}\n【合并转发聊天记录：\n- 室友：周五六点半准时碰头】"
+
+    async def fake_bili(text: str) -> tuple[str, str]:
+        return ("BV1ab411c7mD", "B站热门视频《秋日梧桐漫步》（BV号：BV1ab411c7mD）；字幕原文实读：风吹过武康路")
+
+    media.enrich_inbound_rich_attachments = fake_rich  # type: ignore[method-assign]
+    media.enrich_inbound_bilibili = fake_bili  # type: ignore[method-assign]
+
+    stub_mind = StubMindCore(
+        actions=[
+            MindAction(
+                inner_thought="这个视频挺有意思",
+                messages=["这个拍得好好看 https://www.bilibili.com/video/BV1ab411c7mD"],
+            )
+        ]
+    )
+    stub_target = StubOneBotReplyTarget()
+    rt = MindV3Runtime(
+        cfg,
+        store=store,
+        memory=StubMemoryRiver(),
+        llm=StubLLMClient(),
+        feeds=SimpleNamespace(),
+        world=StubWorldEngine(),
+        media=media,
+        qq=qq,
+        mind=stub_mind,
+        reply_target_factory=lambda: stub_target,
+        pacing_enabled=False,
+    )
+    now = datetime(2026, 11, 26, 17, 0, tzinfo=SHANGHAI_TZ)
+    m_fwd = ChatMessage(
+        id=None,
+        speaker="user",
+        text="[发来一条合并转发聊天记录]",
+        at=now,
+        modality="forward",
+        attachments=[{"kind": "forward", "id": "fwd-42"}],
+    )
+    m_bili = ChatMessage(
+        id=None,
+        speaker="user",
+        text="你看这个 https://b23.tv/abcXYZ1",
+        at=now + timedelta(seconds=1),
+        modality="text",
+    )
+    await rt.handle_inbound_burst([m_fwd, m_bili], now=now + timedelta(seconds=2))
+
+    assert "周五六点半准时碰头" in stub_mind.calls[0]["query_hint"]
+    assert "对方分享的B站视频实看：B站热门视频《秋日梧桐漫步》" in stub_mind.calls[0]["query_hint"]
+    assert "BV1ab411c7mD" in qq.active_shared_copresence(now + timedelta(seconds=5))
+    store.close()
+
