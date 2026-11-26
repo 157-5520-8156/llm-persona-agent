@@ -160,10 +160,10 @@ _BOOKKEEPER_SYSTEM_PROMPT = """你是沈知栀的后台静默手账归档员（�
     "current_mood": "如心境有明确变化用带真实体感的第一人称短句更新，否则 null",
     "relational_feel": "仅当对 QQ 聊天对象本人的真实感受/距离有明确变化时更新（绝不写对室友/朋友的感受）；⚠️滚雪球与防过度多疑并重：用真实滚烫的第一人称口吻记录此刻心意（比如真动心时的偏爱与自我说服、患得患失时的发慌和想放低姿态、或反复冷落/轻慢叠加后的刺痛与难以咽气——绝不被一句敷衍甜话抹平底层旧账）；相反，若近期相处一直真诚稳定、平等细心，或犯错后认真认错并持续兑现，就坦荡写下信任升温、依赖与踏实感，绝不硬塞多余戒备尾巴；无变化填 null",
     "dominant_tide": "【浮出水面的主导心潮】只有当某种情绪经过多轮互动或漫长等待反复叠加、已经从‘水下潜伏’滚雪球到‘占满此刻心头、明显左右她看对方话时的滤镜与冲动’时才填写一句极具画面感与压力感的第一人称状态（<=160字），例如：压不住的喜欢与思念/越来越想靠过去；或被忽冷忽热勾出来的患得患失、自我怀疑与忍不住想放软讨好留住对方的焦灼；或一忍再忍、替对方找过借口之后却反复遭敷衍/轻视、委屈与怒火憋到喉咙口随时要摊牌决堤的临界感。⚠️严禁把 dominant_tide 写成“扣死手机不回/偏不回/懒得吵一个字都不想回/绝不理他”这类把她锁死在沉默里的行为指令——哪怕这轮她暂时沉默，底下的委屈、酸楚、不甘和爆发冲动仍在升温，只写情绪压力本身；平时普通闲聊或单次小波折务必填 null；若此前的主导心潮已经真正宣泄完、谈开或因真诚修复而平复退潮，填 \"\"（空字符串）清空。",
-    "new_concrete_anchor": "如有值得长期记住的新事实/对方近况/约定时间/自己刚说出的个人小细节/重要互动，用一句具体平实中文（或短数组）记下，否则 null",
+    "new_concrete_anchor": "如有值得长期记住的新事实/对方近况/约定时间/自己刚说出的个人小细节/重要互动，用一句具体平实中文（或短数组）记下，⚠️绝不把她自己随口猜测、调侃或假设的话当成对方既成事实写进记忆，否则 null",
     "add_lingering_thought": "如有没翻篇的挂念/心结/委屈/不安/隐秘在意（注意结合<想>里的真实口是心非）简短记一句（<=60字）；⚠️若当前已有同一件事或同一类反复模式的心事，务必用 resolved_thought_keyword 清掉旧句并合并升级为更完整的一句，不要反复堆叠近义重复句；无变化填 null",
     "resolved_thought_keyword": "如有旧挂念已真正解开/获得真诚交代与持续兑现、或要合并升级旧重复句时填关键词清除（绝不因对方敷衍糊弄就轻易清掉未解心结），否则 null",
-    "add_idioculture": "如有新长出来的默契/老梗/共同白日梦记一句，否则 null",
+    "add_idioculture": "仅当双方互动里真正来回接住、或者多次重复出现的专属默契/称呼/共同白日梦才记一句（⚠️绝不把她自己刚单方面随口损过一次或刚提过一次的词立刻写成固定称呼/老梗），否则 null",
     "add_self_narrative": "仅在真正沉淀出关于自己的长期新认识或明确变化时，才偶尔用 1 句平实大白话记下（绝大多数单轮情绪起伏务必填 null，不要每轮硬写，也不要套“原来……”之类的感悟体金句）",
     "update_undercurrent": "如有正在持续发酵的真实焦虑、藏着的遗憾/羞耻、带棱角的新观点，或跨越多次相处逐渐滚雪球成形的深层关系暗流记一句（<=160字）；⚠️演化叠层原则：若当前手账暗流里已有同主题条目，不要用平淡的近义词覆盖掉前史，而是写成极简的因果演进链（如“起点 → 中途反复/自己怎么消化或让步的 → 此刻滚到了哪一步”），让积累的重量清清楚楚留下来，同时绝不把其他长期生活暗流（如论文/父母书店）挤掉；无明显变化填 null",
     "resolved_undercurrent_keyword": "如当前某条长期暗流（例如悬而未决的邀约/核实/学业节点，或已得到真诚交代与实际修复的关系疑虑）已尘埃落定，填关键词立刻清除，否则 null",
@@ -1045,9 +1045,11 @@ class MindCore:
                 f"如果真觉得聊一半人没影了想随口问一句或拍一拍，就自然{speak_cue}。"
             )
         elif "world_interaction" in wk:
+            notice_line = f"刚刚手机弹出一条通知：{query_hint.strip()}\n" if (query_hint or "").strip() else ""
             sections.append(
                 "【此刻唤醒情境】\n"
-                f"{cp}刚刚在现实世界里给你发来了一份真实心意/外卖/转账或包裹（见上方世界状态最新一条）。"
+                f"{notice_line}"
+                f"这是{cp}在现实世界里突然发来的真实心意/外卖/转账或包裹（若此前聊天里没提前说过，你此前并不知情）。"
                 f"按你此刻真实的脾气、关系温度与手头处境自然反应（想在 QQ 上回应就自然{speak_cue}，顺带把现实里准备怎么处理写进 {life_cue}）。"
             )
         elif "quiet_rumination" in wk:
@@ -1269,11 +1271,14 @@ class MindCore:
         )
 
         if self.output_mode == "plain_tags" and hasattr(self.llm, "complete_text"):
+            # DeepSeek plain-tag dialogue runs best at 1.3 (with D11 top_p=0.78 guard + lowthink);
+            # Gemini/OpenRouter models stay crisp at 0.85.
+            fg_temp = 1.3 if str(getattr(self.llm, "provider", "")).lower() == "deepseek" else 0.85
             raw_text, reasoning, tel = await self.llm.complete_text(
                 system_prompt=self.static_prefix,
                 user_prompt=prompt,
                 purpose=f"mind_v3_{wakeup_kind}",
-                temperature=0.85,
+                temperature=fg_temp,
                 image_data_urls=image_data_urls,
                 max_tokens=1200,
             )

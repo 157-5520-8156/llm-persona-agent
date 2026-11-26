@@ -45,7 +45,7 @@ class MindV3Config:
     organic_trigger_interval_seconds: float = 300.0
     feed_poll_interval_seconds: float = 1800.0
     ingress_coalesce_seconds: float = 1.4
-    ingress_wait_more_seconds: float = 4.5
+    ingress_wait_more_seconds: float = 6.5
     deepseek_reasoning_effort: str = "low"
 
     # OpenRouter voice provider + plain-tag / async bookkeeper settings (defaulted for full backwards compatibility)

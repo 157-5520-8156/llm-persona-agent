@@ -1443,5 +1443,105 @@ async def test_outreach_governor_pressure_decay_2stage_afterglow_hot_lull_and_ra
     store2.close()
 
 
+@pytest.mark.asyncio
+async def test_continuation_wait_realworld_arrival_tag_and_deepseek_plain_tags_temp(
+    tmp_path: Path,
+) -> None:
+    """Verify continuation connectors wait 6.5s, real-world interactions tag 【刚刚收到】
+    with prominent wakeup notice, and DeepSeek plain_tags uses temperature=1.3."""
+    from companion_daemon.mind_v3.interactions import build_interaction_world_event, create_interaction
+    from companion_daemon.mind_v3.memory_river import MemoryRiver
+    from companion_daemon.mind_v3.mind_core import MindCore
+    from companion_daemon.mind_v3.world_engine import WorldEngine
+
+    cfg = _make_config(tmp_path)
+    store = MindV3Store(":memory:")
+    rt = MindV3Runtime(
+        cfg,
+        store=store,
+        memory=StubMemoryRiver(),
+        llm=StubLLMClient(),
+        feeds=SimpleNamespace(),
+        world=StubWorldEngine(),
+        mind=StubMindCore(actions=[]),
+        pacing_enabled=False,
+    )
+    now = datetime(2026, 11, 26, 22, 10, tzinfo=SHANGHAI_TZ)
+    for word in ("然后", "而且", "不过", "还有", "但是", "结果"):
+        delay = rt._compute_coalesce_delay([ChatMessage(id=None, speaker="user", text=word, at=now)])
+        assert delay == pytest.approx(6.5, abs=0.01), f"{word} should trigger 6.5s wait_more"
+
+    # Real-world interaction renders 【刚刚收到】 (NEVER misleading 【已聊过】!)
+    we = WorldEngine(cfg, store, llm=None, feeds=None)
+    ix = create_interaction(store, kind="instant_delivery", title="桂花乌龙茶", detail="热饮", eta_minutes=0, now=now)
+    ev = build_interaction_world_event(ix, counterpart_name="对方", now=now)
+    we.add_event(ev)
+    rendered = we.render_present_world(now)
+    assert "【刚刚收到】" in rendered
+    assert "【已聊过】 手机收到配送到达通知" not in rendered
+
+    # DeepSeek plain_tags routes foreground at temperature=1.3 & surfaces notification text at top of wakeup
+    class _RecTextLLM:
+        def __init__(self, provider: str) -> None:
+            self.provider = provider
+            self.model = "deepseek-chat" if provider == "deepseek" else "google/gemini-3.5-flash-lite"
+            self.temps: list[float] = []
+            self.prompts: list[str] = []
+
+        async def complete_text(
+            self,
+            *,
+            system_prompt: str,
+            user_prompt: str,
+            purpose: str,
+            temperature: float = 0.85,
+            image_data_urls: list[str] | None = None,
+            max_tokens: int = 1200,
+        ) -> tuple[str, str, CallTelemetry]:
+            self.temps.append(temperature)
+            self.prompts.append(user_prompt)
+            tel = CallTelemetry(
+                recorded_at=now,
+                provider=self.provider,
+                model=self.model,
+                purpose=purpose,
+                latency_ms=100,
+                prompt_tokens=100,
+                cache_hit_tokens=80,
+                completion_tokens=20,
+                cost_cny=0.001,
+            )
+            return "<想>哇居然点了桂花乌龙</想>\n<说>\n诶楼下外卖柜弹通知了\n</说>", "", tel
+
+    from dataclasses import replace
+
+    cfg_plain = replace(cfg, mind_output_mode="plain_tags")
+    river = MemoryRiver(cfg_plain, store)
+    ds_llm = _RecTextLLM("deepseek")
+    mind_ds = MindCore(cfg_plain, store, river, ds_llm)  # type: ignore[arg-type]
+    await mind_ds.think(
+        now=now,
+        wakeup_kind="world_interaction",
+        world_block=rendered,
+        qq_feed_block="",
+        query_hint=ev.summary,
+    )
+    assert ds_llm.temps == [1.3]
+    assert f"刚刚手机弹出一条通知：{ev.summary}" in ds_llm.prompts[0]
+
+    or_llm = _RecTextLLM("openrouter")
+    mind_or = MindCore(cfg_plain, store, river, or_llm)  # type: ignore[arg-type]
+    await mind_or.think(
+        now=now,
+        wakeup_kind="inbound_qq",
+        world_block=rendered,
+        qq_feed_block="",
+        query_hint="在吗",
+    )
+    assert or_llm.temps == [0.85]
+    store.close()
+
+
+
 
 

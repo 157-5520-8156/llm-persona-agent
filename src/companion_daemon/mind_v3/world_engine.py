@@ -1453,7 +1453,12 @@ class WorldEngine:
             ev_total = len(events)
             for idx, ev in enumerate(events):
                 st = ev.occurred_at.astimezone(SHANGHAI_TZ).strftime("%m-%d %H:%M")
-                tag = "【已聊过】" if ev.shared_with_user else f"【私下发生·尚未向{cp}提过】"
+                if str(ev.event_id or "").startswith("we:ix:"):
+                    tag = "【刚刚收到】"
+                elif ev.shared_with_user:
+                    tag = "【已聊过】"
+                else:
+                    tag = f"【私下发生·尚未向{cp}提过】"
                 is_recent_two = idx >= ev_total - 2
                 ev_sum = ev.summary if is_recent_two or len(ev.summary) <= 100 else (ev.summary[:99] + "…")
                 lines.append(f"- [{st}]{tag} {ev_sum}")

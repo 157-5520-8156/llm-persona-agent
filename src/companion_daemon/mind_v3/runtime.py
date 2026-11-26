@@ -62,7 +62,8 @@ logger = logging.getLogger(__name__)
 # Conversational cliffhangers / lead-ins where counterpart is likely still typing the next bubble
 _INCOMPLETE_LEADIN_RE = re.compile(
     r"^(?:(?:诶|哎|唉|哎呀|对了|话说|那个)[\s，,]*){0,2}"
-    r"(?:诶|哎|唉|哎呀|对了|话说|跟你说|跟你说个事|给你看|等等|等下|等会儿|等我一下|先别|先等|你猜|猜猜|你猜怎么着|卧槽|我靠|不是|刚刚|我刚|听我说|有个事|我有个事)"
+    r"(?:诶|哎|唉|哎呀|对了|话说|跟你说|跟你说个事|给你看|等等|等下|等会儿|等我一下|先别|先等|你猜|猜猜|你猜怎么着|"
+    r"卧槽|我靠|不是|刚刚|我刚|听我说|有个事|我有个事|然后|而且|不过|但是|可是|结果|还有|另外|主要是|关键是|就是说|怎么说呢)"
     r"[\s!！?？~～…\.。]*$"
 )
 _TRAILING_CLIFFHANGER_SUFFIXES = ("…", "...", "——", "—", "，", "、", ":", "：")
