@@ -756,6 +756,35 @@ class MindCore:
                     )
                 elif lockin.repetition.attenuation_active:
                     cues.append("最近几轮自己的句式和开头有点重复，这轮自然换种说法和起手")
+
+            # Adjacent-turn verbatim/near-duplicate content check (catches repeating the same status/event
+            # back-to-back across 2 consecutive replies without waiting for a 3-turn lock-in).
+            self_turn_bubbles: list[list[str]] = []
+            cur_bucket: list[str] = []
+            prev_self_t: datetime | None = None
+            for m in recent_all:
+                if m.speaker != "self":
+                    if cur_bucket:
+                        self_turn_bubbles.append(cur_bucket)
+                        cur_bucket = []
+                    prev_self_t = None
+                    continue
+                if prev_self_t is not None and (m.at - prev_self_t).total_seconds() > 180.0 and cur_bucket:
+                    self_turn_bubbles.append(cur_bucket)
+                    cur_bucket = []
+                prev_self_t = m.at
+                if m.modality == "text" and not m.recalled and len((m.text or "").strip()) >= 10:
+                    cur_bucket.append(m.text.strip())
+            if cur_bucket:
+                self_turn_bubbles.append(cur_bucket)
+            if len(self_turn_bubbles) >= 2:
+                last_b = self_turn_bubbles[-1]
+                prev_b = self_turn_bubbles[-2]
+                adj_dup = any(
+                    _is_near_duplicate_thought(a, b) for a in last_b for b in prev_b
+                )
+                if adj_dup:
+                    cues.append("上一轮刚讲过的近况或原话这轮不必再重复一遍，直接顺着对方的新话往下聊")
         except Exception:
             pass
         try:

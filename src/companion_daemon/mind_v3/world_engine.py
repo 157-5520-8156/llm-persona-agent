@@ -16,6 +16,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 import json
 import logging
+import re
 import secrets
 import uuid
 from typing import Any
@@ -406,6 +407,73 @@ def _select_prompt_feed_items(items: list[str], *, limit: int = 5) -> list[str]:
             break
         picked.append(item)
     return picked[:limit]
+
+
+def _select_active_open_arcs(
+    arcs: list[WorldEvent],
+    *,
+    now: datetime,
+    limit: int = 3,
+    max_age_days: float = 5.0,
+) -> list[WorldEvent]:
+    """Keep only fresh, non-superseded open causal arcs (newest-first per storyline thread).
+
+    Prevents stale unresolved earlier steps (e.g. 'haven't found advisor email') from rewinding
+    a storyline after a newer causal event already moved the same thread forward.
+    """
+    if not arcs:
+        return []
+    ordered = sorted(arcs, key=lambda e: e.occurred_at, reverse=True)
+    kept: list[WorldEvent] = []
+    kept_bis: list[tuple[set[str], set[str]]] = []
+    for arc in ordered:
+        age_days = max(0.0, (now - arc.occurred_at).total_seconds() / 86400.0)
+        if age_days > max_age_days:
+            continue
+        clean = re.sub(r"[\s，。！？?!、；：:（）()「」“”\"'·\[\]-]", "", arc.summary or "")
+        bi = {clean[i : i + 2] for i in range(len(clean) - 1)} if len(clean) >= 2 else set()
+        npcs = {str(n).strip() for n in (arc.involved_npcs or ()) if str(n).strip()}
+        superseded = False
+        for prev_bi, prev_npcs in kept_bis:
+            ov = len(bi & prev_bi) / max(1, min(len(bi), len(prev_bi))) if (bi and prev_bi) else 0.0
+            shared_non_roommate_npc = bool((npcs & prev_npcs) - {"周祺"})
+            if ov >= 0.28 or (shared_non_roommate_npc and len(bi & prev_bi) >= 3):
+                superseded = True
+                break
+        if superseded:
+            continue
+        kept.append(arc)
+        kept_bis.append((bi, npcs))
+        if len(kept) >= limit:
+            break
+    return list(reversed(kept))
+
+
+def _filter_unconsumed_feed_items(
+    feed_items: list[str],
+    recent_events: list[WorldEvent],
+) -> list[str]:
+    """Drop passive feed articles already reacted to in recent world events (prevents 4x re-reading)."""
+    if not feed_items or not recent_events:
+        return list(feed_items)
+    ev_blobs: list[set[str]] = []
+    for ev in recent_events:
+        c = re.sub(r"[\s，。！？?!、；：:（）()「」“”\"'·\[\]-]", "", ev.summary or "")
+        if len(c) >= 4:
+            ev_blobs.append({c[i : i + 2] for i in range(len(c) - 1)})
+    out: list[str] = []
+    for item in feed_items:
+        c = re.sub(r"https?://\S+|[\s，。！？?!、；：:（）()「」“”\"'·\[\]-]", "", item or "")
+        bi = {c[i : i + 2] for i in range(len(c) - 1)} if len(c) >= 4 else set()
+        already_read = False
+        if bi:
+            for ebi in ev_blobs:
+                if len(bi & ebi) >= 5:
+                    already_read = True
+                    break
+        if not already_read:
+            out.append(item)
+    return out
 
 
 class WorldEngine:
@@ -871,11 +939,16 @@ class WorldEngine:
         if leads:
             sections.append("\n【对方曾随口安利过的线索（去不去全看自己兴致）】\n" + "\n".join(f"- {ld}" for ld in leads[-5:]))
 
-        # 2. Semi-stable recent state & open arcs (rendered ONCE — zero duplication!)
-        open_arcs = self.store.open_causal_events(limit=4)
+        # 2. Semi-stable recent state & open arcs (deduped newest-per-thread so storylines never rewind!)
+        open_arcs = _select_active_open_arcs(
+            self.store.open_causal_events(limit=12),
+            now=local,
+            limit=3,
+            max_age_days=5.0,
+        )
         if open_arcs:
             sections.append(
-                "\n【尚未尘埃落定的重大生活线（若角色意图触及或时机合适可自然推进下一阶段，已结案则把 event_id 放入 resolved_event_ids）】"
+                "\n【尚未尘埃落定的重大生活线（严格向前推进，严禁倒带重演已经做过的旧步骤；已结案或已被新进展替代的旧线请把 event_id 放入 resolved_event_ids）】"
             )
             for arc in open_arcs:
                 st = arc.occurred_at.astimezone(SHANGHAI_TZ).strftime("%m-%d %H:%M")
@@ -883,7 +956,8 @@ class WorldEngine:
                     f"- ({arc.event_id}) [{st}] {arc.summary[:140]}｜未决边界：{arc.unknown_boundary[:80]}"
                 )
 
-        recent_evs = self.store.recent_world_events(limit=5)
+        recent_evs_24 = self.store.recent_world_events(limit=24)
+        recent_evs = recent_evs_24[-5:]
         if recent_evs:
             sections.append("\n【最近真实发生的事】")
             for idx, ev in enumerate(recent_evs):
@@ -891,7 +965,8 @@ class WorldEngine:
                 summ = ev.summary if idx >= len(recent_evs) - 2 else (ev.summary[:100] + ("…" if len(ev.summary) > 100 else ""))
                 sections.append(f"- [{st}] {summ}")
 
-        passive_feed = _select_prompt_feed_items(self.get_passive_feed(), limit=5)
+        fresh_feed_candidates = _filter_unconsumed_feed_items(self.get_passive_feed(), recent_evs_24)
+        passive_feed = _select_prompt_feed_items(fresh_feed_candidates, limit=5)
         if passive_feed:
             sections.append(
                 "\n【手机后台随手滑到过的内容（可选灵感）】\n"
@@ -1450,39 +1525,58 @@ class WorldEngine:
         events = self.store.recent_world_events(limit=5)
         recent_ids = {ev.event_id for ev in events}
         older_open_arcs = [
-            arc for arc in self.store.open_causal_events(limit=3) if arc.event_id not in recent_ids
+            arc
+            for arc in _select_active_open_arcs(
+                self.store.open_causal_events(limit=10),
+                now=local,
+                limit=3,
+                max_age_days=5.0,
+            )
+            if arc.event_id not in recent_ids
         ]
         if older_open_arcs:
             lines.append("\n前几天尚未尘埃落定的事（仍在心上）：")
             for arc in older_open_arcs:
                 st = arc.occurred_at.astimezone(SHANGHAI_TZ).strftime("%m-%d %H:%M")
                 arc_tag = "【已聊过】" if arc.shared_with_user else f"【私下发生·尚未向{cp}提过】"
-                arc_sum = arc.summary[:120] + ("…" if len(arc.summary) > 120 else "")
-                arc_unk = arc.unknown_boundary[:70] + ("…" if len(arc.unknown_boundary) > 70 else "")
+                cap_len = 56 if arc.shared_with_user else 120
+                arc_sum = arc.summary[:cap_len] + ("…" if len(arc.summary) > cap_len else "")
                 lines.append(f"- [{st}]{arc_tag} {arc_sum}")
-                if arc_unk:
+                if arc.unknown_boundary and not arc.shared_with_user:
+                    arc_unk = arc.unknown_boundary[:70] + ("…" if len(arc.unknown_boundary) > 70 else "")
                     lines.append(f"  （客观未知边界：{arc_unk}）")
         if events:
             lines.append("\n今天与近期真实发生的事：")
             ev_total = len(events)
             for idx, ev in enumerate(events):
                 st = ev.occurred_at.astimezone(SHANGHAI_TZ).strftime("%m-%d %H:%M")
-                if str(ev.event_id or "").startswith("we:ix:"):
+                is_ix = str(ev.event_id or "").startswith("we:ix:")
+                if is_ix:
                     tag = "【刚刚收到】"
                 elif ev.shared_with_user:
                     tag = "【已聊过】"
                 else:
                     tag = f"【私下发生·尚未向{cp}提过】"
                 is_recent_two = idx >= ev_total - 2
-                ev_sum = ev.summary if is_recent_two or len(ev.summary) <= 100 else (ev.summary[:99] + "…")
-                lines.append(f"- [{st}]{tag} {ev_sum}")
-                if ev.unknown_boundary:
-                    unk = (
-                        ev.unknown_boundary
-                        if is_recent_two or len(ev.unknown_boundary) <= 64
-                        else (ev.unknown_boundary[:63] + "…")
-                    )
-                    lines.append(f"  （客观未知边界：{unk}）")
+                if ev.shared_with_user and not is_ix:
+                    # Fold already-shared world events to a concise trace so small models don't
+                    # recite the full 140-char narrative verbatim across consecutive replies,
+                    # while preserving the honest unknown_boundary anti-hallucination guard.
+                    ev_sum = ev.summary if len(ev.summary) <= 56 else (ev.summary[:55] + "…")
+                    lines.append(f"- [{st}]{tag} {ev_sum}")
+                    if ev.unknown_boundary:
+                        unk = ev.unknown_boundary if len(ev.unknown_boundary) <= 64 else (ev.unknown_boundary[:63] + "…")
+                        lines.append(f"  （客观未知边界：{unk}）")
+                else:
+                    ev_sum = ev.summary if is_recent_two or len(ev.summary) <= 100 else (ev.summary[:99] + "…")
+                    lines.append(f"- [{st}]{tag} {ev_sum}")
+                    if ev.unknown_boundary:
+                        unk = (
+                            ev.unknown_boundary
+                            if is_recent_two or len(ev.unknown_boundary) <= 64
+                            else (ev.unknown_boundary[:63] + "…")
+                        )
+                        lines.append(f"  （客观未知边界：{unk}）")
 
         npcs = self.store.all_npcs()
         if npcs:
