@@ -176,8 +176,56 @@ def _extract_json_card_summary(raw_data: Any) -> str:
     return " ".join(bits)[:320]
 
 
+def _classify_bubble_cadence(bubbles: list[str]) -> str:
+    """Classify natural typing cadence strictly from the bubbles the character already authored."""
+    n = len(bubbles)
+    if n <= 1:
+        return "conversational"
+    avg_len = sum(len(b) for b in bubbles) / max(1, n)
+    urgent_hits = sum(1 for b in bubbles if any(ch in b for ch in ("!", "！", "?", "？")))
+    if n >= 4 and avg_len <= 22.0:
+        return "rapid"
+    if n >= 3 and urgent_hits >= 2 and avg_len <= 26.0:
+        return "escalating"
+    if n <= 3 and any(("……" in b or "..." in b) for b in bubbles):
+        return "hesitant"
+    return "conversational"
+
+
+def _compute_bubble_cadence_delays(
+    bubbles: list[str],
+    *,
+    plan_id: str,
+) -> tuple[str, list[float]]:
+    """Compute realistic thumb-typing inter-bubble delays matching the authored emotional tempo."""
+    n = len(bubbles)
+    if n <= 1:
+        return "conversational", [0.0] * n
+    profile = _classify_bubble_cadence(bubbles)
+    raw = burst_composition_schedule([len(b) for b in bubbles], plan_id=plan_id)
+    if profile == "rapid":
+        # High-energy / rapid-fire burst ("无限火力" snap): 0.35s - 0.85s per short bubble
+        delays = [0.0, *(round(min(0.85, max(0.35, d * 0.42)), 3) for d in raw[1:])]
+    elif profile == "escalating":
+        # Starts fast and punches rhythmically: 0.40s - 1.05s
+        delays = [0.0]
+        for idx, d in enumerate(raw[1:], start=1):
+            frac = (idx - 1) / max(1, n - 2)
+            base = 0.40 + 0.35 * frac
+            delays.append(round(min(1.05, max(0.40, base + (d - 1.0) * 0.18)), 3))
+    elif profile == "hesitant":
+        # Pause-and-think pacing for trailing ellipsis / delicate replies: 1.5s - 2.9s
+        delays = [0.0, *(round(min(2.9, max(1.5, d * 1.15)), 3) for d in raw[1:])]
+    else:
+        # Everyday conversational thumb-typing: 0.70s - 1.75s
+        delays = [0.0, *(round(min(1.75, max(0.70, d * 0.85)), 3) for d in raw[1:])]
+    return profile, delays
+
+
 class QQChannelPlugin:
     """Affordance + Sensory Feed plugin for QQ private C2C chat."""
+
+    last_bubble_cadence: str = "conversational"
 
     def __init__(
         self,
@@ -510,6 +558,96 @@ class QQChannelPlugin:
         if target_msg.id <= last_processed:
             return True
         return any(m.speaker == "self" and (m.id or 0) > target_msg.id for m in recent)
+
+    # -------------------- Objective QQ Chat Cadence Observation --------------------
+    def observe_chat_cadence(self, now: datetime) -> dict[str, Any]:
+        """Pure timestamp-based chat heat observation reusing `conversation_cadence.py`.
+
+        Returns both current heat (`hot`/`warm`/`cold`) and whether the conversation WAS
+        in an active back-and-forth `hot` streak right before the current silence began.
+        """
+        from companion_daemon.conversation_cadence import derive_conversation_cadence
+
+        now_local = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        recent = [
+            m
+            for m in self.store.recent_messages(limit=20)
+            if not (m.recalled and not m.seen_before_recall)
+        ]
+        if not recent:
+            return {
+                "heat": "cold",
+                "alternating_turns": 0,
+                "hot_streak_turns": 0,
+                "was_hot_before_silence": False,
+                "gap_seconds": None,
+                "last_speaker": "",
+                "last_msg_id": 0,
+                "summary": "",
+            }
+
+        uid = self.config.target_user_id or "counterpart"
+        raw_state = {
+            "recent_messages": [
+                {
+                    "user_id": uid,
+                    "direction": "in" if m.speaker == "user" else "out",
+                    "observed_at": m.at.astimezone(SHANGHAI_TZ).isoformat(),
+                }
+                for m in recent
+            ]
+        }
+        cadence = derive_conversation_cadence(raw_state, user_id=uid, observed_at=now_local)
+
+        # Collapse consecutive bubbles from the same speaker within 2m into conversational turns
+        turns: list[tuple[str, datetime, datetime]] = []
+        for m in recent:
+            mt = m.at.astimezone(SHANGHAI_TZ)
+            if turns and turns[-1][0] == m.speaker and (mt - turns[-1][2]).total_seconds() <= 120.0:
+                turns[-1] = (m.speaker, turns[-1][1], mt)
+            else:
+                turns.append((m.speaker, mt, mt))
+
+        # Count trailing alternating turns with inter-turn gaps <= 120s (genuine back-and-forth heat)
+        hot_streak_turns = 1
+        inter_gaps: list[float] = []
+        for idx in range(len(turns) - 1, 0, -1):
+            cur_spk, cur_start, _ = turns[idx]
+            prev_spk, _, prev_end = turns[idx - 1]
+            if cur_spk == prev_spk:
+                break
+            gap_s = max(0.0, (cur_start - prev_end).total_seconds())
+            if gap_s > 120.0:
+                break
+            hot_streak_turns += 1
+            inter_gaps.append(gap_s)
+
+        last_msg = recent[-1]
+        silence_s = max(0.0, (now_local - last_msg.at.astimezone(SHANGHAI_TZ)).total_seconds())
+        was_hot_before_silence = hot_streak_turns >= 3
+        avg_reply_s = round(sum(inter_gaps) / len(inter_gaps), 1) if inter_gaps else None
+
+        if cadence.heat == "hot" or (was_hot_before_silence and silence_s <= 1800.0):
+            avg_txt = f"，刚才平均回复间隔约 {int(round(avg_reply_s))} 秒" if avg_reply_s is not None else ""
+            summary = f"热聊节奏（刚连续交替互动 {hot_streak_turns} 轮{avg_txt}）"
+        elif cadence.heat == "warm":
+            summary = f"温聊节奏（距上一条消息约 {max(1, int(round(silence_s / 60.0)))} 分钟）"
+        else:
+            mins = int(round(silence_s / 60.0))
+            span = f"{mins / 60.0:.1f} 小时" if mins >= 90 else f"{mins} 分钟"
+            summary = f"安静/间隔状态（距上一条消息约 {span}）"
+
+        return {
+            "heat": cadence.heat,
+            "alternating_turns": cadence.alternating_turns,
+            "hot_streak_turns": hot_streak_turns,
+            "was_hot_before_silence": was_hot_before_silence,
+            "gap_seconds": round(silence_s, 1),
+            "avg_reply_seconds": avg_reply_s,
+            "last_speaker": last_msg.speaker,
+            "last_msg_id": int(last_msg.id or 0),
+            "summary": summary,
+        }
 
     # -------------------- Sensory Feed Rendering --------------------
     @staticmethod
@@ -863,13 +1001,15 @@ class QQChannelPlugin:
                     deduped_msgs.append(bubble)
                 clean_messages = deduped_msgs
 
+        self.last_bubble_cadence = "conversational"
         if clean_messages:
-            if self.pacing_enabled and len(clean_messages) > 1:
-                raw_schedule = burst_composition_schedule(
-                    [len(m) for m in clean_messages],
+            if len(clean_messages) > 1:
+                cadence_profile, raw_delays = _compute_bubble_cadence_delays(
+                    clean_messages,
                     plan_id=f"{now_local.isoformat()}:{len(clean_messages)}",
                 )
-                delays = [0.0, *(min(2.2, max(0.6, d)) for d in raw_schedule[1:])]
+                self.last_bubble_cadence = cadence_profile
+                delays = raw_delays if self.pacing_enabled else [0.0] * len(clean_messages)
             else:
                 delays = [0.0] * len(clean_messages)
 

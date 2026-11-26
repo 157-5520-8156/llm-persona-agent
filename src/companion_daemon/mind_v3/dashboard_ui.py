@@ -210,6 +210,7 @@ _BODY_HTML = (
     '<div class="card"><h3 class="card-title">模型路由 &amp; 记忆底盘</h3><div id="engineSpecs" class="ledger-grid"></div></div>'
     '<div class="card"><h3 class="card-title">待触发调度 &amp; 补录</h3><div id="wakesBackfill" class="signals"></div></div>'
     "</div>"
+    '<div class="card cost"><div id="governorPanel"></div></div>'
     '<div class="card cost"><div id="costPanel"></div></div>'
     "</section>"
     '<footer class="footer"><span>Mind v3 本地只读/交互看板 · 仅限本机 Loopback 访问</span>'
@@ -769,6 +770,24 @@ _APP_JS = r"""'use strict';
       { k: '开机断线补录', s: bf ? (bf.status === 'unavailable' ? 'degraded' : 'ready') : 'warming', v: bf ? `${bf.status} (${bf.replayed || 0}条)` : '待检' },
       { k: '双轨生图', s: 'ready', v: 'SFW + Civitai LoRA' },
     ].map(x => `<div class="signal" data-state="${x.s}"><i class="light"></i><span>${esc(x.k)}</span><em>${esc(x.v)}</em></div>`).join('');
+
+    const gov = d.outreach_governor || h.outreach_governor || {};
+    const byPath = gov.by_path || {};
+    const byTool = gov.by_tool_24h || {};
+    const agState = gov.afterglow_state || {};
+    const pathEntries = Object.entries(byPath).sort((a, b) => ((b[1]?.fired || 0) + (b[1]?.suppressed || 0)) - ((a[1]?.fired || 0) + (a[1]?.suppressed || 0)));
+    const toolEntries = Object.entries(byTool).sort((a, b) => b[1] - a[1]);
+    const toolLabels = { sticker: '表情包', poke: '拍一拍', react_emoji: '贴表情', recall: '撤回', voice: '语音', photo: '随手拍', micro_followup: '补一句', rapid_burst: '连珠炮' };
+    const pendAg = (agState.pending || []).map(w => `${w.kind} @ ${fmtHM(w.due_at)}`).join(' · ') || '无';
+    $('governorPanel').innerHTML = `
+      <div class="cost-head"><h3 class="card-title">Ring 3 主动通道总控 &amp; 表达观测 <small>零干涉角色意愿</small></h3><span class="chip">指数半衰期 ${esc(gov.half_life_hours ?? 3)}h</span></div>
+      <div class="cost-kpis">
+        <div class="cost-kpi"><span>基础社交气压 P</span><strong>${Number(gov.social_pressure || 0).toFixed(2)}</strong><small>互动即释放 75%</small></div>
+        <div class="cost-kpi"><span>有效气压 (含未回阻力)</span><strong>${Number(gov.effective_pressure || 0).toFixed(2)}</strong><small>连续未回 ${gov.unanswered_rounds || 0} 轮</small></div>
+        <div class="cost-kpi"><span>注意力余波阶段</span><strong>${agState.w2_done ? 'Wave 2 完成' : (agState.w1_done ? (agState.w1_spoke ? 'Wave 1 已开口' : 'Wave 1 静思') : '待命')}</strong><small>挂起：${esc(pendAg)}</small></div>
+        <div class="cost-kpi"><span>24h 表达玩具统计</span><strong>${toolEntries.reduce((a, b) => a + b[1], 0)} 次</strong><small>${toolEntries.slice(0, 3).map(([k, v]) => `${toolLabels[k] || k}:${v}`).join(' · ') || '暂无'}</small></div>
+      </div>
+      <div class="cost-recent">${pathEntries.length ? pathEntries.map(([k, v]) => `<div class="cost-rec"><span>${esc(k)}</span><span class="muted">触发 ${v.fired || 0}</span><span style="color:var(--jade)">开口 ${v.spoke || 0}</span><span class="muted">沉默 ${v.silent || 0}</span><span style="color:var(--amber)">总控抑制 ${v.suppressed || 0}</span></div>`).join('') : '<p class="muted" style="margin:6px 0">暂无主动通道统计（有主动唤醒后自动累计）。</p>'}</div>`;
 
     const days = u7.by_day || [];
     const maxC = Math.max(0.05, ...days.map(x => x.total_cny || 0));

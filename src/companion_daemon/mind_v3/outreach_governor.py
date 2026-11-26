@@ -1,0 +1,503 @@
+"""Mind v3 — Ring 3 Unified Outreach & Attention Governor (`OutreachGovernor`).
+
+Architectural boundary (strict Brain-in-a-Vat purity):
+- Lives 100% in Ring 3 (channel/sensory coordination) — ZERO bloat in Ring 1 (`MindCore`).
+- NEVER intercepts, censors, or modifies any explicit choice the character has already made
+  (messages, stickers, pokes, reactions, recalls, explicit `come_back`, or rapid bursts).
+- ONLY governs *automatic background wakeups* (when the environment or subconscious nudges
+  her attention back to QQ) using:
+  1. 4 explicit priority tiers (Tier 0 Direct -> Tier 1 Afterglow -> Tier 2 High Salience -> Tier 3 Ambient Ripple)
+  2. Continuous exponential-decay social pressure `P` (half-life 3.0h; released on counterpart reply;
+     augmented by unanswered-streak friction; never a rigid midnight-reset daily cap)
+  3. Bounded 2-stage mid-range Attention Afterglow (`Wave 0` 25-110s -> `Wave 1` 5-20m / rare `hot_lull` ->
+     `Wave 2` 60-150m deeper reflection -> `Wave 3` >=16h long rumination)
+  4. Single-slot pending wake absorption (prevents back-to-back colliding proactive wakes)
+  5. Pure observational telemetry & neutral factual tool-repetition mirror (ZERO swallowing!)
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+
+from .models import SHANGHAI_TZ, ChatMessage, now_shanghai, to_shanghai
+from .store import MindV3Store
+
+TIER_DIRECT = 0          # Counterpart real-world interactions, explicit come_back, prospective_reminder, sleep winddown
+TIER_AFTERGLOW = 1       # Wave 0/1/2/3 attention afterglow & rare hot-chat drop-off fallback
+TIER_HIGH_SALIENCE = 2   # High-precision BGE 20y echo, irreversible major turn, surfaced dominant_tide
+TIER_AMBIENT_RIPPLE = 3  # Routine world_event, passive_feed resonance, circadian_wake
+
+DEFAULT_HALF_LIFE_HOURS = 3.0
+KV_KEY = "outreach_governor_state"
+
+_TOOL_LABELS_ZH: dict[str, str] = {
+    "sticker": "表情包",
+    "poke": "拍一拍",
+    "react_emoji": "贴表情",
+    "recall": "撤回",
+    "voice": "语音",
+    "photo": "随手拍",
+    "micro_followup": "十几秒补一句",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class GovernorDecision:
+    allowed: bool
+    tier: int
+    reason: str
+    social_pressure: float
+    effective_pressure: float
+    unanswered_rounds: int
+
+
+def classify_wakeup_tier(
+    wakeup_kind: str,
+    *,
+    is_real_world_interaction: bool = False,
+    is_irreversible_major: bool = False,
+    is_bge_20y_echo: bool = False,
+    has_dominant_tide: bool = False,
+) -> int:
+    wk = (wakeup_kind or "").strip().lower()
+    if is_real_world_interaction or wk in {
+        "world_interaction",
+        "come_back",
+        "prospective_reminder",
+        "circadian_winddown",
+    }:
+        return TIER_DIRECT
+    if wk in {
+        "self_aftermath",
+        "afterglow_w1",
+        "afterglow_w2",
+        "hot_lull",
+        "quiet_rumination",
+    }:
+        return TIER_AFTERGLOW
+    if is_bge_20y_echo or is_irreversible_major or has_dominant_tide:
+        return TIER_HIGH_SALIENCE
+    return TIER_AMBIENT_RIPPLE
+
+
+def count_trailing_unanswered_rounds(recent: list[ChatMessage]) -> tuple[int, datetime | None]:
+    """Count distinct trailing self rounds (bubbles within 20m = 1 round) since last user message."""
+    if not recent or recent[-1].speaker != "self":
+        return 0, (recent[-1].at.astimezone(SHANGHAI_TZ) if recent else None)
+    unanswered = 0
+    anchor: datetime | None = None
+    last_user_at: datetime | None = None
+    for m in reversed(recent):
+        if m.speaker == "user":
+            last_user_at = m.at.astimezone(SHANGHAI_TZ)
+            break
+        m_at = m.at.astimezone(SHANGHAI_TZ)
+        if anchor is None or (anchor - m_at).total_seconds() > 1200.0:
+            unanswered += 1
+            anchor = m_at
+    return unanswered, last_user_at
+
+
+class OutreachGovernor:
+    """Ring 3 unified attention/outreach coordinator persisted inside `kv_state`."""
+
+    def __init__(
+        self,
+        store: MindV3Store,
+        *,
+        half_life_hours: float = DEFAULT_HALF_LIFE_HOURS,
+    ) -> None:
+        self.store = store
+        self.half_life_hours = max(0.25, float(half_life_hours))
+
+    # -------------------- State Persistence --------------------
+    def _load(self) -> dict[str, Any]:
+        raw = self.store.load_kv(KV_KEY)
+        if isinstance(raw, dict):
+            return dict(raw)
+        return {}
+
+    def _save(self, state: dict[str, Any], *, at: datetime) -> None:
+        self.store.save_kv(KV_KEY, state, at=at)
+
+    def _decayed_pressure(self, state: dict[str, Any], now: datetime) -> float:
+        raw_p = float(state.get("social_pressure") or 0.0)
+        if raw_p <= 1e-4:
+            return 0.0
+        updated = to_shanghai(state.get("pressure_updated_at"))
+        if updated is None:
+            return max(0.0, raw_p)
+        dt_h = max(0.0, (now - updated).total_seconds() / 3600.0)
+        if dt_h <= 0.0:
+            return max(0.0, raw_p)
+        decayed = raw_p * (0.5 ** (dt_h / self.half_life_hours))
+        return 0.0 if decayed < 0.005 else round(decayed, 4)
+
+    def _path_bucket(self, state: dict[str, Any], path: str) -> dict[str, int]:
+        by_path = state.setdefault("by_path", {})
+        if not isinstance(by_path, dict):
+            by_path = {}
+            state["by_path"] = by_path
+        bucket = by_path.get(path)
+        if not isinstance(bucket, dict):
+            bucket = {"fired": 0, "spoke": 0, "silent": 0, "suppressed": 0}
+            by_path[path] = bucket
+        for k in ("fired", "spoke", "silent", "suppressed"):
+            bucket.setdefault(k, 0)
+        return bucket
+
+    def _prune_tool_events(self, state: dict[str, Any], now: datetime) -> list[dict[str, str]]:
+        raw = state.get("tool_events_24h")
+        if not isinstance(raw, list):
+            state["tool_events_24h"] = []
+            return []
+        cutoff = now - timedelta(hours=24.0)
+        kept: list[dict[str, str]] = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            dt = to_shanghai(item.get("at"))
+            tool = str(item.get("tool") or "").strip()
+            if dt is not None and dt >= cutoff and tool:
+                kept.append({"at": dt.isoformat(), "tool": tool})
+        state["tool_events_24h"] = kept[-160:]
+        return state["tool_events_24h"]
+
+    # -------------------- Counterpart Inbound Reset --------------------
+    def on_inbound_message(self, now: datetime) -> None:
+        """Release social pressure and reset active silence-span afterglow when counterpart speaks."""
+        now_cst = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        state = self._load()
+        cur_p = self._decayed_pressure(state, now_cst)
+        state["social_pressure"] = round(cur_p * 0.25, 4)
+        state["pressure_updated_at"] = now_cst.isoformat()
+        state["last_inbound_at"] = now_cst.isoformat()
+        # Reset silence-span afterglow progression cleanly
+        state["afterglow_anchor_msg_id"] = 0
+        state["afterglow_w1_done"] = False
+        state["afterglow_w1_spoke"] = False
+        state["afterglow_w2_done"] = False
+        self._save(state, at=now_cst)
+
+    # -------------------- Background Wakeup Admission --------------------
+    def evaluate_wakeup(
+        self,
+        *,
+        wakeup_kind: str,
+        now: datetime,
+        is_real_world_interaction: bool = False,
+        is_irreversible_major: bool = False,
+        is_bge_20y_echo: bool = False,
+        has_dominant_tide: bool = False,
+        anchor_msg_id: int = 0,
+        record_suppression: bool = True,
+    ) -> GovernorDecision:
+        """Evaluate whether an automatic background wakeup should nudge her attention right now."""
+        now_cst = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        wk = (wakeup_kind or "").strip().lower()
+        tier = classify_wakeup_tier(
+            wk,
+            is_real_world_interaction=is_real_world_interaction,
+            is_irreversible_major=is_irreversible_major,
+            is_bge_20y_echo=is_bge_20y_echo,
+            has_dominant_tide=has_dominant_tide,
+        )
+        state = self._load()
+        base_p = self._decayed_pressure(state, now_cst)
+        recent = self.store.recent_messages(limit=20)
+        unanswered_rounds, _last_user = count_trailing_unanswered_rounds(recent)
+        unanswered_friction = 1.2 * max(0, unanswered_rounds - 1)
+        eff_p = round(base_p + unanswered_friction, 4)
+
+        def _decide(allowed: bool, reason: str) -> GovernorDecision:
+            if not allowed and record_suppression:
+                b = self._path_bucket(state, wk or "unknown")
+                b["suppressed"] = int(b.get("suppressed") or 0) + 1
+                self._save(state, at=now_cst)
+            return GovernorDecision(
+                allowed=allowed,
+                tier=tier,
+                reason=reason,
+                social_pressure=base_p,
+                effective_pressure=eff_p,
+                unanswered_rounds=unanswered_rounds,
+            )
+
+        # Tier 0: Direct counterpart real-world interactions, explicit come_back, scheduled reminders, sleep winddown
+        if tier == TIER_DIRECT:
+            return _decide(True, "tier0_direct")
+
+        # Tier 3: Routine ambient life ripples (strictest restraint to avoid chatter & wasted tokens)
+        if tier == TIER_AMBIENT_RIPPLE:
+            if eff_p >= 0.70:
+                return _decide(False, f"ambient_pressure_high:{eff_p:.2f}")
+            # Require >= 60m breathing space after the latest QQ message or proactive spoke turn
+            # (skip on empty conversation so brand-new/offline unit tests stay clean).
+            last_activity_candidates: list[datetime] = []
+            if recent:
+                last_activity_candidates.append(recent[-1].at.astimezone(SHANGHAI_TZ))
+            last_pro = to_shanghai(state.get("last_proactive_spoke_at"))
+            if last_pro is not None:
+                last_activity_candidates.append(last_pro)
+            if last_activity_candidates:
+                latest_act = max(last_activity_candidates)
+                mins_since = (now_cst - latest_act).total_seconds() / 60.0
+                if 0.0 <= mins_since < 60.0:
+                    return _decide(False, f"ambient_recent_chat_gap:{mins_since:.1f}m")
+            return _decide(True, "tier3_ambient_clear")
+
+        # Tier 2: High salience (BGE 20y strong echo / irreversible major event / surfaced dominant_tide)
+        if tier == TIER_HIGH_SALIENCE:
+            if eff_p >= 1.80:
+                return _decide(False, f"high_salience_pressure_cap:{eff_p:.2f}")
+            return _decide(True, "tier2_high_salience_clear")
+
+        # Tier 1: Unified Attention Afterglow (Wave 0 / Wave 1 / Hot Lull / Wave 2 / Wave 3)
+        if wk == "self_aftermath":
+            last_w0 = to_shanghai(state.get("last_aftermath_w0_at"))
+            refractory_s = 900.0 if has_dominant_tide else 2700.0  # 15m high-tension vs 45m normal
+            if last_w0 is not None and 0.0 <= (now_cst - last_w0).total_seconds() < refractory_s:
+                return _decide(False, "afterglow_w0_refractory")
+            return _decide(True, "tier1_w0_clear")
+
+        if wk == "hot_lull":
+            # Rare (~10% feel) pure-channel unintentional hot-chat drop-off fallback
+            if eff_p >= 0.50:
+                return _decide(False, f"hot_lull_pressure:{eff_p:.2f}")
+            if unanswered_rounds > 1:
+                return _decide(False, "hot_lull_unanswered_streak")
+            last_lull = to_shanghai(state.get("last_hot_lull_at"))
+            if last_lull is not None and 0.0 <= (now_cst - last_lull).total_seconds() < 4.0 * 3600.0:
+                return _decide(False, "hot_lull_4h_refractory")
+            if anchor_msg_id > 0 and int(state.get("afterglow_anchor_msg_id") or 0) == anchor_msg_id and bool(state.get("afterglow_w1_done")):
+                return _decide(False, "hot_lull_w1_already_done")
+            return _decide(True, "tier1_hot_lull_clear")
+
+        if wk == "afterglow_w1":
+            if eff_p >= 1.60:
+                return _decide(False, f"afterglow_w1_pressure:{eff_p:.2f}")
+            if anchor_msg_id > 0 and int(state.get("afterglow_anchor_msg_id") or 0) == anchor_msg_id and bool(state.get("afterglow_w1_done")):
+                return _decide(False, "afterglow_w1_already_done")
+            return _decide(True, "tier1_w1_clear")
+
+        if wk == "afterglow_w2":
+            if eff_p >= 1.60:
+                return _decide(False, f"afterglow_w2_pressure:{eff_p:.2f}")
+            same_anchor = anchor_msg_id > 0 and int(state.get("afterglow_anchor_msg_id") or 0) == anchor_msg_id
+            if same_anchor and bool(state.get("afterglow_w2_done")):
+                return _decide(False, "afterglow_w2_already_done")
+            # Wave 1 -> Wave 2 decay discipline: if Wave 1 already sent a QQ follow-up, skip Wave 2 (no nagging!)
+            if same_anchor and bool(state.get("afterglow_w1_spoke")):
+                return _decide(False, "afterglow_w1_already_spoke")
+            return _decide(True, "tier1_w2_clear")
+
+        # Wave 3 (`quiet_rumination`) or fallback
+        if unanswered_rounds >= 2 and not has_dominant_tide:
+            return _decide(False, "afterglow_w3_unanswered_streak")
+        return _decide(True, "tier1_w3_clear")
+
+    # -------------------- Outcome & Tool Observation (ZERO Censoring!) --------------------
+    def record_wakeup_outcome(
+        self,
+        *,
+        wakeup_kind: str,
+        now: datetime,
+        spoke_qq: bool,
+        tier: int | None = None,
+        anchor_msg_id: int = 0,
+    ) -> None:
+        now_cst = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        wk = (wakeup_kind or "unknown").strip().lower()
+        resolved_tier = tier if tier is not None else classify_wakeup_tier(wk)
+        state = self._load()
+        cur_p = self._decayed_pressure(state, now_cst)
+
+        if spoke_qq:
+            if resolved_tier == TIER_DIRECT:
+                delta = 0.25
+            elif resolved_tier == TIER_AMBIENT_RIPPLE:
+                delta = 1.0
+            else:
+                delta = 0.8
+            state["last_proactive_spoke_at"] = now_cst.isoformat()
+        else:
+            # Silent private thought barely nudges pressure (never penalize inner reflection!)
+            delta = 0.15
+
+        state["social_pressure"] = round(min(6.0, cur_p + delta), 4)
+        state["pressure_updated_at"] = now_cst.isoformat()
+
+        bucket = self._path_bucket(state, wk)
+        bucket["fired"] = int(bucket.get("fired") or 0) + 1
+        if spoke_qq:
+            bucket["spoke"] = int(bucket.get("spoke") or 0) + 1
+        else:
+            bucket["silent"] = int(bucket.get("silent") or 0) + 1
+
+        if wk == "self_aftermath":
+            state["last_aftermath_w0_at"] = now_cst.isoformat()
+        elif wk == "hot_lull":
+            state["last_hot_lull_at"] = now_cst.isoformat()
+            if anchor_msg_id > 0:
+                state["afterglow_anchor_msg_id"] = anchor_msg_id
+            state["afterglow_w1_done"] = True
+            state["afterglow_w1_spoke"] = bool(spoke_qq)
+        elif wk == "afterglow_w1":
+            if anchor_msg_id > 0:
+                state["afterglow_anchor_msg_id"] = anchor_msg_id
+            state["afterglow_w1_done"] = True
+            state["afterglow_w1_spoke"] = bool(spoke_qq)
+        elif wk == "afterglow_w2":
+            if anchor_msg_id > 0:
+                state["afterglow_anchor_msg_id"] = anchor_msg_id
+            state["afterglow_w2_done"] = True
+
+        self._save(state, at=now_cst)
+
+    def mark_aftermath_w0_scheduled(self, now: datetime) -> None:
+        now_cst = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        state = self._load()
+        state["last_aftermath_w0_at"] = now_cst.isoformat()
+        self._save(state, at=now_cst)
+
+    def record_delivered_tools(
+        self,
+        delivered_tags: list[str],
+        *,
+        now: datetime,
+        bubble_cadence: str = "",
+    ) -> None:
+        """Pure observational ledger of delivered expressive toys (NEVER blocks or swallows!)."""
+        now_cst = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        state = self._load()
+        events = self._prune_tool_events(state, now_cst)
+
+        turn_tools: list[str] = []
+        for item in delivered_tags or []:
+            tag = str(item or "")
+            if tag.startswith("sticker:"):
+                turn_tools.append("sticker")
+            elif tag == "poke":
+                turn_tools.append("poke")
+            elif tag.startswith("react:"):
+                turn_tools.append("react_emoji")
+            elif tag.startswith("recall:"):
+                turn_tools.append("recall")
+            elif tag.startswith("voice:"):
+                turn_tools.append("voice")
+            elif tag.startswith("photo:"):
+                turn_tools.append("photo")
+            elif tag.startswith("micro_followup:"):
+                turn_tools.append("micro_followup")
+        if bubble_cadence in {"rapid", "escalating"}:
+            turn_tools.append("rapid_burst")
+
+        uniq_turn = list(dict.fromkeys(turn_tools))
+        for t in uniq_turn:
+            events.append({"at": now_cst.isoformat(), "tool": t})
+        state["tool_events_24h"] = events[-160:]
+
+        recent_seq = state.get("recent_turn_tools")
+        seq = list(recent_seq) if isinstance(recent_seq, list) else []
+        seq.append(uniq_turn)
+        state["recent_turn_tools"] = seq[-8:]
+        self._save(state, at=now_cst)
+
+    def factual_tool_mirror(self) -> list[str]:
+        """Return pure neutral factual notes ONLY when an expressive toy repeated in 2+ consecutive turns.
+
+        Never prescribes or forbids — simply gives objective self-awareness when she's over-using a toy.
+        """
+        state = self._load()
+        raw_seq = state.get("recent_turn_tools")
+        if not isinstance(raw_seq, list) or len(raw_seq) < 2:
+            return []
+        last2 = [set(x) for x in raw_seq[-2:] if isinstance(x, list)]
+        if len(last2) < 2:
+            return []
+        repeated = last2[0] & last2[1]
+        notes: list[str] = []
+        # Skip sticker here because MindCore already has a dedicated 4-msg sticker recency check;
+        # surface neutral facts for other rare expressive toys if used 2 turns in a row.
+        for tool in ("poke", "react_emoji", "micro_followup", "recall"):
+            if tool in repeated:
+                label = _TOOL_LABELS_ZH.get(tool, tool)
+                notes.append(f"最近连续两轮都用了「{label}」")
+        return notes
+
+    # -------------------- Single-Slot Pending Wake Absorption --------------------
+    def absorb_stale_pending_wakes(
+        self,
+        *,
+        exclude_kinds: tuple[str, ...] = ("world_interaction", "come_back"),
+    ) -> int:
+        """Cancel stale pending low-priority background wakes once she has woken up & seen QQ."""
+        cancelled = 0
+        for wake in self.store.pending_wakes():
+            if wake.kind in exclude_kinds:
+                continue
+            if wake.kind in {"afterglow_w1", "afterglow_w2", "aftermath", "micro_followup"}:
+                self.store.mark_wake_status(wake.wake_id, "cancelled")
+                cancelled += 1
+        return cancelled
+
+    # -------------------- Observability Snapshot (Health & Gardenia Dashboard) --------------------
+    def snapshot(self, now: datetime | None = None) -> dict[str, Any]:
+        now_cst = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        state = self._load()
+        base_p = self._decayed_pressure(state, now_cst)
+        recent = self.store.recent_messages(limit=20)
+        unanswered_rounds, _ = count_trailing_unanswered_rounds(recent)
+        eff_p = round(base_p + 1.2 * max(0, unanswered_rounds - 1), 4)
+
+        events = self._prune_tool_events(state, now_cst)
+        by_tool: dict[str, int] = {}
+        for item in events:
+            t = item["tool"]
+            by_tool[t] = by_tool.get(t, 0) + 1
+
+        by_path_raw = state.get("by_path")
+        by_path = dict(by_path_raw) if isinstance(by_path_raw, dict) else {}
+
+        pending = self.store.pending_wakes()
+        pending_afterglow = [
+            {
+                "kind": w.kind,
+                "due_at": w.due_at.astimezone(SHANGHAI_TZ).isoformat(),
+                "note": w.note[:80],
+            }
+            for w in pending
+            if w.kind in {"aftermath", "afterglow_w1", "afterglow_w2"}
+        ]
+
+        return {
+            "social_pressure": base_p,
+            "effective_pressure": eff_p,
+            "half_life_hours": self.half_life_hours,
+            "unanswered_rounds": unanswered_rounds,
+            "last_proactive_spoke_at": state.get("last_proactive_spoke_at"),
+            "last_hot_lull_at": state.get("last_hot_lull_at"),
+            "afterglow_state": {
+                "anchor_msg_id": int(state.get("afterglow_anchor_msg_id") or 0),
+                "w1_done": bool(state.get("afterglow_w1_done")),
+                "w1_spoke": bool(state.get("afterglow_w1_spoke")),
+                "w2_done": bool(state.get("afterglow_w2_done")),
+                "pending": pending_afterglow,
+            },
+            "by_path": by_path,
+            "by_tool_24h": by_tool,
+        }
+
+
+__all__ = [
+    "DEFAULT_HALF_LIFE_HOURS",
+    "GovernorDecision",
+    "OutreachGovernor",
+    "TIER_AMBIENT_RIPPLE",
+    "TIER_AFTERGLOW",
+    "TIER_DIRECT",
+    "TIER_HIGH_SALIENCE",
+    "classify_wakeup_tier",
+    "count_trailing_unanswered_rounds",
+]

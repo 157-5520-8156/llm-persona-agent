@@ -1272,4 +1272,176 @@ async def test_monotonic_sticker_timestamps_duplicate_bubble_guard_and_no_afterm
     store.close()
 
 
+@pytest.mark.asyncio
+async def test_outreach_governor_pressure_decay_2stage_afterglow_hot_lull_and_rapid_burst(
+    tmp_path: Path,
+) -> None:
+    """Verify Ring 3 OutreachGovernor, 2-stage Attention Afterglow, rare hot-chat lull,
+    zero-censoring factual tool mirror, and dynamic rapid/hesitant bubble pacing."""
+    from companion_daemon.mind_v3.channel_qq import _compute_bubble_cadence_delays
+    from companion_daemon.mind_v3.outreach_governor import (
+        TIER_AMBIENT_RIPPLE,
+        TIER_DIRECT,
+        TIER_HIGH_SALIENCE,
+        OutreachGovernor,
+    )
+
+    # 1. Dynamic bubble cadence purely from authored bubbles (rapid burst vs hesitant vs conversational)
+    p_rapid, d_rapid = _compute_bubble_cadence_delays(
+        ["等一下", "你刚说什么", "怎么突然不说话了", "人呢？"],
+        plan_id="rapid-test",
+    )
+    assert p_rapid == "rapid"
+    assert d_rapid[0] == 0.0 and all(0.35 <= d <= 0.85 for d in d_rapid[1:])
+
+    p_esc, d_esc = _compute_bubble_cadence_delays(
+        ["你认真的？！", "怎么又不提前说！", "气死我了！"],
+        plan_id="esc-test",
+    )
+    assert p_esc == "escalating"
+    assert all(0.40 <= d <= 1.05 for d in d_esc[1:])
+
+    p_hes, d_hes = _compute_bubble_cadence_delays(
+        ["其实……", "算了没什么"],
+        plan_id="hes-test",
+    )
+    assert p_hes == "hesitant"
+    assert d_hes[1] >= 1.5
+
+    # 2. Continuous exponential-decay social pressure P + tier arbitration (never blocks Tier 0!)
+    cfg = _make_config(tmp_path)
+    store = MindV3Store(":memory:")
+    gov = OutreachGovernor(store, half_life_hours=3.0)
+    t0 = datetime(2026, 11, 26, 20, 0, tzinfo=SHANGHAI_TZ)
+
+    # Silent private thought barely nudges pressure (+0.15)
+    gov.record_wakeup_outcome(wakeup_kind="afterglow_w1", now=t0, spoke_qq=False, anchor_msg_id=1)
+    assert gov.snapshot(t0)["social_pressure"] == pytest.approx(0.15, abs=0.01)
+
+    # Ambient proactive message raises pressure (+1.0 -> 1.15) -> blocks another ambient ripple 20m later
+    gov.record_wakeup_outcome(wakeup_kind="world_event", now=t0, spoke_qq=True, tier=TIER_AMBIENT_RIPPLE)
+    dec_amb = gov.evaluate_wakeup(wakeup_kind="world_event", now=t0 + timedelta(minutes=20))
+    assert dec_amb.allowed is False
+    # Tier 0 (real-world milk tea / transfer) is ALWAYS allowed!
+    dec_dir = gov.evaluate_wakeup(
+        wakeup_kind="world_interaction",
+        now=t0 + timedelta(minutes=20),
+        is_real_world_interaction=True,
+    )
+    assert dec_dir.allowed is True and dec_dir.tier == TIER_DIRECT
+    # Tier 2 (BGE 20y echo) still passes when pressure < 1.80!
+    dec_hi = gov.evaluate_wakeup(
+        wakeup_kind="spontaneous_resonance",
+        now=t0 + timedelta(minutes=20),
+        is_bge_20y_echo=True,
+    )
+    assert dec_hi.allowed is True and dec_hi.tier == TIER_HIGH_SALIENCE
+
+    # After 6 hours (2 half-lives), pressure naturally decays to ~1/4 -> ambient ripple allowed again!
+    dec_later = gov.evaluate_wakeup(wakeup_kind="world_event", now=t0 + timedelta(hours=6))
+    assert dec_later.allowed is True and dec_later.social_pressure < 0.35
+
+    # Inbound user reply releases 75% of pressure immediately
+    gov.record_wakeup_outcome(wakeup_kind="world_event", now=t0 + timedelta(hours=6), spoke_qq=True, tier=TIER_AMBIENT_RIPPLE)
+    p_before = gov.snapshot(t0 + timedelta(hours=6))["social_pressure"]
+    gov.on_inbound_message(t0 + timedelta(hours=6, minutes=1))
+    assert gov.snapshot(t0 + timedelta(hours=6, minutes=1))["social_pressure"] < p_before * 0.3
+
+    # 3. Pure observational tool mirror (ZERO censoring!) surfaces only when repeated 2 turns in a row
+    gov.record_delivered_tools(["poke"], now=t0)
+    assert gov.factual_tool_mirror() == []
+    gov.record_delivered_tools(["poke"], now=t0 + timedelta(minutes=2))
+    assert any("拍一拍" in n for n in gov.factual_tool_mirror())
+
+    # 4. End-to-end 2-stage afterglow (Wave 1 silent reflection -> Wave 2 deeper follow-up) & rare hot_lull
+    store2 = MindV3Store(":memory:")
+    stub_target = StubOneBotReplyTarget()
+    # Milk tea delivered -> Wave 1 silent reflection -> Wave 2 asks "你怎么了"
+    stub_mind = StubMindCore(
+        actions=[
+            MindAction(inner_thought="收到热桂花乌龙嘴上还刺他一句", messages=["谁要你点奶茶了"]),
+            MindAction(inner_thought="喝了一口奶茶突然想：我刚才是不是太过分了，先忍住没发", messages=[]),
+            MindAction(inner_thought="还是放不下，问问他到底怎么了", messages=["诶", "你刚刚到底怎么了啊"]),
+            MindAction(inner_thought="刚刚热聊着怎么突然没声了", messages=["人呢？忙去了？"]),
+        ]
+    )
+    rt = MindV3Runtime(
+        cfg,
+        store=store2,
+        memory=StubMemoryRiver(),
+        llm=StubLLMClient(),
+        feeds=SimpleNamespace(),
+        world=StubWorldEngine(),
+        mind=stub_mind,
+        reply_target_factory=lambda: stub_target,
+        pacing_enabled=False,
+    )
+    t_milk = datetime(2026, 11, 26, 21, 0, tzinfo=SHANGHAI_TZ)
+    # Tier 0 real-world milk tea interaction wakes her immediately with wakeup_kind="world_interaction"
+    await rt.dispatch_real_world_interaction(
+        kind="instant_delivery",
+        title="热桂花乌龙",
+        eta_minutes=0,
+        now=t_milk,
+        deliver_immediately_in_background=False,
+    )
+    assert stub_mind.calls[0]["wakeup_kind"] == "world_interaction"
+    anchor_id = store2.latest_message_id()
+
+    # Schedule Wave 1 afterglow (15m) -> she reflects silently (messages=[]) -> allows Wave 2 (75m)!
+    store2.schedule_wake(
+        ScheduledWake(
+            wake_id="ag-w1",
+            kind="afterglow_w1",
+            due_at=t_milk + timedelta(minutes=15),
+            note="他点了热桂花乌龙自己反倒不说话了",
+            created_after_msg_id=anchor_id,
+        )
+    )
+    assert await rt.process_due_wakes(now=t_milk + timedelta(minutes=16)) == 1
+    assert stub_mind.calls[1]["wakeup_kind"] == "afterglow_w1"
+
+    # Wave 1 was silent -> Wave 2 is admitted and fires 75m later!
+    store2.schedule_wake(
+        ScheduledWake(
+            wake_id="ag-w2",
+            kind="afterglow_w2",
+            due_at=t_milk + timedelta(minutes=75),
+            note="喝完奶茶越想越觉得刚才说话太冲了，想知道他怎么了",
+            created_after_msg_id=anchor_id,
+        )
+    )
+    assert await rt.process_due_wakes(now=t_milk + timedelta(minutes=76)) == 1
+    assert stub_mind.calls[2]["wakeup_kind"] == "afterglow_w2"
+    # Second Wave 2 on the same anchor MUST be blocked cleanly
+    assert rt.governor.evaluate_wakeup(
+        wakeup_kind="afterglow_w2", now=t_milk + timedelta(minutes=90), anchor_msg_id=anchor_id
+    ).allowed is False
+
+    # 5. Rare unintentional hot-chat lull fallback (fires once after 15m silent hot chat, blocked for 4h after!)
+    t_hot = t_milk + timedelta(hours=5)
+    rt.governor.on_inbound_message(t_hot)
+    for off_s, spk, txt in (
+        (0, "user", "你在干嘛呢"),
+        (15, "self", "刚洗完澡擦头发"),
+        (35, "user", "对了跟你说个事"),
+        (50, "self", "啥事呀你说"),
+    ):
+        store2.add_message(ChatMessage(id=None, speaker=spk, text=txt, at=t_hot + timedelta(seconds=off_s)))
+    # 16 minutes silent -> hot_lull fires ONCE!
+    trig = await rt.run_organic_triggers(now=t_hot + timedelta(minutes=17))
+    assert trig == "hot_lull"
+    assert stub_mind.calls[3]["wakeup_kind"] == "hot_lull"
+
+    # Dashboard & health snapshots both expose full outreach_governor telemetry
+    snap = rt.health_snapshot()
+    assert "outreach_governor" in snap
+    assert snap["outreach_governor"]["by_path"]["hot_lull"]["fired"] == 1
+    assert snap["outreach_governor"]["by_path"]["afterglow_w2"]["spoke"] == 1
+
+    store.close()
+    store2.close()
+
+
+
 

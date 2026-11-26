@@ -44,6 +44,10 @@ from .models import (
     now_shanghai,
     to_shanghai,
 )
+from .outreach_governor import (
+    TIER_DIRECT,
+    OutreachGovernor,
+)
 from .store import MindV3Store
 
 if TYPE_CHECKING:
@@ -156,6 +160,7 @@ class MindV3Runtime:
                 bookkeeper_llm=self.background_llm,
             )
         self.mind = mind
+        self.governor = OutreachGovernor(self.store)
 
         self._turn_lock = asyncio.Lock()
         self._bookkeep_lock = asyncio.Lock()
@@ -233,6 +238,8 @@ class MindV3Runtime:
             # User interjected: bump ingress epoch (preempts in-flight stale turns/bubbles) & cancel pending wakes.
             self._ingress_epoch += 1
             self.store.cancel_pending_micro_followups()
+            self.governor.absorb_stale_pending_wakes()
+            self.governor.on_inbound_message(msg.at)
             self.store.add_message(msg)
 
             bvids = parsed.get("bilibili_bvids") or []
@@ -319,6 +326,8 @@ class MindV3Runtime:
             turn_epoch = self._ingress_epoch
             # Ensure all burst messages exist in SQLite store and cancel pending ephemeral wakes.
             self.store.cancel_pending_micro_followups()
+            self.governor.absorb_stale_pending_wakes()
+            self.governor.on_inbound_message(turn_now)
             for m in messages:
                 if m.id is None:
                     self.store.add_message(m)
@@ -484,6 +493,11 @@ class MindV3Runtime:
                 embodied=embodied,
                 should_preempt=lambda: self._ingress_epoch > turn_epoch,
             )
+            self.governor.record_delivered_tools(
+                delivered,
+                now=turn_now,
+                bubble_cadence=str(getattr(self.qq, "last_bubble_cadence", "")),
+            )
             if self._ingress_epoch == turn_epoch:
                 self._sync_shared_events_from_outbound(action)
             elif delivered:
@@ -516,13 +530,18 @@ class MindV3Runtime:
         now: datetime | None = None,
         hint: str = "",
         wakeup_kind: str = "living_checkin",
+        governor_tier: int | None = None,
+        anchor_msg_id: int = 0,
     ) -> MindAction | None:
-        """Periodic / come_back / world_event living wakeup; silently skipped while asleep."""
+        """Periodic / come_back / world_event / afterglow wakeup; silently skipped while asleep."""
         turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
         async with self._turn_lock:
             embodied = self.world.load_embodied()
             if embodied.asleep:
                 return None
+
+            # Single-slot absorption: she is awake & checking QQ now, so cancel older lower-tier pending wakes.
+            self.governor.absorb_stale_pending_wakes()
 
             world_block = self.world.render_present_world(turn_now)
             qq_feed_block = self.qq.render_sensory_feed(turn_now, is_inbound=False)
@@ -560,13 +579,34 @@ class MindV3Runtime:
                 or action.micro_followup
                 or action.aftermath_seconds
             )
+            delivered: list[str] = []
             if has_outbound:
-                await self.qq.deliver_action(
+                delivered = await self.qq.deliver_action(
                     action,
                     now=turn_now,
                     embodied=embodied,
                 )
+                self.governor.record_delivered_tools(
+                    delivered,
+                    now=turn_now,
+                    bubble_cadence=str(getattr(self.qq, "last_bubble_cadence", "")),
+                )
                 self._sync_shared_events_from_outbound(action)
+
+            spoke_qq = bool(
+                action.messages
+                or action.voice_text
+                or action.sticker
+                or action.photo_scene
+                or action.poke
+            )
+            self.governor.record_wakeup_outcome(
+                wakeup_kind=wakeup_kind,
+                now=turn_now,
+                spoke_qq=spoke_qq,
+                tier=governor_tier,
+                anchor_msg_id=anchor_msg_id,
+            )
 
             await self._reconcile_world_from_action(action, now=turn_now)
             self._record_turn_studio(
@@ -671,23 +711,29 @@ class MindV3Runtime:
             except Exception as exc:
                 logger.warning("BGE prehistory resonance check failed (non-blocking): %s", exc)
 
-        # Wire #4a: Immediately wake MindCore to digest causal external events while awake
+        # Wire #4a: Wake MindCore to digest causal external events while awake (gated by Ring 3 OutreachGovernor)
         if ev.causal_weight == "causal":
-            try:
-                if bge_spark:
+            nb_now = self.store.load_notebook()
+            wk_kind = "spontaneous_resonance" if bge_spark else "world_event"
+            dec = self.governor.evaluate_wakeup(
+                wakeup_kind=wk_kind,
+                now=turn_now,
+                is_irreversible_major=bool(ev.irreversible),
+                is_bge_20y_echo=bool(bge_spark),
+                has_dominant_tide=bool((nb_now.dominant_tide or "").strip()),
+            )
+            if dec.allowed:
+                try:
                     await self.run_living_checkin(
                         now=turn_now,
-                        hint=str(bge_spark["spark"]),
-                        wakeup_kind="spontaneous_resonance",
+                        hint=str(bge_spark["spark"]) if bge_spark else ev.summary,
+                        wakeup_kind=wk_kind,
+                        governor_tier=dec.tier,
                     )
-                else:
-                    await self.run_living_checkin(
-                        now=turn_now,
-                        hint=ev.summary,
-                        wakeup_kind="world_event",
-                    )
-            except Exception as exc:
-                logger.warning("Immediate world_event digest failed: %s", exc)
+                except Exception as exc:
+                    logger.warning("Immediate world_event digest failed: %s", exc)
+            else:
+                logger.info("OutreachGovernor deferred %s (%s)", wk_kind, dec.reason)
             return ev
 
         # Skip low-priority ambient resonance spam if she already sent >=2 unanswered messages in a row
@@ -696,14 +742,21 @@ class MindV3Runtime:
 
         # Wire #4b: High-precision BGE 20y echo on ambient sensory events
         if bge_spark:
-            try:
-                await self.run_living_checkin(
-                    now=turn_now,
-                    hint=str(bge_spark["spark"]),
-                    wakeup_kind="spontaneous_resonance",
-                )
-            except Exception as exc:
-                logger.warning("Ambient BGE 20y resonance wakeup failed: %s", exc)
+            dec_bge = self.governor.evaluate_wakeup(
+                wakeup_kind="spontaneous_resonance",
+                now=turn_now,
+                is_bge_20y_echo=True,
+            )
+            if dec_bge.allowed:
+                try:
+                    await self.run_living_checkin(
+                        now=turn_now,
+                        hint=str(bge_spark["spark"]),
+                        wakeup_kind="spontaneous_resonance",
+                        governor_tier=dec_bge.tier,
+                    )
+                except Exception as exc:
+                    logger.warning("Ambient BGE 20y resonance wakeup failed: %s", exc)
             return ev
 
         # Wire #4c: 0ms 6D CCRT / idioculture / lingering-thought resonance check on ambient events!
@@ -716,15 +769,22 @@ class MindV3Runtime:
                 lingering_thoughts=nb.lingering_thoughts,
                 idioculture=nb.idioculture,
             )
-            if spark and self._claim_organic_dedupe(str(spark["dedupe_key"]), now=turn_now, ttl_hours=12.0):
-                try:
-                    await self.run_living_checkin(
-                        now=turn_now,
-                        hint=str(spark["spark"]),
-                        wakeup_kind="spontaneous_resonance",
-                    )
-                except Exception as exc:
-                    logger.warning("Ambient organic resonance wakeup failed: %s", exc)
+            if spark:
+                dec_amb = self.governor.evaluate_wakeup(
+                    wakeup_kind="spontaneous_resonance",
+                    now=turn_now,
+                    has_dominant_tide=bool((nb.dominant_tide or "").strip()),
+                )
+                if dec_amb.allowed and self._claim_organic_dedupe(str(spark["dedupe_key"]), now=turn_now, ttl_hours=12.0):
+                    try:
+                        await self.run_living_checkin(
+                            now=turn_now,
+                            hint=str(spark["spark"]),
+                            wakeup_kind="spontaneous_resonance",
+                            governor_tier=dec_amb.tier,
+                        )
+                    except Exception as exc:
+                        logger.warning("Ambient organic resonance wakeup failed: %s", exc)
 
         return ev
 
@@ -764,12 +824,18 @@ class MindV3Runtime:
                         for m in recent_after_wake
                     )
                     if not already_spoke:
-                        await self.run_living_checkin(
-                            now=turn_now,
-                            hint="早上刚醒来，新的一天刚开始。",
+                        dec_wake = self.governor.evaluate_wakeup(
                             wakeup_kind="circadian_wake",
+                            now=turn_now,
                         )
-                        return "circadian_wake"
+                        if dec_wake.allowed:
+                            await self.run_living_checkin(
+                                now=turn_now,
+                                hint="早上刚醒来，新的一天刚开始。",
+                                wakeup_kind="circadian_wake",
+                                governor_tier=dec_wake.tier,
+                            )
+                            return "circadian_wake"
 
         # 2. Prospective countdown triggers (pre-event / post-event)
         if hasattr(self.memory, "prospective_trigger_candidates"):
@@ -815,15 +881,22 @@ class MindV3Runtime:
                         best_spark = spark
                 if newly_scanned:
                     self.store.save_kv("scanned_passive_feed", (scanned + newly_scanned)[-80:], at=turn_now)
-                if best_spark and self._claim_organic_dedupe(
-                    str(best_spark["dedupe_key"]), now=turn_now, ttl_hours=18.0
-                ):
-                    await self.run_living_checkin(
-                        now=turn_now,
-                        hint=str(best_spark["spark"]),
+                if best_spark:
+                    dec_feed = self.governor.evaluate_wakeup(
                         wakeup_kind="spontaneous_resonance",
+                        now=turn_now,
+                        has_dominant_tide=bool((nb.dominant_tide or "").strip()),
                     )
-                    return "spontaneous_resonance"
+                    if dec_feed.allowed and self._claim_organic_dedupe(
+                        str(best_spark["dedupe_key"]), now=turn_now, ttl_hours=18.0
+                    ):
+                        await self.run_living_checkin(
+                            now=turn_now,
+                            hint=str(best_spark["spark"]),
+                            wakeup_kind="spontaneous_resonance",
+                            governor_tier=dec_feed.tier,
+                        )
+                        return "spontaneous_resonance"
 
         # 4. Late-night drowsiness transition (once per night -> natural winddown / self-chosen sleep)
         is_late_drowsy = embodied.awake_hours >= 15.5 or (
@@ -841,8 +914,44 @@ class MindV3Runtime:
                     now=turn_now,
                     hint="夜深了有点犯困，准备慢慢收尾这一天。",
                     wakeup_kind="circadian_winddown",
+                    governor_tier=TIER_DIRECT,
                 )
                 return "circadian_winddown"
+
+        # 4b. Rare (~10% feel) unintentional hot-chat drop-off fallback (pure Ring 3 channel observation)
+        if hasattr(self.qq, "observe_chat_cadence"):
+            cad = self.qq.observe_chat_cadence(turn_now)
+            gap_s = cad.get("gap_seconds")
+            last_mid = int(cad.get("last_msg_id") or 0)
+            has_pending_ag = any(
+                w.kind in {"afterglow_w1", "afterglow_w2", "aftermath"}
+                for w in self.store.pending_wakes()
+            )
+            if (
+                cad.get("was_hot_before_silence")
+                and cad.get("last_speaker") == "self"
+                and isinstance(gap_s, (int, float))
+                and 720.0 <= float(gap_s) <= 1500.0  # 12m - 25m sudden hot-chat silence
+                and last_mid > 0
+                and not has_pending_ag
+            ):
+                dec_lull = self.governor.evaluate_wakeup(
+                    wakeup_kind="hot_lull",
+                    now=turn_now,
+                    anchor_msg_id=last_mid,
+                )
+                if dec_lull.allowed and self._claim_organic_dedupe(
+                    f"hot_lull:{last_mid}", now=turn_now, ttl_hours=12.0
+                ):
+                    mins_txt = f"{max(1, int(round(float(gap_s) / 60.0)))} 分钟"
+                    await self.run_living_checkin(
+                        now=turn_now,
+                        hint=mins_txt,
+                        wakeup_kind="hot_lull",
+                        governor_tier=dec_lull.tier,
+                        anchor_msg_id=last_mid,
+                    )
+                    return "hot_lull"
 
         # 5. Prolonged unresolved silence (>=18h) -> 6D CCRT resonance or quiet inner rumination
         if silence_h >= 18.0 and (nb.lingering_thoughts or nb.dominant_tide):
@@ -915,6 +1024,31 @@ class MindV3Runtime:
                     now=turn_now,
                     hint=wake.note,
                     wakeup_kind="self_aftermath",
+                    anchor_msg_id=wake.created_after_msg_id,
+                )
+                fired += 1
+            elif wake.kind in {"afterglow_w1", "afterglow_w2"}:
+                if self.store.latest_message_id() != wake.created_after_msg_id:
+                    self.store.mark_wake_status(wake.wake_id, "cancelled")
+                    continue
+                if self.world.load_embodied().asleep:
+                    self.store.mark_wake_status(wake.wake_id, "cancelled")
+                    continue
+                dec_ag = self.governor.evaluate_wakeup(
+                    wakeup_kind=wake.kind,
+                    now=turn_now,
+                    anchor_msg_id=wake.created_after_msg_id,
+                )
+                if not dec_ag.allowed:
+                    self.store.mark_wake_status(wake.wake_id, "cancelled")
+                    continue
+                self.store.mark_wake_status(wake.wake_id, "fired")
+                await self.run_living_checkin(
+                    now=turn_now,
+                    hint=wake.note,
+                    wakeup_kind=wake.kind,
+                    governor_tier=dec_ag.tier,
+                    anchor_msg_id=wake.created_after_msg_id,
                 )
                 fired += 1
             elif wake.kind == "come_back":
@@ -926,6 +1060,7 @@ class MindV3Runtime:
                     now=turn_now,
                     hint=wake.note,
                     wakeup_kind="come_back",
+                    governor_tier=TIER_DIRECT,
                 )
                 fired += 1
             elif wake.kind == "world_interaction":
@@ -1022,13 +1157,14 @@ class MindV3Runtime:
             now=turn_now,
         )
 
-        # Wake MindCore organically (respects sleep physics if asleep)
+        # Wake MindCore organically (Tier 0 direct counterpart interaction — never suppressed while awake!)
         reaction_summary = ""
         try:
             action = await self.run_living_checkin(
                 now=turn_now,
                 hint=ev.summary,
-                wakeup_kind="world_event",
+                wakeup_kind="world_interaction",
+                governor_tier=TIER_DIRECT,
             )
             if action is not None:
                 if action.messages:
@@ -1086,7 +1222,8 @@ class MindV3Runtime:
             action = await self.run_living_checkin(
                 now=turn_now,
                 hint=ev.summary,
-                wakeup_kind="world_event",
+                wakeup_kind="world_interaction",
+                governor_tier=TIER_DIRECT,
             )
             if action is not None and (action.messages or action.inner_thought):
                 reaction = " / ".join(action.messages) if action.messages else action.inner_thought
@@ -1381,7 +1518,16 @@ class MindV3Runtime:
             self._pending_bookkeep_turns.clear()
             self._sync_pending_thoughts_to_mind()
             try:
-                res = await self.mind.bookkeep_turns(batch)
+                cadence_hint = ""
+                if hasattr(self.qq, "observe_chat_cadence"):
+                    cadence_hint = str(
+                        self.qq.observe_chat_cadence(now_shanghai()).get("summary") or ""
+                    )
+                bk_sig = inspect.signature(self.mind.bookkeep_turns)
+                if "channel_cadence_hint" in bk_sig.parameters:
+                    res = await self.mind.bookkeep_turns(batch, channel_cadence_hint=cadence_hint)
+                else:
+                    res = await self.mind.bookkeep_turns(batch)
             except Exception:
                 logger.exception("mind.bookkeep_turns failed for %d turn(s)", len(batch))
                 return False
@@ -1400,45 +1546,97 @@ class MindV3Runtime:
                     )
                 await self._reconcile_world_from_action(synth_action, now=now_cst)
 
-            # Optional aftermath scheduling strictly inside QQ 120s recall window if counterpart hasn't replied yet.
-            # Guard: NEVER chain a self_aftermath from another self_aftermath, and keep >=8m spacing between aftermath wakes.
+            # Wave 0 (25-110s post-send high-tension/regret glance) gated cleanly by OutreachGovernor.
             aft_s = res.get("aftermath_seconds")
             last_msgs = last_t.get("self_messages") or []
             last_voice = last_t.get("voice_text") or ""
             last_wk = str(last_t.get("wakeup_kind") or "")
             delivered_id = int(last_t.get("delivered_msg_id") or 0)
-            last_aft_raw = self.store.load_kv("last_aftermath_scheduled_at")
-            last_aft_at = to_shanghai(last_aft_raw) if last_aft_raw else None
-            aft_cooldown_ok = (
-                last_aft_at is None
-                or (now_shanghai() - last_aft_at).total_seconds() >= 480.0
-            )
+            now_real = now_shanghai()
+            nb_latest = self.store.load_notebook()
+            has_tide = bool((nb_latest.dominant_tide or "").strip())
             if (
                 aft_s is not None
-                and last_wk != "self_aftermath"
+                and last_wk not in {"self_aftermath", "afterglow_w1", "afterglow_w2", "hot_lull"}
                 and not last_t.get("had_aftermath")
-                and aft_cooldown_ok
                 and (last_msgs or last_voice)
                 and delivered_id > 0
                 and self.store.latest_message_id() == delivered_id
             ):
-                clamped = max(25, min(110, int(aft_s)))
-                due_at = (to_shanghai(last_t.get("at")) or now_cst) + timedelta(seconds=clamped)
-                now_real = now_shanghai()
-                if due_at > now_real:
-                    last_note = str(last_msgs[-1] if last_msgs else last_voice).strip()[:80]
-                    self.store.schedule_wake(
-                        ScheduledWake(
-                            wake_id=f"aft-{uuid4().hex[:10]}",
-                            kind="aftermath",
-                            due_at=due_at,
-                            note=last_note,
-                            messages=[],
-                            created_after_msg_id=delivered_id,
-                            status="pending",
+                dec_w0 = self.governor.evaluate_wakeup(
+                    wakeup_kind="self_aftermath",
+                    now=now_real,
+                    has_dominant_tide=has_tide,
+                )
+                if dec_w0.allowed:
+                    clamped = max(25, min(110, int(aft_s)))
+                    due_at = (to_shanghai(last_t.get("at")) or now_cst) + timedelta(seconds=clamped)
+                    if due_at > now_real:
+                        last_note = str(last_msgs[-1] if last_msgs else last_voice).strip()[:80]
+                        self.store.schedule_wake(
+                            ScheduledWake(
+                                wake_id=f"aft-{uuid4().hex[:10]}",
+                                kind="aftermath",
+                                due_at=due_at,
+                                note=last_note,
+                                messages=[],
+                                created_after_msg_id=delivered_id,
+                                status="pending",
+                            )
                         )
+                        self.governor.mark_aftermath_w0_scheduled(now_real)
+
+            # Unified 2-stage mid-range Attention Afterglow (Wave 1: 5-30m -> Wave 2: 45-150m)
+            raw_ag = res.get("afterglow")
+            if (
+                isinstance(raw_ag, dict)
+                and last_wk != "afterglow_w2"
+                and delivered_id > 0
+                and self.store.latest_message_id() == delivered_id
+            ):
+                ag_mins = int(raw_ag.get("wait_minutes") or 0)
+                ag_thought = str(raw_ag.get("thought") or "").strip()[:80]
+                raw_stage = int(raw_ag.get("stage") or (2 if ag_mins >= 45 else 1))
+                # Wave 1 -> Wave 2 decay discipline: after Wave 1 / hot_lull, ONLY allow Wave 2
+                # if she stayed silent on Wave 1 (never nag twice on QQ!).
+                if last_wk in {"afterglow_w1", "hot_lull"}:
+                    if last_msgs or last_voice:
+                        ag_kind = ""
+                    else:
+                        ag_kind = "afterglow_w2"
+                        ag_mins = max(55, min(150, ag_mins or 75))
+                else:
+                    ag_kind = "afterglow_w2" if raw_stage == 2 else "afterglow_w1"
+                    ag_mins = (
+                        max(45, min(150, ag_mins))
+                        if ag_kind == "afterglow_w2"
+                        else max(5, min(30, ag_mins))
                     )
-                    self.store.save_kv("last_aftermath_scheduled_at", now_real.isoformat(), at=now_real)
+                if ag_kind and ag_thought and ag_mins > 0:
+                    dec_ag = self.governor.evaluate_wakeup(
+                        wakeup_kind=ag_kind,
+                        now=now_real,
+                        has_dominant_tide=has_tide,
+                        anchor_msg_id=delivered_id,
+                    )
+                    if dec_ag.allowed:
+                        base_at = to_shanghai(last_t.get("at")) or now_cst
+                        due_ag = max(base_at + timedelta(minutes=ag_mins), now_real + timedelta(minutes=2))
+                        # Replace any older pending afterglow wake (single-slot invariant)
+                        for old_w in self.store.pending_wakes():
+                            if old_w.kind in {"afterglow_w1", "afterglow_w2"}:
+                                self.store.mark_wake_status(old_w.wake_id, "cancelled")
+                        self.store.schedule_wake(
+                            ScheduledWake(
+                                wake_id=f"ag-{uuid4().hex[:10]}",
+                                kind=ag_kind,
+                                due_at=due_ag,
+                                note=ag_thought,
+                                messages=[],
+                                created_after_msg_id=delivered_id,
+                                status="pending",
+                            )
+                        )
             self._last_bookkeep_at = now_shanghai()
             return True
 
@@ -1593,6 +1791,7 @@ class MindV3Runtime:
                 "pending_wakes": len(self.store.pending_wakes()),
             },
             "usage_24h": self.store.usage_summary(hours=24.0),
+            "outreach_governor": self.governor.snapshot(),
             "embodied": embodied.to_dict(),
             "notebook_mood": nb.current_mood,
             "writable": True,
@@ -1738,5 +1937,6 @@ class MindV3Runtime:
             "interaction_kinds": INTERACTION_KINDS,
             "interaction_presets": list(INTERACTION_PRESETS),
             "usage_7d": usage_7d,
+            "outreach_governor": self.governor.snapshot(now_cst),
             "backfill": self._last_backfill_report,
         }

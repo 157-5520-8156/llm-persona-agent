@@ -172,7 +172,8 @@ _BOOKKEEPER_SYSTEM_PROMPT = """你是沈知栀的后台静默手账归档员（�
     "correct_fact": "如对方更正或更新了某件旧事实（如搬家/改时间/改偏好），填 {\"old_keyword\": \"旧关键词\", \"new_text\": \"更新后的事实\"}，否则 null"
   },
   "life_intention": "仅当本批最后一条交互明确隐含她要去做的现实行动/回身边人且尚未执行时填一句简短中文，否则 null",
-  "aftermath_seconds": "仅在极少数真正发冲了、嘴硬后悔或说出敏感真心话、几十秒后可能真想撤回的瞬间才填 35~95 的整数；普通聊天和常规拌嘴务必填 null"
+  "aftermath_seconds": "仅在极少数刚发冲了、嘴硬后悔，或情绪极高涨/话没说完几十秒后可能撤回或忍不住追发几句的瞬间才填 25~95 的整数；普通闲聊和常规拌嘴务必填 null",
+  "afterglow": "仅当这段互动结束后在她心里仍留着明显没落地的余波（例如：刚收到对方心意/外卖/转账但对方随后安静没说话、嘴硬完隐约觉得自己刚才太过分、热聊悬在半空、或心里还挂着没问出口的在意）时填 {\"wait_minutes\": 8~140 的整数, \"thought\": \"一句简短第一人称未落地念头（<=50字）\", \"stage\": 1或2}（近程 8~25 分钟填 stage=1；中程 55~140 分钟如忙完/喝完奶茶后回过味来填 stage=2）；平时普通收尾或已平静翻篇务必填 null"
 }"""
 
 
@@ -740,6 +741,13 @@ class MindCore:
                     cues.append("最近几轮自己的句式和开头有点重复，这轮自然换种说法和起手")
         except Exception:
             pass
+        try:
+            from .outreach_governor import OutreachGovernor
+
+            tool_notes = OutreachGovernor(self.store).factual_tool_mirror()
+            cues.extend(tool_notes)
+        except Exception:
+            pass
         if not cues:
             return None
         return "（客观自我觉察：" + "；".join(cues) + "。）"
@@ -1013,9 +1021,34 @@ class MindCore:
             sections.append(
                 "【此刻唤醒情境】\n"
                 f"你几十秒前刚发出去的话已经留在{cp}手机屏幕上（见上方 QQ 记录末尾），{cp}目前还没回，现在仍在 QQ 2 分钟撤回窗内。"
-                f"回看一眼自己刚发的字：觉得发都发了没什么大不了，就{silent_cue}保持沉默（也不要补发表情包）；"
-                f"如果真后悔想撤掉最后一条，务必写 {recall_cue} 撤回（撤回后可留白，或只发一句全新的替代短话）；"
-                f"如果只是想找补一句，只写新补的那一句，⚠️绝不要把刚才已经发在对面屏幕上的原话重复再发一遍（也不要再设置 {aftermath_cue}）。"
+                f"回看一眼自己刚发的字，完全按你此刻真实的心念反应：觉得发都发了没什么，就{silent_cue}保持沉默；"
+                f"如果真后悔想撤掉最后一条，就写 {recall_cue} 撤回（撤回后可留白，也可另说一句全新的话）；"
+                f"如果这会儿心里那股劲还在、话没说完或想顺手追补几句/拍一拍，也可以自然发新气泡；"
+                f"⚠️无论如何绝不要把刚才已经发在对面屏幕上的原话重复再发一遍（也不要再设置 {aftermath_cue}）。"
+            )
+        elif "afterglow" in wk:
+            spark_line = f"刚才心里还悬着的那股念头：{query_hint.strip()}\n" if (query_hint or "").strip() else ""
+            sections.append(
+                "【此刻唤醒情境】\n"
+                f"{spark_line}"
+                f"刚才那段互动停下来后已经过去了一阵子，{cp}一直没有再发新消息（见上方时间与 QQ 窗口）。"
+                f"你此刻忙着眼前的事或随手瞥了眼安静的手机，脑海里自然回味起刚才那段对话和心里的余波。"
+                f"请如实写出你此刻的真实内心想法（<想>）：如果只是自己心里翻过味来、体谅他可能在忙或不想打扰，就{silent_cue}把念头留在心里；"
+                f"如果此刻真想反过来问他一句、找个话头或拍一拍，就自然{speak_cue}。"
+            )
+        elif "hot_lull" in wk:
+            span_txt = query_hint.strip() or "十几分钟"
+            sections.append(
+                "【此刻唤醒情境】\n"
+                f"刚才你们还在你一句我一句热聊着，你回完最后那句已经过去约 {span_txt}，{cp}突然一直没有新消息（见上方 QQ 窗口）。"
+                f"随手瞄了一眼静下来的屏幕：如果觉得对方多半临时去忙了不想催人，就{silent_cue}继续过自己的事；"
+                f"如果真觉得聊一半人没影了想随口问一句或拍一拍，就自然{speak_cue}。"
+            )
+        elif "world_interaction" in wk:
+            sections.append(
+                "【此刻唤醒情境】\n"
+                f"{cp}刚刚在现实世界里给你发来了一份真实心意/外卖/转账或包裹（见上方世界状态最新一条）。"
+                f"按你此刻真实的脾气、关系温度与手头处境自然反应（想在 QQ 上回应就自然{speak_cue}，顺带把现实里准备怎么处理写进 {life_cue}）。"
             )
         elif "quiet_rumination" in wk:
             spark_line = f"此刻思绪触点：{query_hint.strip()}\n" if (query_hint or "").strip() else ""
@@ -1282,7 +1315,12 @@ class MindCore:
             await self._apply_notebook_update(action, now_cst=now_cst, wakeup_kind=wakeup_kind)
         return action, tel
 
-    async def bookkeep_turns(self, turns: list[dict[str, Any]]) -> dict[str, Any]:
+    async def bookkeep_turns(
+        self,
+        turns: list[dict[str, Any]],
+        *,
+        channel_cadence_hint: str = "",
+    ) -> dict[str, Any]:
         """Strict-JSON background bookkeeper folding 1..N buffered plain-tag turns + `<想>` thoughts into LivingNotebook.
 
         Runs asynchronously off the reply critical path (0ms added reply latency) under a single-flight lock.
@@ -1338,7 +1376,15 @@ class MindCore:
         has_relational_wake = any(
             any(
                 k in str(t.get("wakeup_kind") or "").lower()
-                for k in ("inbound", "rumination", "aftermath", "resonance")
+                for k in (
+                    "inbound",
+                    "rumination",
+                    "aftermath",
+                    "afterglow",
+                    "hot_lull",
+                    "world_interaction",
+                    "resonance",
+                )
             )
             for t in turns
         )
@@ -1346,15 +1392,21 @@ class MindCore:
         life_only_guard = (
             "\n（⚠️防空转自激约束：本批仅为日常独处/生活事件或作息节点，期间对方并无新发言；"
             "请只如实记录她的现实生活锚点、当下心情与生活暗流（已尘埃落定的旧暗流可用 resolved_undercurrent_keyword 清除），"
-            "切勿把同一段尚未结束的静默反复叠加写成“对方又冷落/回得慢”的新怨念，也不要重复改写 relational_feel 或 dominant_tide。）"
+            "切勿把同一段尚未结束的静默反复叠加写成“对方又冷落/回得慢”的新怨念，也不要重复改写 relational_feel 或 dominant_tide，afterglow 填 null。）"
             if routine_life_only
+            else ""
+        )
+        cadence_section = (
+            f"\n\n【当前 QQ 聊天客观节奏】\n{channel_cadence_hint.strip()}"
+            if (channel_cadence_hint or "").strip()
             else ""
         )
         prompt = (
             f"当前时间：{now_cst.strftime('%Y-%m-%d %H:%M')}\n\n"
             f"【当前手账状态】\n{render_notebook(self.notebook, counterpart_name=cp, now_cst=now_cst)}"
             f"{chapter_section}"
-            f"{texture_section}\n\n"
+            f"{texture_section}"
+            f"{cadence_section}\n\n"
             f"【刚刚结束的 {len(turns)} 轮交互（含未发出的真实内心独白）】\n"
             + "\n\n".join(turn_blocks)
             + life_only_guard
@@ -1382,6 +1434,20 @@ class MindCore:
         life_intent = _opt_str(raw_out.get("life_intention"))
         aftermath_s = _opt_int(raw_out.get("aftermath_seconds"), min_val=25, max_val=110)
 
+        afterglow: dict[str, Any] | None = None
+        raw_ag = raw_out.get("afterglow")
+        if not routine_life_only and isinstance(raw_ag, dict):
+            ag_mins = _opt_int(raw_ag.get("wait_minutes"), min_val=5, max_val=180)
+            ag_thought = _opt_str(raw_ag.get("thought") or raw_ag.get("note") or raw_ag.get("expectation"))
+            ag_stage_raw = _opt_int(raw_ag.get("stage"), min_val=1, max_val=2)
+            if ag_mins is not None and ag_thought:
+                ag_stage = ag_stage_raw if ag_stage_raw in (1, 2) else (2 if ag_mins >= 45 else 1)
+                afterglow = {
+                    "wait_minutes": ag_mins,
+                    "thought": ag_thought[:80],
+                    "stage": ag_stage,
+                }
+
         any_shared_msg = any(
             bool(t.get("self_messages")) or bool(t.get("voice_text")) or ("inbound" in str(t.get("wakeup_kind") or ""))
             for t in turns
@@ -1402,6 +1468,7 @@ class MindCore:
             "notebook_update": nb_upd,
             "life_intention": life_intent,
             "aftermath_seconds": aftermath_s,
+            "afterglow": afterglow,
             "action": synth_action,
             "now_cst": now_cst,
         }
