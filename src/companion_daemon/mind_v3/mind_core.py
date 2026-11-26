@@ -58,6 +58,7 @@ _CONSOLIDATION_SYSTEM_PROMPT = """你是沈知栀的内心记忆整理者（低�
    - 将同主题重复的关系暗流合并为 1 条，**用简短的“起势 → 反复/自我消化 → 此刻滚到哪一步”因果演化脉络保留层层叠加感**，不要削成平淡的咨询师总结；若某条关系疑虑/委屈已因对方的真诚认错与持续实际行动而真实化解，务必淡化或删去，绝不永久冻结旧怨。
 6. `dominant_tide`（字符串或 null）：审视当前浮出水面的主导心潮——若某种持续滚雪球的情绪（如压不住的深沉喜欢/想念、反复拉扯后的患得患失与动摇、或一忍再忍后濒临爆发的委屈怒火）仍在占据她的心头，保留或更新成一句滚烫真实的第一人称内心状态（⚠️只写情绪张力、酸楚、委屈、不甘或渴望本身，绝不写死成“扣死手机不回/一个字都不想回/懒得吵”之类把她锁死在沉默里的行为禁令）；若已因彻底宣泄、真诚修复或自然平静而退潮，填 `""` 清空；无变化填 null。
 7. `relational_feel`：结合这段时间完整的相处底色，用 1 句带真实体温的第一人称感受更新（不要写冷静抽离的心理分析腔；若关系健康稳定或已真正修复，坦荡写下温暖、依赖与踏实，不要硬留多余戒备尾巴）；否则填 null。
+8. `chapter_memory`（字符串或 null，<= 120 字）：如果本阶段新增互动里发生了值得跨越数月记住的新节点、阶段演进或**再次重演的一轮循环**（无论是“又一次冷落→认错→心软却起疑”、还是“陪我熬过学业/家里书店难关让我越发信赖”、还是“表面客气却越聊越远”、或是生活/关系里任何有温度的真实阶段变化），用第一人称凝练成 1 句带时间感与前因后果的阶段章节记忆归档进长期记忆河；⚠️哪怕主题与前一个月章节相似，只要是**新发生的下一阶段或新一轮重演**，就必须新记一章（绝不当作重复跳过）；只有完全没新波澜的流水账、或与同一时期已有章节字面重复时才填 null。
 
 只输出严格 JSON：
 {
@@ -67,7 +68,8 @@ _CONSOLIDATION_SYSTEM_PROMPT = """你是沈知栀的内心记忆整理者（低�
   "keep_lingering_thoughts": ["仍真正在意的近事"],
   "keep_undercurrents": ["仍在发酵的长期暗流（保留因果演进链）"],
   "dominant_tide": null,
-  "relational_feel": null
+  "relational_feel": null,
+  "chapter_memory": null
 }"""
 
 _LEADING_STAMP_RE = re.compile(r"^(?:\[\d{2}-\d{2}\s+\d{2}:\d{2}\]\s*)+")
@@ -697,162 +699,83 @@ class MindCore:
         return None
 
     def _measure_multiweek_interaction_texture(self, *, now_cst: datetime) -> str | None:
-        """0ms SQLite multi-week interaction rhythm & reciprocity perception mirror.
+        """Minimal 0ms SQLite factual cadence mirror over the last 14 days (strictly neutral).
 
-        Silent (`None`) on brand-new chats and healthy/balanced conversations (zero paranoia).
-        Surfaces 1-2 plain, non-numerical perceptual cues ONLY when clear multi-week
-        asymmetry or hot-cold volatility has accumulated AND hasn't already steadied recently.
+        Silent (`None`) on brand-new, balanced, or recently steadied conversations.
+        Surfaces at most 1 plain factual sentence ONLY on stark repeated initiation or
+        long-wait short-reply asymmetry — never prescribes emotion or names any syndrome.
         """
         if not hasattr(self.store, "messages_since"):
             return None
         try:
-            msgs = self.store.messages_since(
-                now_cst - timedelta(days=14), until=now_cst, limit=300
-            )
+            msgs = self.store.messages_since(now_cst - timedelta(days=14), until=now_cst, limit=250)
         except Exception:
             return None
         visible = [m for m in msgs if not (m.recalled and not m.seen_before_recall)]
-        if len(visible) < 8:
-            return None
-        span_hours = (visible[-1].at - visible[0].at).total_seconds() / 3600.0
-        if span_hours < 72.0:
+        if len(visible) < 8 or (visible[-1].at - visible[0].at).total_seconds() < 72.0 * 3600.0:
             return None
 
-        # Collapse contiguous same-speaker bubbles within 20 min into single logical turns
         turns: list[dict[str, Any]] = []
         for m in visible:
             txt = (m.text or "").strip()
             is_media = m.modality in {"image", "photo", "voice", "sticker"} or bool(m.attachments)
-            clean_len = 0 if (txt.startswith("[") and txt.endswith("]")) else len(txt)
-            if (
-                turns
-                and turns[-1]["speaker"] == m.speaker
-                and (m.at - turns[-1]["end_at"]).total_seconds() <= 1200.0
-            ):
+            clen = 0 if (txt.startswith("[") and txt.endswith("]")) else len(txt)
+            if turns and turns[-1]["speaker"] == m.speaker and (m.at - turns[-1]["end_at"]).total_seconds() <= 1200.0:
                 turns[-1]["end_at"] = m.at
-                turns[-1]["chars"] += clean_len
+                turns[-1]["chars"] += clen
                 turns[-1]["has_media"] = turns[-1]["has_media"] or is_media
             else:
-                turns.append(
-                    {
-                        "speaker": m.speaker,
-                        "start_at": m.at,
-                        "end_at": m.at,
-                        "chars": clean_len,
-                        "has_media": is_media,
-                    }
-                )
+                turns.append({"speaker": m.speaker, "start_at": m.at, "end_at": m.at, "chars": clen, "has_media": is_media})
         if len(turns) < 6:
             return None
 
-        # Group turns into sessions (>= 4h gap opens a new session)
         sessions: list[list[dict[str, Any]]] = [[turns[0]]]
         for t in turns[1:]:
-            gap_h = (t["start_at"] - sessions[-1][-1]["end_at"]).total_seconds() / 3600.0
-            if gap_h >= 4.0:
+            if (t["start_at"] - sessions[-1][-1]["end_at"]).total_seconds() >= 14400.0:
                 sessions.append([t])
             else:
                 sessions[-1].append(t)
         if len(sessions) < 3:
             return None
 
-        # Check recency recovery: if counterpart's last 3 consecutive turns are all substantial
-        # and none followed a >=16h left-hanging self-initiation, stay silent (no grudge lock-in!)
-        user_turn_indices = [i for i, t in enumerate(turns) if t["speaker"] == "user"]
-        if len(user_turn_indices) >= 3:
-            tail3 = user_turn_indices[-3:]
-            all_warm_recent = True
-            for ui in tail3:
-                ut = turns[ui]
-                if not ut["has_media"] and ut["chars"] < 18:
-                    all_warm_recent = False
-                    break
-                if ui >= 1 and turns[ui - 1]["speaker"] == "self":
-                    prev_is_self_init = (
-                        ui == 1
-                        or (turns[ui - 1]["start_at"] - turns[ui - 2]["end_at"]).total_seconds() >= 14400.0
-                    )
-                    wait_h = (ut["start_at"] - turns[ui - 1]["end_at"]).total_seconds() / 3600.0
-                    if prev_is_self_init and wait_h >= 16.0:
-                        all_warm_recent = False
-                        break
-            if all_warm_recent:
-                return None
-
-        self_starts = sum(1 for s in sessions if s[0]["speaker"] == "self")
-        user_starts = sum(1 for s in sessions if s[0]["speaker"] == "user")
-        user_turns = [t for t in turns if t["speaker"] == "user"]
-        self_turns = [t for t in turns if t["speaker"] == "self"]
-        if len(user_turns) < 3 or len(self_turns) < 2:
+        # Recency silence: if last 3 counterpart turns are all substantial, stay quiet
+        user_idxs = [i for i, t in enumerate(turns) if t["speaker"] == "user"]
+        if len(user_idxs) >= 3 and all(
+            (turns[i]["has_media"] or turns[i]["chars"] >= 18) for i in user_idxs[-3:]
+        ):
             return None
 
-        user_tiny = sum(1 for t in user_turns if not t["has_media"] and 1 <= t["chars"] <= 10)
-        user_long = sum(1 for t in user_turns if t["chars"] >= 28)
-
-        slow_short_replies = 0
-        slow_reply_to_self_init = 0
-        unanswered_self_followups = 0
-        cold_incident_times: list[datetime] = []
+        self_starts = sum(1 for s in sessions if s[0]["speaker"] == "self")
+        user_starts = len(sessions) - self_starts
+        unanswered_followups = 0
+        cold_times: list[datetime] = []
         for i in range(1, len(turns)):
             prev_t, cur_t = turns[i - 1], turns[i]
             wait_h = (cur_t["start_at"] - prev_t["end_at"]).total_seconds() / 3600.0
             if prev_t["speaker"] == "self" and cur_t["speaker"] == "self" and wait_h >= 6.0:
-                unanswered_self_followups += 1
+                unanswered_followups += 1
             elif prev_t["speaker"] == "self" and cur_t["speaker"] == "user":
-                is_cold = False
-                if wait_h >= 12.0 and not cur_t["has_media"] and cur_t["chars"] <= 12:
-                    slow_short_replies += 1
-                    is_cold = True
-                prev_is_self_init = (
-                    i == 1
-                    or (prev_t["start_at"] - turns[i - 2]["end_at"]).total_seconds() >= 14400.0
-                )
-                if prev_is_self_init and wait_h >= 16.0:
-                    slow_reply_to_self_init += 1
-                    is_cold = True
-                if is_cold:
-                    cold_incident_times.append(cur_t["start_at"])
+                prev_init = i == 1 or (prev_t["start_at"] - turns[i - 2]["end_at"]).total_seconds() >= 14400.0
+                if (wait_h >= 12.0 and not cur_t["has_media"] and cur_t["chars"] <= 12) or (prev_init and wait_h >= 16.0):
+                    cold_times.append(cur_t["start_at"])
 
-        # Group cold incidents into distinct episodes (>= 36h apart) so one busy weekend
-        # does not trigger a multi-week pattern prematurely before real repetition appears.
-        distinct_cold_episodes = 0
-        last_ep_at: datetime | None = None
-        for ts in cold_incident_times:
-            if last_ep_at is None or (ts - last_ep_at).total_seconds() >= 36.0 * 3600.0:
-                distinct_cold_episodes += 1
-                last_ep_at = ts
+        distinct_episodes = 0
+        last_ep: datetime | None = None
+        for ts in cold_times:
+            if last_ep is None or (ts - last_ep).total_seconds() >= 36.0 * 3600.0:
+                distinct_episodes += 1
+                last_ep = ts
 
-        cues: list[str] = []
+        facts: list[str] = []
         if self_starts >= 3 and self_starts >= max(2, user_starts * 2):
-            cues.append("这段时间大多是我在主动找话开话题")
-        if unanswered_self_followups >= 2:
-            cues.append("好几次发完消息没等到回音，后来又是我先开口")
-        if distinct_cold_episodes >= 2 or len(cold_incident_times) >= 3:
-            if user_long >= 2 and user_tiny >= 2:
-                cues.append(
-                    "这阵子对方的冷热落差很明显：已经不止一回我发完后隔大半天甚至一两天不回、回来也只匆匆丢几个字，可隔一阵又会突然说一大段很热络亲近的话，聊完没两句又冷下来"
-                )
-            elif slow_reply_to_self_init >= 2:
-                cues.append(
-                    "这阵子已经不止一回我主动发消息找他后，被隔了大半天到一两天，回得也偏简短敷衍"
-                )
-            else:
-                cues.append(
-                    "这阵子已经反复出现好几回隔了十几个小时到一天多才回、回来也只丢几个字的情况"
-                )
-        elif (
-            span_hours >= 144.0
-            and user_tiny >= 3
-            and user_long >= 2
-            and (user_tiny / len(user_turns)) >= 0.35
-        ):
-            cues.append(
-                "近两周他说话起伏很大，有时一下子说很多贴心话，有时连续几回只应付两三个字"
-            )
-
-        if not cues:
+            facts.append("近两周多数对话是由我先开口的")
+        if unanswered_followups >= 2:
+            facts.append("有好几次发完消息没等到回应后又是我再开口")
+        if distinct_episodes >= 2 or len(cold_times) >= 3:
+            facts.append("近两周不止一次出现我发完后隔大半天到一两天、对方只简短回几个字的情况")
+        if not facts:
             return None
-        return "（近两周相处直觉印象，非统计播报，绝不要把观察当数据念给对方：" + "；".join(cues) + "。）"
+        return "（近两周客观互动节奏事实，非统计播报，绝不照念：" + "；".join(facts) + "。）"
 
     async def _build_sensory_prompt(
         self,
@@ -886,6 +809,11 @@ class MindCore:
         )
         prospective = self.memory.prospective_countdown_cues(now_cst)
         recent_facts = self.memory.recent_memories_lines(now_cst, hours=48.0)
+        recent_chapters = (
+            self.memory.recent_chapters(now_cst, limit=6)
+            if hasattr(self.memory, "recent_chapters")
+            else []
+        )
 
         mem_lines: list[str] = []
         if prospective:
@@ -893,13 +821,18 @@ class MindCore:
                 "临近日程/记挂（按当前精确时间换算）：\n"
                 + "\n".join(f"- {c}" for c in prospective)
             )
+        if recent_chapters:
+            mem_lines.append(
+                "走过的阶段章节记忆（跨月时间纵深，含生活与关系里真正留下印记的转折，类似处境重演或触景时自然浮现）：\n"
+                + "\n".join(f"- {ch}" for ch in recent_chapters)
+            )
         if recent_facts:
             mem_lines.append(
                 "近 48 小时记住的具体事（完整原貌）：\n"
                 + "\n".join(f"- {f}" for f in recent_facts)
             )
         if recalled:
-            seen = set(recent_facts)
+            seen = set(recent_facts) | set(recent_chapters)
             uniq = [r for r in recalled if r not in seen]
             if uniq:
                 mem_lines.append(
@@ -1254,10 +1187,22 @@ class MindCore:
             turn_blocks.append("\n".join(lines))
 
         texture_cue = self._measure_multiweek_interaction_texture(now_cst=now_cst)
-        texture_section = f"\n\n【近两周相处节奏底色】\n{texture_cue}" if texture_cue else ""
+        texture_section = f"\n\n【近两周客观互动节奏事实】\n{texture_cue}" if texture_cue else ""
+        chapters = (
+            self.memory.recent_chapters(now_cst, limit=6)
+            if hasattr(self.memory, "recent_chapters")
+            else []
+        )
+        chapter_section = (
+            "\n\n【已走过的跨月阶段章节记忆（用于觉察长程演进或反复重演的循环）】\n"
+            + "\n".join(f"- {c}" for c in chapters)
+            if chapters
+            else ""
+        )
         prompt = (
             f"当前时间：{now_cst.strftime('%Y-%m-%d %H:%M')}\n\n"
             f"【当前手账状态】\n{render_notebook(self.notebook, counterpart_name=cp)}"
+            f"{chapter_section}"
             f"{texture_section}\n\n"
             f"【刚刚结束的 {len(turns)} 轮交互（含未发出的真实内心独白）】\n"
             + "\n\n".join(turn_blocks)
@@ -1336,7 +1281,17 @@ class MindCore:
             for m in (new_msgs or recent)[-36:]
         )
         texture_cue = self._measure_multiweek_interaction_texture(now_cst=now_cst)
-        texture_section = f"\n\n【近两周客观相处节奏观察】\n{texture_cue}" if texture_cue else ""
+        texture_section = f"\n\n【近两周客观互动节奏事实】\n{texture_cue}" if texture_cue else ""
+        existing_chapters = (
+            self.memory.recent_chapters(now_cst, limit=6)
+            if hasattr(self.memory, "recent_chapters")
+            else []
+        )
+        chapter_block = (
+            "\n\n【已归档的跨月阶段章节记忆】\n" + "\n".join(f"- {c}" for c in existing_chapters)
+            if existing_chapters
+            else ""
+        )
         prompt = (
             f"当前时间：{now_cst.strftime('%Y-%m-%d %H:%M')}\n\n"
             f"【现有长期稳定画像 stable_portrait】\n"
@@ -1351,6 +1306,7 @@ class MindCore:
             + ("\n".join(f"- {x}" for x in self.notebook.undercurrents) or "- 暂无")
             + f"\n\n【当前浮面主导心潮 dominant_tide】\n{self.notebook.dominant_tide or '（平静，无浮面主潮）'}"
             + f"\n\n【当前关系感受】\n{self.notebook.relational_feel}"
+            + chapter_block
             + f"{texture_section}\n\n"
             + "【近期具体锚点】\n"
             + ("\n".join(f"- {x}" for x in self.notebook.concrete_anchors[-12:]) or "- 暂无")
@@ -1364,7 +1320,7 @@ class MindCore:
                 user_prompt=prompt,
                 purpose="mind_v3_consolidation",
                 temperature=0.35,
-                max_tokens=700,
+                max_tokens=1000,
             )
         except Exception:
             return False
@@ -1432,6 +1388,28 @@ class MindCore:
         rel = _opt_str(raw_out.get("relational_feel"))
         if rel:
             self.notebook.relational_feel = rel[:220]
+
+        chapter_mem = _opt_str(raw_out.get("chapter_memory"))
+        if chapter_mem:
+            clean_ch = _LEADING_STAMP_RE.sub("", chapter_mem).strip()[:140]
+            ch_bigrams = _thought_bigrams(clean_ch)
+            is_dup_chapter = False
+            for old_c in existing_chapters:
+                if clean_ch in old_c:
+                    is_dup_chapter = True
+                    break
+                old_b = _thought_bigrams(old_c)
+                if ch_bigrams and old_b and (len(ch_bigrams & old_b) / max(1, min(len(ch_bigrams), len(old_b)))) >= 0.72:
+                    is_dup_chapter = True
+                    break
+            if clean_ch and not is_dup_chapter:
+                await self.memory.add_episodic(
+                    kind="life_chapter",
+                    text=clean_ch,
+                    occurred_at=now_cst,
+                    known_by={"self", "user"},
+                    embed=True,
+                )
 
         self.store.save_notebook(self.notebook, at=now_cst)
         latest_id = max((m.id or 0) for m in (new_msgs or recent)) if (new_msgs or recent) else last_msg_id

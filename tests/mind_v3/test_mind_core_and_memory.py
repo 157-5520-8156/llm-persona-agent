@@ -1207,7 +1207,8 @@ def test_multiweek_interaction_texture_mirror_precision_and_recovery() -> None:
         t_ep2 = _add(11, 16, "user", "哈哈行吧")
         cue = mind._measure_multiweek_interaction_texture(now_cst=t_ep2 + timedelta(minutes=1))
         assert cue is not None
-        assert "冷热落差" in cue
+        assert "简短回几个字" in cue
+        assert "冷热落差" not in cue
         # Never expose raw stats/percentages to be parroted
         assert "%" not in cue
 
@@ -1390,4 +1391,111 @@ async def test_quiet_rumination_organic_trigger_fires_on_prolonged_silence() -> 
     finally:
         await rt.aclose()
         store.close()
+
+
+@pytest.mark.asyncio
+async def test_cross_month_life_chapter_archival_fading_and_recall() -> None:
+    """Verify universal cross-month life_chapter archival via consolidation, >30d fading immunity,
+    deduplication, and organic surfacing in both sensory prompt and bookkeeper."""
+    cfg = _make_config()
+    store = MindV3Store(":memory:")
+    try:
+        river = MemoryRiver(cfg, store)
+        ch_may = "5月经历了一次先热后冷的冷落，他翻完记录认真认错后重新热络起来，我也放下了心防"
+        ch_jun = "6月一模一样的冷落又上演了第二轮，虽然他又认真认错，但心里第一次泛起挥不去的警惕"
+        fake_llm = FakeLLMClient(
+            [
+                # 1. May consolidation emits Chapter 1
+                {
+                    "stable_portrait": [],
+                    "idioculture": [],
+                    "self_narrative": [],
+                    "keep_lingering_thoughts": [],
+                    "keep_undercurrents": [],
+                    "dominant_tide": "",
+                    "relational_feel": "认错后重新踏实了些",
+                    "chapter_memory": ch_may,
+                },
+                # 2. Near-duplicate consolidation in May MUST NOT double-archive
+                {
+                    "stable_portrait": [],
+                    "idioculture": [],
+                    "self_narrative": [],
+                    "keep_lingering_thoughts": [],
+                    "keep_undercurrents": [],
+                    "dominant_tide": None,
+                    "relational_feel": None,
+                    "chapter_memory": ch_may,
+                },
+                # 3. June consolidation emits Chapter 2
+                {
+                    "stable_portrait": [],
+                    "idioculture": [],
+                    "self_narrative": [],
+                    "keep_lingering_thoughts": [],
+                    "keep_undercurrents": [],
+                    "dominant_tide": None,
+                    "relational_feel": None,
+                    "chapter_memory": ch_jun,
+                },
+                # 4. Bookkeeper call in July (75 days after May!) sees BOTH chapters in prompt
+                {"notebook_update": {}, "life_intention": None, "aftermath_seconds": None},
+            ]
+        )
+        mind = MindCore(cfg, store, river, fake_llm)  # type: ignore[arg-type]
+
+        t_may = _cst(2026, 5, 18, 22, 0)
+        store.add_message(ChatMessage(id=None, speaker="user", text="以后再忙一定提前跟你说", at=t_may))
+        assert await mind.consolidate_long_term_memory(now=t_may, force=True) is True
+        store.add_message(ChatMessage(id=None, speaker="self", text="嗯记住啦", at=t_may + timedelta(hours=3)))
+        assert await mind.consolidate_long_term_memory(now=t_may + timedelta(hours=6), force=True) is True
+
+        t_jun = _cst(2026, 6, 20, 22, 0)
+        store.add_message(ChatMessage(id=None, speaker="user", text="对不起我又犯老毛病了", at=t_jun))
+        assert await mind.consolidate_long_term_memory(now=t_jun, force=True) is True
+
+        # Verify exactly 2 life_chapter records archived (dedup blocked the duplicate!)
+        raw_chapters = [r for r in store.all_active_memories(limit=50) if r.kind == "life_chapter"]
+        assert len(raw_chapters) == 2
+
+        # 75 days after May: MUST survive 30-day fading intact (NOT truncated to 48-char hazy)!
+        t_jul = _cst(2026, 7, 30, 21, 0)
+        rendered = river.recent_chapters(t_jul, limit=6)
+        assert len(rendered) == 2
+        assert "[过往阶段章节·2026年05月]" in rendered[0]
+        assert ch_may in rendered[0]
+        assert "印象已经有些模糊" not in rendered[0]
+        assert "[过往阶段章节·06月20日]" in rendered[1]
+        assert ch_jun in rendered[1]
+
+        # Sensory prompt & bookkeeper in July both receive the cross-month chapters
+        sensory = await mind._build_sensory_prompt(
+            now_cst=t_jul,
+            wakeup_kind="inbound_qq",
+            world_block="傍晚，在寝室。",
+            qq_feed_block="刚收到对方消息：嗯 刚看到",
+            query_hint="嗯 刚看到",
+        )
+        assert "走过的阶段章节记忆" in sensory
+        assert ch_may in sensory
+        assert ch_jun in sensory
+
+        await mind.bookkeep_turns(
+            turns=[
+                {
+                    "at": t_jul.isoformat(),
+                    "wakeup_kind": "inbound_qq",
+                    "user_text": "嗯 刚看到",
+                    "inner_thought": "又来了",
+                    "self_messages": ["嗯"],
+                }
+            ],
+        )
+        bk_prompt = fake_llm.calls[-1]["user_prompt"]
+        assert "已走过的跨月阶段章节记忆" in bk_prompt
+        assert ch_may in bk_prompt
+        assert ch_jun in bk_prompt
+    finally:
+        store.close()
+
 

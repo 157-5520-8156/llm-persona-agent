@@ -450,6 +450,9 @@ class MemoryRiver:
 
         if rec.kind == "prehistory":
             return f"[过往记忆·{occ_cst.year}年]{who_tag} {rec.text}"
+        if rec.kind == "life_chapter":
+            stamp = occ_cst.strftime("%Y年%m月" if age_days > 45.0 else "%m月%d日")
+            return f"[过往阶段章节·{stamp}]{who_tag} {rec.text[:140]}"
         if age_days <= 7.0:
             stamp = occ_cst.strftime("%m-%d %H:%M")
             return f"[{stamp}]{who_tag} {rec.text}"
@@ -535,7 +538,7 @@ class MemoryRiver:
             rec
             for rec in episodic_rows
             if rec.mem_id not in selected_epi_ids
-            and rec.kind in {"consolidated_portrait", "counterpart_fact", "episodic_chat"}
+            and rec.kind in {"life_chapter", "consolidated_portrait", "counterpart_fact", "episodic_chat"}
             and "user" in rec.known_by
         ]
         if understanding_rows:
@@ -580,6 +583,13 @@ class MemoryRiver:
         cutoff = now_cst - timedelta(hours=hours)
         items = self.store.recent_memories(since=cutoff, limit=20)
         return [self.format_with_fading(rec, now_cst) for rec in items]
+
+    def recent_chapters(self, now: datetime, *, limit: int = 6) -> list[str]:
+        """Return chronological cross-month life/relational chapter memories (0ms SQLite scan)."""
+        now_cst = to_shanghai(now) or now_shanghai()
+        active = self.store.all_active_memories(limit=500)
+        chapters = [rec for rec in active if rec.kind == "life_chapter"]
+        return [self.format_with_fading(rec, now_cst) for rec in chapters[-limit:]]
 
     def prospective_countdown_cues(self, now: datetime) -> list[str]:
         """Exact hour/minute countdown cues for prospective memories within [-6h, +48h] of `now`."""
