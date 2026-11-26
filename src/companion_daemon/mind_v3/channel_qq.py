@@ -723,8 +723,29 @@ class QQChannelPlugin:
             except Exception as exc:
                 logger.warning("send_poke failed: %s", exc)
 
-        # 5. Text bubbles with realistic thumb-typing inter-bubble pacing
+        # 5. Text bubbles with realistic thumb-typing inter-bubble pacing + 90s exact-duplicate guard
+        emit_at = max(now_local, now_shanghai()) if self.pacing_enabled else now_local
         clean_messages = [str(m).strip() for m in (action.messages or []) if str(m).strip()]
+        if clean_messages and not action.recall_own_last:
+            recent_own = self.store.recent_own_messages(6)
+            recent_norm = {
+                re.sub(r"[。！？!?~～…\.,\s]+$", "", m.text.strip())
+                for m in recent_own
+                if not m.recalled
+                and m.modality == "text"
+                and 0.0 <= (emit_at - m.at.astimezone(SHANGHAI_TZ)).total_seconds() <= 90.0
+            }
+            recent_norm.discard("")
+            if recent_norm:
+                deduped_msgs: list[str] = []
+                for bubble in clean_messages:
+                    norm_b = re.sub(r"[。！？!?~～…\.,\s]+$", "", bubble)
+                    if norm_b and norm_b in recent_norm:
+                        logger.info("Suppressed duplicate bubble within 90s window: %r", bubble[:40])
+                        continue
+                    deduped_msgs.append(bubble)
+                clean_messages = deduped_msgs
+
         if clean_messages:
             if self.pacing_enabled and len(clean_messages) > 1:
                 raw_schedule = burst_composition_schedule(
@@ -735,7 +756,6 @@ class QQChannelPlugin:
             else:
                 delays = [0.0] * len(clean_messages)
 
-            cumulative_delay = 0.0
             for idx, bubble in enumerate(clean_messages):
                 if _is_preempted():
                     preempted = True
@@ -744,21 +764,24 @@ class QQChannelPlugin:
                 delay = delays[idx]
                 if delay > 0:
                     await asyncio.sleep(delay)
-                    cumulative_delay += delay
+                    emit_at = max(emit_at + timedelta(seconds=delay), now_shanghai())
                     if _is_preempted():
                         preempted = True
                         logger.info("Mid-burst preemption after pacing wait before bubble #%d", idx)
                         break
+                elif idx > 0:
+                    emit_at = emit_at + timedelta(milliseconds=100)
                 try:
                     resp = await target.reply(content=bubble)
                     platform_id = _extract_platform_msg_id(resp)
-                    msg_at = now_local + timedelta(seconds=cumulative_delay)
+                    if self.pacing_enabled:
+                        emit_at = max(emit_at, now_shanghai())
                     self.store.add_message(
                         ChatMessage(
                             id=None,
                             speaker="self",
                             text=bubble,
-                            at=msg_at,
+                            at=emit_at,
                             modality="text",
                             platform_msg_id=platform_id,
                         )
@@ -771,8 +794,16 @@ class QQChannelPlugin:
             # Counterpart interjected mid-delivery: drop trailing sticker/voice/photo/followups cleanly
             return delivered
 
-        # 6. Sticker (meme vault image or qq-face:N)
+        # 6. Sticker (meme vault image or qq-face:N; monotonic timestamp strictly AFTER text bubbles)
         if action.sticker and str(action.sticker).strip():
+            if clean_messages:
+                if self.pacing_enabled:
+                    await asyncio.sleep(0.55)
+                    if _is_preempted():
+                        return delivered
+                    emit_at = max(emit_at + timedelta(milliseconds=550), now_shanghai())
+                else:
+                    emit_at = emit_at + timedelta(milliseconds=500)
             raw_sticker = str(action.sticker).strip()
             if raw_sticker.lower().startswith("qq-face:"):
                 face_id = raw_sticker.split(":", 1)[1].strip()
@@ -786,7 +817,7 @@ class QQChannelPlugin:
                                     id=None,
                                     speaker="self",
                                     text=f"[QQ表情:qq-face:{face_id}]",
-                                    at=now_local,
+                                    at=emit_at,
                                     modality="sticker",
                                     platform_msg_id=platform_id,
                                 )
@@ -808,7 +839,7 @@ class QQChannelPlugin:
                                     id=None,
                                     speaker="self",
                                     text=f"[表情包:{option_id}]",
-                                    at=now_local,
+                                    at=emit_at,
                                     modality="sticker",
                                     platform_msg_id=platform_id,
                                 )
@@ -828,12 +859,17 @@ class QQChannelPlugin:
                     resp = await target.send_voice(audio_bytes)
                     if _onebot_resp_ok(resp):
                         platform_id = _extract_platform_msg_id(resp)
+                        emit_at = (
+                            max(emit_at + timedelta(milliseconds=200), now_shanghai())
+                            if self.pacing_enabled
+                            else emit_at + timedelta(milliseconds=200)
+                        )
                         self.store.add_message(
                             ChatMessage(
                                 id=None,
                                 speaker="self",
                                 text=f"[语音] {spoken}",
-                                at=now_local,
+                                at=emit_at,
                                 modality="voice",
                                 platform_msg_id=platform_id,
                             )
@@ -864,12 +900,17 @@ class QQChannelPlugin:
                     resp = await target.send_image(photo_path)
                     if _onebot_resp_ok(resp):
                         platform_id = _extract_platform_msg_id(resp)
+                        emit_at = (
+                            max(emit_at + timedelta(milliseconds=200), now_shanghai())
+                            if self.pacing_enabled
+                            else emit_at + timedelta(milliseconds=200)
+                        )
                         self.store.add_message(
                             ChatMessage(
                                 id=None,
                                 speaker="self",
                                 text=f"[发来一张随手拍：{scene}]",
-                                at=now_local,
+                                at=emit_at,
                                 modality="photo",
                                 platform_msg_id=platform_id,
                                 attachments=[{"kind": "photo", "path": str(photo_path)}],

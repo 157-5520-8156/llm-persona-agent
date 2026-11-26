@@ -369,12 +369,19 @@ _APP_JS = r"""'use strict';
           html += outs.map(b => `<div class="bubble her">${esc(b)}</div>`).join('');
         } else if (t.voice_text) {
           html += `<div class="bubble her">🎙️ ${esc(t.voice_text)}</div>`;
-        } else {
+        } else if (!t.sticker) {
           html += `<span class="turn-sys muted">（保持沉默 / 自己消化）</span>`;
+        }
+        if (t.sticker) {
+          html += `<div class="bubble her" style="font-size:12px;color:var(--amber)">[表情包：${esc(t.sticker)}]</div>`;
         }
         html += `</div>`;
         return html;
       }).join('');
+      if (!chatEl.dataset.scrolledOnce || state.selectedTurnIdx === turns.length - 1) {
+        chatEl.scrollTop = chatEl.scrollHeight;
+        chatEl.dataset.scrolledOnce = '1';
+      }
       chatEl.querySelectorAll('[data-turn-idx]').forEach(el => {
         el.addEventListener('click', () => {
           state.selectedTurnIdx = parseInt(el.dataset.turnIdx, 10);

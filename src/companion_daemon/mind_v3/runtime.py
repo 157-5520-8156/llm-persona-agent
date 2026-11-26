@@ -1400,14 +1400,24 @@ class MindV3Runtime:
                     )
                 await self._reconcile_world_from_action(synth_action, now=now_cst)
 
-            # Optional aftermath scheduling strictly inside QQ 120s recall window if counterpart hasn't replied yet
+            # Optional aftermath scheduling strictly inside QQ 120s recall window if counterpart hasn't replied yet.
+            # Guard: NEVER chain a self_aftermath from another self_aftermath, and keep >=8m spacing between aftermath wakes.
             aft_s = res.get("aftermath_seconds")
             last_msgs = last_t.get("self_messages") or []
             last_voice = last_t.get("voice_text") or ""
+            last_wk = str(last_t.get("wakeup_kind") or "")
             delivered_id = int(last_t.get("delivered_msg_id") or 0)
+            last_aft_raw = self.store.load_kv("last_aftermath_scheduled_at")
+            last_aft_at = to_shanghai(last_aft_raw) if last_aft_raw else None
+            aft_cooldown_ok = (
+                last_aft_at is None
+                or (now_shanghai() - last_aft_at).total_seconds() >= 480.0
+            )
             if (
                 aft_s is not None
+                and last_wk != "self_aftermath"
                 and not last_t.get("had_aftermath")
+                and aft_cooldown_ok
                 and (last_msgs or last_voice)
                 and delivered_id > 0
                 and self.store.latest_message_id() == delivered_id
@@ -1428,6 +1438,7 @@ class MindV3Runtime:
                             status="pending",
                         )
                     )
+                    self.store.save_kv("last_aftermath_scheduled_at", now_real.isoformat(), at=now_real)
             self._last_bookkeep_at = now_shanghai()
             return True
 

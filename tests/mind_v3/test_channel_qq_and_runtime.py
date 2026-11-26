@@ -1185,3 +1185,91 @@ async def test_real_world_interactions_and_gardenia_dashboard_endpoints(tmp_path
     store.close()
 
 
+@pytest.mark.asyncio
+async def test_monotonic_sticker_timestamps_duplicate_bubble_guard_and_no_aftermath_chain(tmp_path: Path) -> None:
+    """Verify live chat regressions:
+    1. Sticker timestamp is strictly AFTER preceding text bubbles (never jumps backwards!).
+    2. Identical bubble within 90s is suppressed unless recalled first.
+    3. `self_aftermath` NEVER chains another `self_aftermath`.
+    4. Recent sticker triggers factual self-awareness mirror in MindCore.
+    """
+    from companion_daemon.mind_v3.memory_river import MemoryRiver
+    from companion_daemon.mind_v3.mind_core import MindCore
+
+    cfg = _make_config(tmp_path)
+    store = MindV3Store(":memory:")
+    media = MediaPlugin(cfg, store)
+    stub_target = StubOneBotReplyTarget()
+    qq = QQChannelPlugin(
+        cfg,
+        store,
+        media,
+        reply_target_factory=lambda: stub_target,
+        pacing_enabled=False,
+    )
+    t0 = datetime(2026, 11, 26, 20, 20, 0, tzinfo=SHANGHAI_TZ)
+
+    # 1. Text bubbles + trailing sticker -> timestamps strictly monotonically increasing!
+    await qq.deliver_action(
+        MindAction(messages=["谁恨你了", "少自作多情"], sticker="猫猫问号"),
+        now=t0,
+    )
+    stored = store.recent_messages(10)
+    assert len(stored) == 3
+    assert stored[0].modality == "text"
+    assert stored[1].modality == "text"
+    assert stored[2].modality == "sticker"
+    assert stored[0].at < stored[1].at < stored[2].at
+
+    # 2. 46s later, exact duplicate bubbles (without recalling) MUST be suppressed!
+    delivered_dup = await qq.deliver_action(
+        MindAction(messages=["谁恨你了。", "少自作多情"]),
+        now=t0 + timedelta(seconds=46),
+    )
+    assert not any(d.startswith("message:") for d in delivered_dup)
+    assert len(store.recent_messages(10)) == 3
+
+    # 3. MindCore factual self-awareness cue notices recent sticker
+    river = MemoryRiver(cfg, store)
+    mind = MindCore(cfg, store, river, StubLLMClient())  # type: ignore[arg-type]
+    cue = mind._measure_self_repetition_cue()
+    assert cue is not None and "发过表情包" in cue
+
+    # 4. Bookkeeper flushing a `self_aftermath` turn MUST NOT schedule another chained aftermath!
+    class _BkMind(StubMindCore):
+        output_mode = "plain_tags"
+
+        async def bookkeep_turns(self, turns: list[dict[str, Any]]) -> dict[str, Any]:
+            return {"notebook_update": {}, "aftermath_seconds": 45, "now_cst": t0 + timedelta(seconds=50)}
+
+    rt = MindV3Runtime(
+        cfg,
+        store=store,
+        memory=river,
+        llm=StubLLMClient(),
+        feeds=SimpleNamespace(),
+        world=StubWorldEngine(),
+        media=media,
+        qq=qq,
+        mind=_BkMind(actions=[]),
+        pacing_enabled=False,
+    )
+    rt._pending_bookkeep_turns.append(
+        {
+            "at": t0 + timedelta(seconds=46),
+            "wakeup_kind": "self_aftermath",
+            "user_text": "少自作多情",
+            "inner_thought": "算了",
+            "self_messages": ["哦"],
+            "voice_text": "",
+            "had_life_intention": False,
+            "had_aftermath": False,
+            "delivered_msg_id": store.latest_message_id(),
+        }
+    )
+    await rt.flush_bookkeeper_now()
+    assert store.pending_wakes() == []
+    store.close()
+
+
+

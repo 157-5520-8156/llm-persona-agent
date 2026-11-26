@@ -129,7 +129,7 @@ _PLAIN_TAGS_FORMAT_TEMPLATE = """【输出方式（纯中文自然表达，禁�
 
 3. 仅当本轮真正需要触发额外手机动作或现实生活行动时，在末尾按需顺手另起一行写对应中文标签（不需要的统统不写，普通聊天经常一条标签都不用写）：
 - [语音] 发给{counterpart_name}的语音口语内容（懒得打字或更适合发语音时填；用语音说完的别在<说>里重复）
-- [表情包] 表情包名称（可从常用库挑如 无语沉默/摊会儿/猫猫探头/忍住不哭/猫猫问号/得意偷笑/举锤敲打/墙角沮丧/行叭/哼/送你花花）
+- [表情包] 表情包名称（克制使用：绝大多数回合只打字不发表情包，绝不要连续几轮每句都附带表情包，吵架闹别扭时也别动不动配猫猫图；只在偶尔真想抛一张收尾或缓和气氛时写，常用如 摊会儿/猫猫探头/无语沉默/得意偷笑/举锤敲打/猫猫问号/哼/行叭/忍住不哭/墙角沮丧/送你花花）
 - [贴表情] 给{counterpart_name}最新消息贴表情（赞/笑哭/爱心）
 - [拍照] 随手拍一张真实生活照给{counterpart_name}的场景与画面感描述（可拍食物/风景/手/自拍/对镜拍；独处时必为自己手持或对镜拍，无第三方偷拍感）
 - [联网查] 想立刻查现实公开信息的关键词（如影讯/营业时间/天气/书名/冷知识，查完立刻递回给你再决定怎么说）
@@ -172,7 +172,7 @@ _BOOKKEEPER_SYSTEM_PROMPT = """你是沈知栀的后台静默手账归档员（�
     "correct_fact": "如对方更正或更新了某件旧事实（如搬家/改时间/改偏好），填 {\"old_keyword\": \"旧关键词\", \"new_text\": \"更新后的事实\"}，否则 null"
   },
   "life_intention": "仅当本批最后一条交互明确隐含她要去做的现实行动/回身边人且尚未执行时填一句简短中文，否则 null",
-  "aftermath_seconds": "仅当她刚刚发给对方的最后一条 QQ 话明显有点冲、嘴硬、敏感或口是心非且内心忐忑想几十秒后回头看要不要撤回/找补时填 30~95 的整数，普通聊天务必填 null"
+  "aftermath_seconds": "仅在极少数真正发冲了、嘴硬后悔或说出敏感真心话、几十秒后可能真想撤回的瞬间才填 35~95 的整数；普通聊天和常规拌嘴务必填 null"
 }"""
 
 
@@ -195,7 +195,7 @@ def _is_near_duplicate_thought(a: str, b: str) -> bool:
 
 _QQ_AFFORDANCES_TEMPLATE = """可用手机 QQ 动作（⚠️以下动作全部仅发送给手机另一头的 QQ 聊天对象【{counterpart_name}】，绝不是跟身边面对面的室友/朋友说话，也不是发微信群；不想给{counterpart_name}发 QQ 就保持沉默）：
 - messages: 发给【{counterpart_name}】的 QQ 私聊气泡数组（不设死板条数和字数框框：随口应一声可以就一两个字，真聊兴起了、吐槽、讲一段完整往事或认真掰扯想法时按真人习惯自然展开；聊刚经历的事时用活人口语讲自己的反应和最抓人的半截，绝不把世界事件原文像新闻播报一样逐句照抄拆泡；若真想分享手机里刷到的某个 B 站视频，直接把原视频的 https://www.bilibili.com/video/BV... 链接放进一条气泡即可自动发成 B 站小程序卡片，绝不编造不存在的 BV 号；如果你此刻其实是在回应身边的人、在微信群里说话，或者暂时不想找{counterpart_name}聊天，务必填 []，把现实中的互动写进 life_intention 或 inner_thought）
-- sticker: 可选表情包名称（可从常用库挑如 无语沉默/摊会儿/猫猫探头/忍住不哭/猫猫问号/得意偷笑/举锤敲打/墙角沮丧/行叭/哼/送你花花，不用填 null）
+- sticker: 可选表情包名称（克制使用：绝大多数回合填 null 只打字，不要连续几轮都附带表情包；偶尔想抛一张收尾或缓和气氛时再挑，如 摊会儿/猫猫探头/无语沉默/得意偷笑/举锤敲打/猫猫问号/哼/行叭/忍住不哭/墙角沮丧/送你花花）
 - voice_text: 可选发给{counterpart_name}的语音口语内容（懒得打字或语气更适合发语音时填，否则 null；若用 voice_text 说过的内容，不要在 messages 里再打字重复一遍，可令 messages 为 [] 或仅补 1 句简短文字）
 - react_emoji: 可选给{counterpart_name}最新消息贴个表情回应（如 赞/笑哭/爱心，否则 null）
 - photo_scene: 可选此刻顺手拍一张真实生活照发给{counterpart_name}的场景描述（只在你真想随手拍给他看时填，否则 null）。由你自己按当下心情决定怎么拍：可以只拍眼前食物/风景/手、也可以自拍或对镜拍；若自拍请顺手写清你想要的画面感（例如贴近镜头占满半屏或大半屏的近景/半张脸/随意表情、正常手持、举远带背景、对镜半身等，随心变化不拘一格），且符合物理常识（独处时必为自己手持手机自拍或对镜拍，不要出现像有第三人在旁边偷拍的穿帮画面）
@@ -666,21 +666,25 @@ class MindCore:
         return max(0.0, (now_cst - prior[-1].at).total_seconds() / 3600.0)
 
     def _measure_self_repetition_cue(self) -> str | None:
+        cues: list[str] = []
+        own_msgs = self.store.recent_own_messages(limit=12)
+        if any(m.modality == "sticker" and not m.recalled for m in own_msgs[-4:]):
+            cues.append("刚刚已经发过表情包了，这轮只打字更自然，不必每轮都配图")
         try:
             from companion_daemon.world_v2.character_interior.fuzzy_trace_hygiene import (
                 measure_self_repetition,
             )
 
-            own_msgs = self.store.recent_own_messages(limit=12)
-            own_lines = [m.text for m in own_msgs if m.text.strip()]
-            if not own_lines:
-                return None
-            report = measure_self_repetition(own_lines)
-            if report.attenuation_level >= 0.45:
-                return "（客观自我觉察：最近几轮自己的句式和开头有点重复，随手换种自然说法就行。）"
+            own_lines = [m.text for m in own_msgs if m.modality == "text" and m.text.strip()]
+            if own_lines:
+                report = measure_self_repetition(own_lines)
+                if report.attenuation_level >= 0.45:
+                    cues.append("最近几轮自己的句式和开头有点重复，随手换种自然说法就行")
         except Exception:
+            pass
+        if not cues:
             return None
-        return None
+        return "（客观自我觉察：" + "；".join(cues) + "。）"
 
     def _measure_counterpart_rhythm_cue(
         self,
@@ -917,9 +921,10 @@ class MindCore:
         elif "self_aftermath" in wk:
             sections.append(
                 "【此刻唤醒情境】\n"
-                f"你几十秒前刚发出去一句有点在意的话（见上方 QQ 记录末尾），{cp}目前还没回，现在仍在 QQ 2 分钟撤回窗内。"
-                f"回看一眼自己刚发的字：觉得发都发了没什么大不了，就{silent_cue}保持沉默；"
-                f"如果越看越觉得太冲、口误或突然不好意思，可以写 {recall_cue} 撤回，或者自然补一两句找补（绝不要再重复设置 {aftermath_cue}）。"
+                f"你几十秒前刚发出去的话已经留在{cp}手机屏幕上（见上方 QQ 记录末尾），{cp}目前还没回，现在仍在 QQ 2 分钟撤回窗内。"
+                f"回看一眼自己刚发的字：觉得发都发了没什么大不了，就{silent_cue}保持沉默（也不要补发表情包）；"
+                f"如果真后悔想撤掉最后一条，务必写 {recall_cue} 撤回（撤回后可留白，或只发一句全新的替代短话）；"
+                f"如果只是想找补一句，只写新补的那一句，⚠️绝不要把刚才已经发在对面屏幕上的原话重复再发一遍（也不要再设置 {aftermath_cue}）。"
             )
         elif "quiet_rumination" in wk:
             spark_line = f"此刻思绪触点：{query_hint.strip()}\n" if (query_hint or "").strip() else ""
