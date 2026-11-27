@@ -197,7 +197,7 @@ async def test_e2e_runtime_full_ring_wiring_and_critic_audit(tmp_path: Path) -> 
         assert health["npcs_count"] >= 4
         assert health["projected_monthly_cny_100turns"] <= 35.0
 
-        life_slice = build_raw_life_slice(rt.store, hours=48.0)
+        life_slice = build_raw_life_slice(rt.store, hours=48.0, now=t1)
         assert "周祺" in life_slice or "答辩" in life_slice
     finally:
         await rt.aclose()
@@ -1169,6 +1169,11 @@ async def test_nine_layer_soil_bge_resonance_macro_undercurrents_and_anti_spam(t
 
         # Threshold check: unrelated text returns None
         assert await rt.memory.match_bge_prehistory_resonance("今天天气不错去食堂吃了个饭", threshold=0.65) is None
+
+        # Counterpart has already broken the ice earlier -> BGE 20y echo is eligible to fire once
+        rt.store.add_message(
+            ChatMessage(id=None, speaker="user", text="最近学校忙不忙呀", at=now - timedelta(hours=10))
+        )
 
         # Tick 1: ambient event triggers BGE 20y resonance -> MindCore wakes & sends 2 bubbles
         ev1 = await rt.run_world_tick(now=now)

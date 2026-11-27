@@ -51,8 +51,16 @@ def estimate_cost_cny(
     if "gemini-3.5-flash-lite" in m:
         # OpenRouter Google Gemini 3.5 Flash-Lite: $0.03/M cached, $0.30/M miss, $2.50/M out @ 7.25
         return (hit * 0.03 + miss * 0.30 + ct * 2.50) * _USD_TO_CNY / 1_000_000.0
+    if "gemini-3-flash-preview" in m:
+        return (hit * 0.05 + miss * 0.50 + ct * 3.00) * _USD_TO_CNY / 1_000_000.0
+    if "google/gemini-3.8-flash" in m:
+        return (hit * 0.083 + miss * 0.825 + ct * 4.125) * _USD_TO_CNY / 1_000_000.0
     if "minimax-m3.1-flash" in m:
-        return (hit * 0.007 + miss * 0.075 + ct * 0.30) * _USD_TO_CNY / 1_000_000.0
+        return (hit * 0.015 + miss * 0.15 + ct * 0.60) * _USD_TO_CNY / 1_000_000.0
+    if "minimax-m3" in m:
+        return (hit * 0.06 + miss * 0.30 + ct * 1.20) * _USD_TO_CNY / 1_000_000.0
+    if "qwen3.7-plus" in m:
+        return (hit * 0.064 + miss * 0.32 + ct * 1.28) * _USD_TO_CNY / 1_000_000.0
     if "gemma-4" in m:
         return (hit * 0.05 + miss * 0.14 + ct * 0.36) * _USD_TO_CNY / 1_000_000.0
     # Gemini Flash estimate (~$0.15/M input, ~$0.0375/M cached, ~$0.60/M output @ 7.2 CNY/USD)
@@ -92,6 +100,7 @@ def build_openrouter_payload(
     max_tokens: int = 1200,
     json_mode: bool = False,
     enable_prompt_cache: bool = True,
+    disable_reasoning: bool = False,
 ) -> dict[str, Any]:
     """Build OpenRouter OpenAI-compatible payload with explicit ephemeral prompt caching & multimodal support."""
     eff_temp = max(0.0, float(temperature))
@@ -115,6 +124,8 @@ def build_openrouter_payload(
     }
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
+    if disable_reasoning:
+        payload["reasoning"] = {"enabled": False}
     return payload
 
 
@@ -354,8 +365,12 @@ class UnifiedLLMClient:
                     max_tokens=max_tokens,
                     json_mode=False,
                     enable_prompt_cache=True,
+                    disable_reasoning=True,
                 )
                 resp = await self._post_http(self._openrouter_endpoint, payload)
+                if resp.status_code == 400 and "reasoning" in (resp.text or "").lower():
+                    payload.pop("reasoning", None)
+                    resp = await self._post_http(self._openrouter_endpoint, payload)
                 resp.raise_for_status()
                 data = resp.json()
                 msg_obj = data["choices"][0]["message"]

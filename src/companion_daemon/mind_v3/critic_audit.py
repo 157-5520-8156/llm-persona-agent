@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from datetime import timedelta
+from datetime import datetime, timedelta
 import json
 from typing import Any
 
@@ -69,9 +69,14 @@ def audit_plumbing_health(store: MindV3Store, *, hours: float = 24.0) -> dict[st
     }
 
 
-def build_raw_life_slice(store: MindV3Store, *, hours: float = 48.0) -> str:
+def build_raw_life_slice(
+    store: MindV3Store,
+    *,
+    hours: float = 48.0,
+    now: datetime | None = None,
+) -> str:
     """Build a raw chronological 48h human-readable slice of world events + QQ chat + notebook."""
-    now = now_shanghai()
+    now = now if now is not None else now_shanghai()
     since = now - timedelta(hours=hours)
     events = store.recent_world_events(limit=100, since=since)
     msgs = [m for m in store.recent_messages(limit=200) if m.at >= since]

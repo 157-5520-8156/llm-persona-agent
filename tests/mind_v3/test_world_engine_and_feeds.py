@@ -849,6 +849,36 @@ async def test_world_single_thread_monotony_break_and_feed_fresh_slang_intake() 
 
     lex = load_living_lexicon(store, now=t0 + timedelta(hours=4))
     assert any(x["term"] == "草台班子" and x["source"] == "feed" for x in lex)
+
+    # Stale embodied snapshot (>=75m old while awake) is explicitly labeled as past, never current!
+    engine.save_embodied(
+        EmbodiedState(
+            location="秋实食堂二楼",
+            current_activity="刚端着老鸭粉丝汤坐下吹气",
+            asleep=False,
+            updated_at=datetime(2026, 11, 27, 17, 20, tzinfo=SHANGHAI_TZ),
+        )
+    )
+    rendered_stale = engine.render_present_world(datetime(2026, 11, 27, 19, 40, tzinfo=SHANGHAI_TZ))
+    assert "上一次地点与活动快照（记录于 17:20" in rendered_stale
+    assert "早已自然结束" in rendered_stale
+
+    # Compact inbound view trims untouched default NPC bios while keeping mentioned NPCs!
+    engine.set_passive_feed([f"[豆瓣] 条目{i} " + ("很长的书评摘要内容" * 8) for i in range(6)])
+    full_w = engine.render_present_world(datetime(2026, 11, 27, 19, 40, tzinfo=SHANGHAI_TZ))
+    compact_w = engine.render_present_world(
+        datetime(2026, 11, 27, 19, 40, tzinfo=SHANGHAI_TZ),
+        compact_inbound=True,
+        query_hint="今天降温好冷",
+    )
+    assert len(compact_w) < len(full_w) - 350
+    assert "陈嘉禾" not in compact_w
+    compact_with_npc = engine.render_present_world(
+        datetime(2026, 11, 27, 19, 40, tzinfo=SHANGHAI_TZ),
+        compact_inbound=True,
+        query_hint="陈嘉禾最近怎么样",
+    )
+    assert "陈嘉禾" in compact_with_npc
     store.close()
 
 

@@ -956,11 +956,13 @@ def test_plain_tag_parser_strict_isolation_and_tolerance() -> None:
     assert "周祺约吃黄鱼面" in act2.inner_thought
     assert act2.life_intention == "答应周祺去吃黄鱼面"
 
-    # 3. build_openrouter_payload respects json_mode flag
+    # 3. build_openrouter_payload respects json_mode and disable_reasoning flags
     p_plain = build_openrouter_payload(model="google/gemini-3.5-flash-lite", system_prompt="s", user_prompt="u", temperature=0.85, json_mode=False)
     p_json = build_openrouter_payload(model="google/gemini-3.5-flash-lite", system_prompt="s", user_prompt="u", temperature=0.3, json_mode=True)
+    p_no_think = build_openrouter_payload(model="qwen/qwen3.7-plus", system_prompt="s", user_prompt="u", temperature=0.85, json_mode=False, disable_reasoning=True)
     assert "response_format" not in p_plain
     assert p_json["response_format"] == {"type": "json_object"}
+    assert p_no_think["reasoning"] == {"enabled": False}
 
 
 @pytest.mark.asyncio

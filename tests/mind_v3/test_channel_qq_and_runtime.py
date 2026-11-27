@@ -1572,8 +1572,12 @@ async def test_cold_start_privacy_unanswered_bge_block_and_living_lexicon_rotati
     store = MindV3Store(":memory:")
     now = datetime(2026, 11, 27, 7, 15, tzinfo=SHANGHAI_TZ)
 
-    # 1. Cold-start (0 user messages): causal world_event stays private (0 MindCore wakeups!)
+    # 1. Cold-start (0 user messages): BOTH causal world_event AND BGE 20y spark stay private!
     stub_mind = StubMindCore(actions=[MindAction(inner_thought="不应被冷启动唤醒", messages=["不该发"])])
+
+    class _AlwaysBgeMemory(StubMemoryRiver):
+        async def match_bge_prehistory_resonance(self, query: str, *, threshold: float = 0.65) -> dict[str, Any] | None:
+            return {"dedupe_key": "res:bge20y:cold", "spark": "触发20年前史共鸣"}
 
     class _CausalWorld(StubWorldEngine):
         async def tick(self, *, now: datetime) -> WorldEvent | None:
@@ -1581,8 +1585,8 @@ async def test_cold_start_privacy_unanswered_bge_block_and_living_lexicon_rotati
                 event_id="we:cold-1",
                 occurred_at=now,
                 causal_weight="causal",
-                summary="出版社寒假实习网申入口突然下线。",
-                unknown_boundary="不确定是否还会重开。",
+                summary="嘉兴老街父母书店被公众号写进小城书店地图。",
+                unknown_boundary="还不清楚家里书店周末人多不多。",
             )
             store.add_world_event(ev)
             return ev
@@ -1590,7 +1594,7 @@ async def test_cold_start_privacy_unanswered_bge_block_and_living_lexicon_rotati
     rt = MindV3Runtime(
         cfg,
         store=store,
-        memory=StubMemoryRiver(),
+        memory=_AlwaysBgeMemory(),
         llm=StubLLMClient(),
         feeds=SimpleNamespace(),
         world=_CausalWorld(),
@@ -1599,7 +1603,7 @@ async def test_cold_start_privacy_unanswered_bge_block_and_living_lexicon_rotati
     )
     ev = await rt.run_world_tick(now=now)
     assert ev is not None
-    assert len(stub_mind.calls) == 0  # Stays in her own life until user breaks the ice!
+    assert len(stub_mind.calls) == 0  # Stays in her own life even with BGE spark until user breaks the ice!
 
     # 2. After an unanswered proactive outreach, Tier 2 BGE echo AND Tier 3 ambient both defer!
     store.add_message(ChatMessage(id=None, speaker="user", text="早安呀", at=now - timedelta(hours=12)))
@@ -1660,8 +1664,25 @@ async def test_cold_start_privacy_unanswered_bge_block_and_living_lexicon_rotati
         query_hint="吃早饭没",
     )
     assert mind.static_prefix == prefix_before  # 100% KV-cache immutable!
-    assert "自然语感底色" in p1 or "松弛语感底色" in p1
+    assert "语感参照" in p1 or "语感底色" in p1
     assert p1 != p2
+
+    # 4. render_notebook filters out concrete anchors already verbatim in the recent QQ window (anti-echo)
+    from companion_daemon.mind_v3.mind_core import render_notebook
+    from companion_daemon.mind_v3.models import LivingNotebook
+
+    nb_echo = LivingNotebook(
+        concrete_anchors=[
+            "[11-27 16:02] 抱着大箱子回宿舍差点撞上路边电线杆",
+            "[11-27 10:00] 下周三下午文学社有小型读书会",
+        ]
+    )
+    rendered_nb = render_notebook(
+        nb_echo,
+        recent_qq_texts=["刚才一路抱回来差点撞路边电线杆上"],
+    )
+    assert "电线杆" not in rendered_nb
+    assert "文学社有小型读书会" in rendered_nb
     store.close()
 
 

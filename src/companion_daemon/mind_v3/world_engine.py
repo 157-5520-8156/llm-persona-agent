@@ -227,6 +227,7 @@ _WORLD_AUTHOR_SYSTEM_PROMPT = """你是沈知栀（Celia Shen）所处的客观�
 4. 每次推进更新她的具身状态（location / current_activity / physical_friction / appearance / physical_feel / co_presence），其中 `co_presence` 应随时间真实流动（有时和室友/朋友在一起，有时独自出门或在室友外出后的宿舍安静独处），`appearance` 随新的一天换装、早晚居家睡衣与外出外套自然变化；按需产出 0 或 1 条真实世界事件（也可为 null）：
    - `causal_weight="ambient"`（正常日常的默认档，占约 65%~75%）：普通上课、食堂吃饭、图书馆看书、刷 B 站/豆瓣、跟室友随口聊两句、出门买咖啡逛街、顺手刷一下投递状态等日常纹理，用 1~2 句简洁客观事实记录——她有自己安安静静的大学生活，不需要每两小时就上演戏剧冲突。
    - `causal_weight="causal"`（严格克制，仅在真正值得停下来消化或改变现实走向时使用）：明确改变外部人物关系/物体/日程/学业实习结果的关键节点，或真正带来明显受挫、惊喜、荒诞好笑场面或深度触动的一件事——写 2~4 句**干脆客观的事实与细节**（不替她写煽情散文总结），并在 `unknown_boundary` 写明客观未知边界。
+   - **单拍单事原则**：每条事件只聚焦 **1 件具体小事或 1 个连贯瞬间**，严禁把 2~3 件互不相关的事（如一边取快递、一边老友群推文、一边学姐发微信约活动）硬打包进同一条事件里。
    - **严禁单线吸黑洞**：即使存在未决因果线，也绝不能连续超过 2 拍围着同一件校园/实习琐事打转；应让生活多线并行呼吸（穿插读完一条真实外部文章/B站视频、出门见闻、室友或嘉兴父母书店动静）。
 5. 严禁睡眠结算悖论：如果她正在入睡或 `asleep=true`，绝不能提前写出“一夜安稳/睡了个好觉/一觉到天亮”等醒来后的结算描述；只有在真正醒来的早晨才能结算睡眠。
 6. 人物自由演进：如果生活里自然遇到新的有名字的人（同学、老师、店员、社团熟人等），可直接通过 `npc_updates` 新增，不设出现次数门槛；已有熟人绝不能改写成陌生人。
@@ -1541,8 +1542,19 @@ class WorldEngine:
         return committed_event
 
     # -------------------- Lossless Present-World Renderer --------------------
-    def render_present_world(self, now: datetime) -> str:
-        """Render pure CST objective world reality for Mind Core."""
+    def render_present_world(
+        self,
+        now: datetime,
+        *,
+        compact_inbound: bool = False,
+        query_hint: str = "",
+    ) -> str:
+        """Render pure CST objective world reality for Mind Core.
+
+        When `compact_inbound=True`, trims untouched default NPC bios and unread passive-feed
+        walls (already anchored in static 20y atlas / proactive wakeups) so active inbound turns
+        stay focused and cut ~40-50% of uncached volatile tail tokens without memory loss.
+        """
         local = to_shanghai(now) or now_shanghai()
         hhmm = local.strftime("%Y-%m-%d %H:%M")
         wday = _WEEKDAYS_ZH[local.weekday()]
@@ -1557,12 +1569,27 @@ class WorldEngine:
 
         bio = compute_biographical_stage(local)
         horizon = self.load_macro_horizon()
+        # Guard against stale embodied snapshots (e.g. a 17:21 canteen meal shown verbatim at 19:41)
+        # so the character never acts out a 2-hour-old dinner or walk as happening right this second.
+        loc_act_line = f"地点与活动：{e.location}｜{e.current_activity}"
+        if (not e.asleep) and e.updated_at is not None:
+            stale_min = (local - e.updated_at.astimezone(SHANGHAI_TZ)).total_seconds() / 60.0
+            if stale_min >= 75.0:
+                prev_hm = e.updated_at.astimezone(SHANGHAI_TZ).strftime("%H:%M")
+                h_ago = round(stale_min / 60.0, 1)
+                h_str = str(int(h_ago)) if h_ago.is_integer() else f"{h_ago:.1f}"
+                loc_act_line = (
+                    f"上一次地点与活动快照（记录于 {prev_hm}，距此刻已过去约 {h_str} 小时，"
+                    f"那段活动早已自然结束，请按此刻 {local.strftime('%H:%M')} 真实作息自然衔接）："
+                    f"{e.location}｜{e.current_activity}"
+                )
+
         # Test/deterministic check: check existing `test_render_present_world_cst_and_calendar_cues`
         # expects "2026-04-12 14:15 (周日·下午，北京时间)" exact substring — keep exact format!
         lines = [
             f"当前时间：{hhmm} ({wday}·{daypart}，北京时间)",
             f"当前人生阶段：{bio['age']} 岁｜{bio['season']}{bio['decade']}｜{bio['life_stage']}",
-            f"地点与活动：{e.location}｜{e.current_activity}",
+            loc_act_line,
             f"天气与身边环境：{env_line}",
             f"外观与体感：{e.appearance}；{e.physical_feel}（{status_clause}）",
         ]
@@ -1589,14 +1616,15 @@ class WorldEngine:
                 lines.append(f"- {cue}")
 
         cp = self.config.counterpart_name
-        events = self.store.recent_world_events(limit=5)
+        ev_limit = 2 if compact_inbound else 5
+        events = self.store.recent_world_events(limit=ev_limit)
         recent_ids = {ev.event_id for ev in events}
         older_open_arcs = [
             arc
             for arc in _select_active_open_arcs(
                 self.store.open_causal_events(limit=10),
                 now=local,
-                limit=3,
+                limit=1 if compact_inbound else 3,
                 max_age_days=5.0,
             )
             if arc.event_id not in recent_ids
@@ -1606,10 +1634,10 @@ class WorldEngine:
             for arc in older_open_arcs:
                 st = arc.occurred_at.astimezone(SHANGHAI_TZ).strftime("%m-%d %H:%M")
                 arc_tag = "【已聊过】" if arc.shared_with_user else f"【私下发生·尚未向{cp}提过】"
-                cap_len = 56 if arc.shared_with_user else 120
+                cap_len = 56 if arc.shared_with_user else (78 if compact_inbound else 120)
                 arc_sum = arc.summary[:cap_len] + ("…" if len(arc.summary) > cap_len else "")
                 lines.append(f"- [{st}]{arc_tag} {arc_sum}")
-                if arc.unknown_boundary and not arc.shared_with_user:
+                if arc.unknown_boundary and not arc.shared_with_user and not compact_inbound:
                     arc_unk = arc.unknown_boundary[:70] + ("…" if len(arc.unknown_boundary) > 70 else "")
                     lines.append(f"  （客观未知边界：{arc_unk}）")
         if events:
@@ -1626,18 +1654,20 @@ class WorldEngine:
                     tag = f"【私下发生·尚未向{cp}提过】"
                 is_recent_two = idx >= ev_total - 2
                 if ev.shared_with_user and not is_ix:
-                    # Fold already-shared world events to a concise trace so small models don't
-                    # recite the full 140-char narrative verbatim across consecutive replies,
-                    # while preserving the honest unknown_boundary anti-hallucination guard.
                     ev_sum = ev.summary if len(ev.summary) <= 56 else (ev.summary[:55] + "…")
                     lines.append(f"- [{st}]{tag} {ev_sum}")
-                    if ev.unknown_boundary:
+                    if ev.unknown_boundary and not compact_inbound:
                         unk = ev.unknown_boundary if len(ev.unknown_boundary) <= 64 else (ev.unknown_boundary[:63] + "…")
                         lines.append(f"  （客观未知边界：{unk}）")
                 else:
-                    ev_sum = ev.summary if is_recent_two or len(ev.summary) <= 100 else (ev.summary[:99] + "…")
+                    cap_ev = 84 if compact_inbound else 100
+                    ev_sum = (
+                        ev.summary
+                        if (not compact_inbound and is_recent_two) or len(ev.summary) <= cap_ev
+                        else (ev.summary[: cap_ev - 1] + "…")
+                    )
                     lines.append(f"- [{st}]{tag} {ev_sum}")
-                    if ev.unknown_boundary:
+                    if ev.unknown_boundary and not compact_inbound:
                         unk = (
                             ev.unknown_boundary
                             if is_recent_two or len(ev.unknown_boundary) <= 64
@@ -1647,25 +1677,56 @@ class WorldEngine:
 
         npcs = self.store.all_npcs()
         if npcs:
-            lines.append(
-                f"\n身边熟悉的人（现实熟人，除非曾聊过否则{cp}并不认识）："
-            )
-            for npc in npcs:
-                extra = (
-                    f"；近期挂念：{' / '.join(npc.open_notes[-3:])}"
-                    if npc.open_notes
-                    else ""
+            if compact_inbound:
+                context_blob = " ".join(
+                    [
+                        str(query_hint or ""),
+                        str(e.co_presence or ""),
+                        str(e.current_activity or ""),
+                    ]
                 )
-                lines.append(f"- {npc.name}（{npc.relation}）：{npc.recent_state}{extra}")
+                active_npcs = [
+                    npc
+                    for npc in npcs
+                    if (npc.name and npc.name in context_blob)
+                    or any(
+                        alias in context_blob and target_id == npc.npc_id
+                        for alias, target_id in _NPC_RELATION_ALIASES.items()
+                    )
+                ]
+            else:
+                active_npcs = list(npcs)
+            if active_npcs:
+                lines.append(
+                    f"\n身边熟悉的人（现实熟人，除非曾聊过否则{cp}并不认识）："
+                )
+                for npc in active_npcs:
+                    extra = (
+                        f"；近期挂念：{' / '.join(npc.open_notes[-3:])}"
+                        if npc.open_notes
+                        else ""
+                    )
+                    lines.append(f"- {npc.name}（{npc.relation}）：{npc.recent_state}{extra}")
 
         passive_feed = self.get_passive_feed()
         if passive_feed:
-            shown = _select_prompt_feed_items(passive_feed, limit=5)
-            lines.append(
-                f"\n手机后台随手滑到过的内容（{len(shown)}/{len(passive_feed)} 条，仅作非强制背景见闻，合兴致可随手分享，不必硬提）："
+            qh = str(query_hint or "")
+            feed_relevant = (not compact_inbound) or any(
+                k in qh
+                for k in ("B站", "b站", "视频", "书", "新闻", "热搜", "刷到", "无聊", "干嘛", "看啥", "推荐", "电影")
             )
-            for item in shown:
-                lines.append(f"- {_compact_feed_item_for_prompt(item, max_chars=84)}")
+            if feed_relevant:
+                if compact_inbound:
+                    shown = _select_prompt_feed_items(passive_feed, limit=1)
+                    max_c = 52
+                else:
+                    shown = _select_prompt_feed_items(passive_feed, limit=5)
+                    max_c = 84
+                lines.append(
+                    f"\n手机后台随手滑到过的内容（{len(shown)}/{len(passive_feed)} 条，仅作非强制背景见闻，合兴致可随手分享，不必硬提）："
+                )
+                for item in shown:
+                    lines.append(f"- {_compact_feed_item_for_prompt(item, max_chars=max_c)}")
 
         leads = self.get_user_leads()
         if leads:

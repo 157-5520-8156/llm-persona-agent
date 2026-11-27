@@ -23,19 +23,18 @@ LEXICON_TTL_DAYS = 21.0
 _ALLOWED_SOURCES = frozenset({"feed", "user"})
 _STRIP_BRACKETS_RE = re.compile(r"^[「」『』“”\"'‘’【】\[\]()（）\s]+|[「」『』“”\"'‘’【】\[\]()（）\s]+$")
 
-# Curated multi-register calm Jiangnan/Shanghai 21yo female student rhythm fragments.
-# Unrelated mundane everyday moments — purely shifts cadence/softness/brevity, never scripts content.
+# Curated multi-register everyday 21yo Shanghai student QQ rhythm fragments (balanced 1-bubble & 2-bubble variety).
 VOICE_RHYTHM_POOL: tuple[tuple[str, str], ...] = (
-    ("vent", "排了二十分钟队 到我这儿阿姨说最后一份红烧肉刚盛完 我站在窗口愣了三秒 默默点了份番茄炒蛋"),
-    ("vent", "改了一下午的格式 刚才没保存直接闪退了 现在连骂人的力气都没了 就盯着桌面发呆"),
-    ("vent", "本来以为今天能早点弄完的 结果越弄越乱 算了先去楼下买杯热的缓一缓"),
-    ("banter", "被你抓包了 刚才打字脑子确实浆糊了 / 行吧不狡辩了"),
-    ("banter", "听起来好惨 但是没忍住笑出声 抱歉哈哈"),
-    ("sleepy", "脑袋已经关机了 今天连着三节专业课听完感觉魂飘在半空"),
-    ("warm", "你这话说的 我都不知道该接什么好了 / 反正夹在常用那本里 翻着翻着是会看到"),
-    ("warm", "刚才路过奶茶店闻着味儿就走不动道了 买完才发现手冻得都握不住杯子"),
-    ("daily", "外面风好大 刚去拿快递把手吹木了 顺手在罗森拎了杯热拿铁揣兜里"),
-    ("soft", "刚才发完自己看了一眼 觉得刚刚那句好像有点冲 其实没那个意思"),
+    ("vent", "刚排二十分钟队阿姨说红烧肉没了 / 默默点了番茄炒蛋"),
+    ("vent", "改一下午格式闪退了 / 现在连骂人的力气都没"),
+    ("vent", "这破课件看得脑子发木，先下楼买杯热的"),
+    ("banter", "哈哈被抓包了，刚才脑子确实浆糊"),
+    ("banter", "听着好惨 / 但我没忍住笑出声"),
+    ("sleepy", "困死，刚差点对着PPT睡着"),
+    ("warm", "行吧这话我也不知道咋接 / 反正回头顺路看看"),
+    ("warm", "路过奶茶店闻着味儿就走不动道了"),
+    ("daily", "外面风好大，去拿快递手都吹木了"),
+    ("soft", "刚才发完看了一眼好像有点冲 / 其实没那个意思"),
 )
 
 
@@ -195,16 +194,11 @@ def sample_volatile_voice_soil(
     )
 
     lines = [
-        "【此刻随手打字的松弛语感底色（仅感受平实清淡的年轻女生说话节奏与新鲜感，绝不照抄示例内容，绝不硬塞热词）】",
-        "- 口吻节奏参照（无关日常片段，只借这份轻巧平实、不端腔不演相声的松弛劲）：",
-        f"  · {rhythm_a}",
+        "【随手语感参照（只借松弛短句节奏，不抄内容、不硬塞热词）】",
+        f"- 节奏：{rhythm_a} ｜ {rhythm_b}" if rhythm_b != rhythm_a else f"- 节奏：{rhythm_a}",
     ]
-    if rhythm_b != rhythm_a:
-        lines.append(f"  · {rhythm_b}")
     if picked_slang:
-        lines.append("- 最近刷手机/聊天里顺耳的活词（自然贴题才顺嘴带过，不贴题完全不用）：")
-        for s in picked_slang:
-            lines.append(f"  · {s}")
+        lines.append("- 最近顺耳的活词（贴题才顺嘴用）：" + "、".join(picked_slang))
     return "\n".join(lines)
 
 

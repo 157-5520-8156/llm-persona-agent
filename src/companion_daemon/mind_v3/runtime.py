@@ -424,13 +424,20 @@ class MindV3Runtime:
                         self.qq.set_shared_copresence(desc, at=turn_now)
                     break
 
-            world_block = self.world.render_present_world(turn_now)
-            qq_feed_block = self.qq.render_sensory_feed(turn_now, is_inbound=True)
             query_hint = " ".join(
                 m.text
                 for m in messages
                 if m.text and not (m.recalled and not m.seen_before_recall)
             ).strip()
+            try:
+                world_block = self.world.render_present_world(
+                    turn_now,
+                    compact_inbound=True,
+                    query_hint=query_hint,
+                )
+            except TypeError:
+                world_block = self.world.render_present_world(turn_now)
+            qq_feed_block = self.qq.render_sensory_feed(turn_now, is_inbound=True)
 
             action, _tel = await self.mind.think(
                 now=turn_now,
@@ -701,6 +708,26 @@ class MindV3Runtime:
         if self.world.load_embodied().asleep:
             return ev
 
+        # Hard cold-start life privacy invariant: when the counterpart has NEVER sent a single
+        # message yet (and there is no shared idioculture / surfaced dominant_tide), let her live
+        # her own independent life quietly without ANY automatic QQ wakeup (neither world_event
+        # nor BGE 20y resonance nor ambient ripple) until the counterpart breaks the ice.
+        nb_now = self.store.load_notebook()
+        has_user_chat = (
+            self.store.has_user_message()
+            if hasattr(self.store, "has_user_message")
+            else True
+        )
+        if (
+            not has_user_chat
+            and not nb_now.idioculture
+            and not (nb_now.dominant_tide or "").strip()
+        ):
+            logger.info(
+                "Cold-start life privacy: deferred QQ wakeup for world tick until counterpart breaks the ice"
+            )
+            return ev
+
         # Lever 1: Zero-LLM local BGE-M3 high-precision 20-year memory echo (cos >= 0.65, 48h dedupe)
         bge_spark: dict[str, Any] | None = None
         if hasattr(self.memory, "match_bge_prehistory_resonance"):
@@ -713,25 +740,6 @@ class MindV3Runtime:
 
         # Wire #4a: Wake MindCore to digest causal external events while awake (gated by Ring 3 OutreachGovernor)
         if ev.causal_weight == "causal":
-            nb_now = self.store.load_notebook()
-            has_user_chat = (
-                self.store.has_user_message()
-                if hasattr(self.store, "has_user_message")
-                else True
-            )
-            # Cold-start restraint: when the counterpart has NEVER sent a single message yet
-            # (brand-new unbroken ice with no shared idioculture), let her live her own life
-            # privately rather than dumping personal campus frustrations onto a silent QQ contact.
-            if (
-                not has_user_chat
-                and not bge_spark
-                and not nb_now.idioculture
-                and not (nb_now.dominant_tide or "").strip()
-            ):
-                logger.info(
-                    "Cold-start life privacy: deferred QQ digest for causal world_event until counterpart breaks the ice"
-                )
-                return ev
             wk_kind = "spontaneous_resonance" if bge_spark else "world_event"
             dec = self.governor.evaluate_wakeup(
                 wakeup_kind=wk_kind,

@@ -474,6 +474,7 @@ class MemoryRiver:
         unresolved_texts: list[str] | None = None,
         top_k_prehistory: int = 2,
         top_k_episodic: int = 3,
+        prehistory_max_chars: int = 360,
     ) -> list[str]:
         """Hybrid 6D CCRT resonance + 1024-dim BGE-M3 cosine + CJK morphological bigrams."""
         q = (query or "").strip()
@@ -559,21 +560,29 @@ class MemoryRiver:
             except Exception:
                 pass
 
-        # 3. Read-only prehistory documents (1024d BGE-M3 dense + CJK bigram lexical fallback)
+        # 3. Read-only prehistory documents (1024d BGE-M3 dense + CJK bigram lexical fallback).
+        # Because the full 20-year autobiographical atlas is already resident in `static_prefix`,
+        # skip prehistory expansion on tiny generic turns (<=8 chars) and require a strong match
+        # so casual replies ("晚安，早点睡") never dump 400-char unrelated prehistory essays.
         pre_scored: list[tuple[float, EpisodicMemory]] = []
-        for rec in self.prehistory:
-            has_dense = bool(q_emb and rec.embedding and len(q_emb) == len(rec.embedding))
-            dense = _cosine(q_emb, rec.embedding) if has_dense else 0.0  # type: ignore[arg-type]
-            r_bi = _cjk_bigrams(rec.text)
-            lex = len(q_bi & r_bi) / max(1, min(len(q_bi), 8)) if (q_bi and r_bi) else 0.0
-            score = (0.72 * dense + 0.28 * lex) if has_dense else lex
-            threshold = 0.42 if has_dense else 0.14
-            if score >= threshold or (has_dense and lex >= 0.25):
-                pre_scored.append((score, rec))
+        if top_k_prehistory > 0 and len(q) >= 8 and len(q_bi) >= 4:
+            for rec in self.prehistory:
+                has_dense = bool(q_emb and rec.embedding and len(q_emb) == len(rec.embedding))
+                dense = _cosine(q_emb, rec.embedding) if has_dense else 0.0  # type: ignore[arg-type]
+                r_bi = _cjk_bigrams(rec.text)
+                lex = len(q_bi & r_bi) / max(1, min(len(q_bi), 8)) if (q_bi and r_bi) else 0.0
+                score = (0.72 * dense + 0.28 * lex) if has_dense else lex
+                threshold = 0.62 if has_dense else 0.16
+                if score >= threshold or (has_dense and lex >= 0.35 and len(q_bi & r_bi) >= 3):
+                    pre_scored.append((score, rec))
 
         pre_scored.sort(key=lambda x: -x[0])
+        cap = max(80, int(prehistory_max_chars))
         for _, rec in pre_scored[:top_k_prehistory]:
-            out.append(self.format_with_fading(rec, now_cst))
+            formatted = self.format_with_fading(rec, now_cst)
+            if len(formatted) > cap + 30:
+                formatted = formatted[: cap + 29] + "…"
+            out.append(formatted)
 
         # Deduplicate while preserving order
         return list(dict.fromkeys(out))

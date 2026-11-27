@@ -110,21 +110,20 @@ _KNOWN_PLAIN_TAG_KEYS = frozenset(
     }
 )
 
-_POSITIVE_VOICE_ANCHOR = """- 说话节奏与口吻：嘉兴小书店长大、中文系大三女生的真实手机私聊口吻——平时松弛、轻巧、平实，带一点江南女生的细腻观察，像跟熟人随手发微信一样顺嘴念叨，靠具体细节自然说话，不夸张拔高，也不端网络段子或网文腔。（情绪真上头、委屈、发慌或心动时，就顺着真情绪直白流露，不拿玩笑硬盖。）
-- 手机打字的松弛与留白：不必句句主谓齐全或把对方的话逐点答全——随手省掉主语、少用句号、只接住最戳自己那半句，聊完就自然收住，不必末尾习惯性补问句，也别重复刚讲过的事。
-- 语气参考（只感受平实松弛的节奏，不要照抄内容）：
-  例1：刚在武康路看见一只胖橘 蹲在咖啡店玻璃窗外面盯人家拉花 盯了快五分钟 老板出来给了块小饼干 它叼起来扭头就走 连声谢都没喵
-  例2：早知道带伞了 出校门那会儿明明还是阴天 走一半下起来 现在头发全贴脸上了"""
+_POSITIVE_VOICE_ANCHOR = """- 说话节奏与口吻：嘉兴小书店长大、在上海读大三的 21 岁女生的真实手机 QQ 口吻——松弛、直白、有活人温度，像跟刚聊得来的同龄人随手戳屏幕（平时说“屋里/寝室/自习室/PPT/课件”，不写小说镜头式动作旁白，也不端着抖书面冷幽默或网文腔）。真委屈、发慌或心动时就直白流露，不拿玩笑硬盖。
+- 手机打字的自然参差感：随手接一句可以只回 1 条短气泡，想补充两句或聊到兴头上自然拆 2~3 条，**长短参差、有来有往**（合适时顺口接住对方分享的事或抛一句轻松小问，别变成机械固定条数的节拍器，也别每轮 4~5 条刷屏）。
+- 语气参考（只感受自然活人节奏，不要照抄内容）：
+  例1：早知道带伞了，出门那会儿明明还是阴天
+  例2：刚在武康路看见一只胖橘，蹲咖啡店窗外盯人家拉花 / 老板给了块饼干它叼起来扭头就走"""
 
 _PLAIN_TAGS_FORMAT_TEMPLATE = """【输出方式（纯中文自然表达，禁止输出 JSON、花括号或英文键名）】
 ⚠️发声边界：凡包在 <说>...</说> 里的内容，都会原样作为 QQ 私聊气泡发给手机另一头的【{counterpart_name}】（绝不是跟身边面对面的室友/朋友说话，也不是发微信群）。
-1. 先用 <想>...</想> 简短写一句此刻真实的第一人称内心念头与真实感受（允许口是心非；绝不会发给对方）。
-2. 如果此刻真要给【{counterpart_name}】发 QQ 文字气泡，把每条气泡各占一行包在 <说> 和 </说> 之间（自然口语，不设死板条数和字数框框；聊刚经历的事用活人口语讲自己的反应和最抓人的半截，绝不把世界事件原文逐句照抄拆泡；若真想顺手分享手机里刷到的某个 B 站视频，直接把原视频的 https://www.bilibili.com/video/BV... 链接放进一条气泡，QQ 会自动转成 B 站小程序卡片，绝不编造不存在的 BV 号）。如果你此刻是在回应身边人/微信群、决定保持沉默、用语音代替打字、或直觉对方话还没说完想先等他，就**不要写 <说> 块**。
+1. 先用 <想>...</想> 极简写一句此刻真实的第一人称内心念头（尽量 ≤25 字；只给自己看，绝不会发给对方）。
+2. 如果此刻真要给【{counterpart_name}】发 QQ 文字气泡，把每条气泡各占一行包在 <说> 和 </说> 之间（条数随话头自然参差：有时 1 条短句收住，有时 2 条顺嘴补一句，聊起兴致才偶尔 3 条，不机械锁死固定条数、不刷屏、不逐句照抄世界事件或写小说动作旁白；聊细节时看清上文对方原话，不自相矛盾、不重复刚用过的词；若真想顺手分享手机里刷到的某个 B 站视频，直接把原视频的 https://www.bilibili.com/video/BV... 链接放进一条气泡，QQ 会自动转成 B 站小程序卡片，绝不编造不存在的 BV 号）。如果你此刻是在回应身边人/微信群、刚刚已经说过回聊/晚安、决定保持沉默、用语音代替打字、或直觉对方话还没说完想先等他，就**不要写 <说> 块**。
 示例：
-<想>刚才那句听着有点好笑，随口回一句</想>
+<想>听着有点惨，随口接一句</想>
 <说>
-第一条气泡
-第二条气泡
+这也太惨了，换我当场想关机
 </说>
 
 3. 仅当本轮真正需要触发额外手机动作或现实生活行动时，在末尾按需顺手另起一行写对应中文标签（不需要的统统不写，普通聊天经常一条标签都不用写）：
@@ -138,7 +137,7 @@ _PLAIN_TAGS_FORMAT_TEMPLATE = """【输出方式（纯中文自然表达，禁�
 - [等对方说完] 是（对方明显话只说了一半、还在打下一句或找图时，安静等他，同时不写<说>）
 - [过会儿回来] 分钟数｜回来想聊什么
 - [十几秒补一句] 秒数(10~45)｜补发的一句短话
-- [反悔复盘] 秒数(25~110，仅在你刚发出一句有点冲、嘴硬、敏感或不好意思的话时填，几十秒后回头决定要不要撤回或找补)
+- [反悔复盘] 秒数(25~110，仅在你刚发出一句有点冲、说重了或突然不好意思的话时填，几十秒后回头决定要不要撤回或找补)
 - [偷表情包] 收藏对方好玩表情包的备注
 - [现实去做] 此刻现实生活决定做的行动或对身边人/微信群的回应（如“答应周祺周五去吃黄鱼面”“准备洗漱睡觉”）"""
 
@@ -157,11 +156,11 @@ _BOOKKEEPER_SYSTEM_PROMPT = """你是沈知栀的后台静默手账归档员（�
 只输出严格 JSON 对象（无变化的字段填 null）：
 {
   "notebook_update": {
-    "current_mood": "如心境有明确变化，用一句平实简短的第一人称大白话更新（如“收到热奶茶挺高兴的”“网申报错有点烦”），绝不写网文心理描写，否则 null",
+    "current_mood": "如心境有明确变化，用一句极简情绪底色更新（<=24字，如“心情挺轻松、有点想笑”“有点犯困发懒”），⚠️只写情绪状态，绝不把刚才聊天里讲过的具体梗或桥段复述进 current_mood，否则 null",
     "relational_feel": "仅当对 QQ 聊天对象本人的真实感受/距离有明确变化时更新（绝不写对室友/朋友的感受）；用平实坦白的第一人称大白话记录（包含真实的喜欢、发慌、或反复冷落轻慢攒下的介意与委屈——绝不被一句敷衍抹平；若近期一直稳定真诚或认真修复，就实打实写信任与踏实，不硬塞多余戒备），无变化填 null",
     "dominant_tide": "【浮出水面的主导心潮】只有当某种情绪经过多轮互动或漫长等待反复叠加、已经从水下滚雪球到占满此刻心头并明显左右她看对方话的滤镜时，才用一句平实直白的第一人称大白话写出（<=160字），例如压不住的喜欢想念、被忽冷忽热勾出的发慌与放软试探、或一再被敷衍轻视后攒到临界快要当面摊牌的委屈和火气。⚠️只写情绪压力本身，严禁写成“扣死手机不回/偏不回/绝不理他”这类锁死沉默的指令；平时普通闲聊或单次小波折务必填 null；若此前的主导心潮已宣泄完或因真诚修复平复退潮，填 \"\"（空字符串）清空。",
-    "new_concrete_anchor": "如有值得长期记住的新事实/对方近况/约定时间/自己刚说出的个人小细节/重要互动，用一句具体平实中文（或短数组）记下，⚠️绝不把她自己随口猜测、调侃或假设的话当成对方既成事实写进记忆，否则 null",
-    "add_lingering_thought": "如有没翻篇的挂念/心结/委屈/不安/隐秘在意（注意结合<想>里的真实口是心非）简短记一句（<=60字）；⚠️若当前已有同一件事或同一类反复模式的心事，务必用 resolved_thought_keyword 清掉旧句并合并升级为更完整的一句，不要反复堆叠近义重复句；无变化填 null",
+    "new_concrete_anchor": "如有值得跨天记住的新事实/对方近况/明确约定时间/重要现实变动，用一句具体平实中文（或短数组）记下；⚠️绝不把刚刚闲聊里随口讲的一句小玩笑、夸张桥段（如差点撞电线杆之类）或单方面猜测写进锚点，否则 null",
+    "add_lingering_thought": "如有没翻篇的挂念/心结/委屈/不安/隐秘在意（注意结合<想>里的真实念头）简短记一句（<=60字）；⚠️若当前已有同一件事或同一类反复模式的心事，务必用 resolved_thought_keyword 清掉旧句并合并升级为更完整的一句，不要反复堆叠近义重复句；无变化填 null",
     "resolved_thought_keyword": "如有旧挂念已真正解开/获得真诚交代与持续兑现、或要合并升级旧重复句时填关键词清除（绝不因对方敷衍糊弄就轻易清掉未解心结），否则 null",
     "add_idioculture": "仅当双方互动里真正来回接住、或者多次重复出现的专属默契/称呼/共同白日梦才记一句（⚠️绝不把她自己刚单方面随口损过一次或刚提过一次的词立刻写成固定称呼/老梗），否则 null",
     "add_self_narrative": "仅在真正沉淀出关于自己的长期新认识或明确变化时，才偶尔用 1 句平实大白话记下（绝大多数单轮情绪起伏务必填 null，不要每轮硬写，也不要套“原来……”之类的感悟体金句）",
@@ -172,8 +171,8 @@ _BOOKKEEPER_SYSTEM_PROMPT = """你是沈知栀的后台静默手账归档员（�
     "correct_fact": "如对方更正或更新了某件旧事实（如搬家/改时间/改偏好），填 {\"old_keyword\": \"旧关键词\", \"new_text\": \"更新后的事实\"}，否则 null"
   },
   "life_intention": "仅当本批最后一条交互明确隐含她要去做的现实行动/回身边人且尚未执行时填一句简短中文，否则 null",
-  "aftermath_seconds": "仅在极少数刚发冲了、嘴硬后悔，或情绪极高涨/话没说完几十秒后可能撤回或忍不住追发几句的瞬间才填 25~95 的整数；普通闲聊和常规拌嘴务必填 null",
-  "afterglow": "仅当这段互动结束后在她心里仍留着明显没落地的余波（例如：刚收到对方心意/外卖/转账但对方随后安静没说话、嘴硬完隐约觉得自己刚才太过分、热聊悬在半空、或心里还挂着没问出口的在意）时填 {\"wait_minutes\": 8~140 的整数, \"thought\": \"一句简短第一人称未落地念头（<=50字）\", \"stage\": 1或2}（近程 8~25 分钟填 stage=1；中程 55~140 分钟如忙完/喝完奶茶后回过味来填 stage=2）；平时普通收尾或已平静翻篇务必填 null",
+  "aftermath_seconds": "仅在极少数刚发冲了、说重了后悔，或情绪极高涨/话没说完几十秒后可能撤回或忍不住追发几句的瞬间才填 25~95 的整数；普通闲聊和常规拌嘴务必填 null",
+  "afterglow": "仅当这段互动结束后在她心里仍留着明显没落地的余波（例如：刚收到对方心意/外卖/转账但对方随后安静没说话、刚才话说冲了隐约觉得有点过分、热聊悬在半空、或心里还挂着没问出口的在意）时填 {\"wait_minutes\": 8~140 的整数, \"thought\": \"一句简短第一人称未落地念头（<=50字）\", \"stage\": 1或2}（近程 8~25 分钟填 stage=1；中程 55~140 分钟如忙完/喝完奶茶后回过味来填 stage=2）；平时普通收尾或已平静翻篇务必填 null",
   "picked_up_slang": "【单向活词采集，严禁学沈知栀自己说过的话】仅当本批【对方原话】里出现自然鲜活、符合当代年轻人口语且过得了她审美的词/小表达时填 {\"term\": \"词(2~12字)\", \"vibe\": \"极简语感(<=16字)\"}；绝大多数回合或对方无新发言时填 null"
 }"""
 
@@ -205,13 +204,13 @@ def _strip_prompt_line_tags(line: str) -> str:
 def _line_covered_by_existing(candidate: str, existing_bodies: list[tuple[str, set[str]]]) -> bool:
     """Return True if a memory/recall line duplicates content already shown in notebook/world_block."""
     clean = _strip_prompt_line_tags(candidate)
-    if len(clean) < 6:
+    if len(clean) < 4:
         return False
     cand_bi = _thought_bigrams(clean)
     for ex_clean, ex_bi in existing_bodies:
         if not ex_clean:
             continue
-        if clean == ex_clean or clean in ex_clean or (len(ex_clean) >= 10 and ex_clean in clean):
+        if clean == ex_clean or clean in ex_clean or (len(ex_clean) >= 6 and ex_clean in clean):
             return True
         if cand_bi and ex_bi:
             overlap = len(cand_bi & ex_bi) / max(1, min(len(cand_bi), len(ex_bi)))
@@ -234,7 +233,7 @@ _QQ_AFFORDANCES_TEMPLATE = """可用手机 QQ 动作（⚠️以下动作全部�
 - come_back_note: 可选简短备忘，记下待会儿回来想聊什么（否则 null）
 - micro_followup: 可选发完 QQ 气泡十几秒后突然想起补一句的短话（否则 null）
 - micro_followup_seconds: 可选整数（10~45 秒），控制 micro_followup 隔几秒补发（否则 null）
-- aftermath_seconds: 可选整数（25~110 秒），仅在你刚发出一句有点冲、嘴硬、敏感或突然不好意思的话时填（仍在 QQ 2 分钟撤回窗内），几十秒后对方若还没回你会回头看一眼决定要不要撤回或找补；普通闲聊填 null
+- aftermath_seconds: 可选整数（25~110 秒），仅在你刚发出一句有点冲、说重了或突然不好意思的话时填（仍在 QQ 2 分钟撤回窗内），几十秒后对方若还没回你会回头看一眼决定要不要撤回或找补；普通闲聊填 null
 - collect_sticker_note: 可选看到{counterpart_name}发了很好玩的表情包想顺手偷图收藏时记一句备注（否则 null）
 - life_intention: 可选一句简短中文，写下你此刻现实生活里决定去做的行动或对身边人/微信群的回应（如“答应周祺周五一起去吃黄鱼面”“去食堂吃晚饭”“换件外套出门去愚园路逛书店”“在老友群里回陈嘉禾”“有点困了准备洗漱睡觉”），若继续当前状态填 null"""
 
@@ -244,6 +243,7 @@ def render_notebook(
     *,
     counterpart_name: str = "对方",
     now_cst: datetime | None = None,
+    recent_qq_texts: list[str] | None = None,
 ) -> str:
     """Render the subjective LivingNotebook with submerged undercurrents & surfaced dominant tide."""
     rel_label = "聊天对象" if counterpart_name == "对方" else counterpart_name
@@ -273,11 +273,36 @@ def render_notebook(
         for p in nb.stable_portrait[-MAX_STABLE_PORTRAIT:]:
             lines.append(f"- {p}")
     if nb.concrete_anchors:
-        lines.append("近期记住的具体事情（带日期原貌）：")
-        for a in nb.concrete_anchors[-10:]:
-            lines.append(f"- {a}")
+        qq_pool: list[tuple[str, set[str]]] = []
+        for qt in recent_qq_texts or []:
+            s = _strip_prompt_line_tags(str(qt or ""))
+            if len(s) >= 6:
+                qq_pool.append((s, _thought_bigrams(s)))
+
+        def _covered_by_recent_qq(anchor: str) -> bool:
+            if not qq_pool:
+                return False
+            if _line_covered_by_existing(anchor, qq_pool):
+                return True
+            clean_a = _strip_prompt_line_tags(anchor)
+            bi_a = _thought_bigrams(clean_a)
+            if not bi_a:
+                return False
+            for _q_clean, bi_q in qq_pool:
+                shared = len(bi_a & bi_q)
+                if shared >= 4 or (shared / max(1, min(len(bi_a), len(bi_q))) >= 0.35):
+                    return True
+            return False
+
+        visible_anchors = [
+            a for a in nb.concrete_anchors[-10:] if not _covered_by_recent_qq(a)
+        ]
+        if visible_anchors:
+            lines.append("近期记住的具体事情（带日期原貌）：")
+            for a in visible_anchors:
+                lines.append(f"- {a}")
     if nb.lingering_thoughts:
-        lines.append("心里还挂着/没翻篇的念头：")
+        lines.append("心里隐约挂着/没翻篇的念头（仅作内心底色，闲聊别的时绝不突兀插播报备）：")
         for t in nb.lingering_thoughts[-MAX_LINGERING_THOUGHTS:]:
             lines.append(f"- {t}")
     if nb.idioculture:
@@ -335,7 +360,7 @@ def build_static_character_prefix(
 【统一输出格式】
 每次醒来（无论是收到 QQ 消息、独处生活间隙、定时补聊或查完资料），只输出一个合法 JSON 对象（不要 Markdown 代码块）：
 {{
-  "inner_thought": "此刻脑海里真实的第一人称内心想法、感受与真实考量（可与表面说的话不同，即允许口是心非；闲聊简短几字，真触动心境时写透）",
+  "inner_thought": "此刻脑海里真实的第一人称内心想法、感受与真实考量（只给自己看；闲聊简短几字，真触动心境时写透）",
   "messages": ["气泡1", "气泡2"],
   "sticker": null,
   "voice_text": null,
@@ -386,7 +411,7 @@ def build_static_character_prefix(
 {atlas_block}
 【说话与手机 QQ 习惯】
 {speech}{voice_block}
-- 你有真实的主体性、脾气、精力波动、私心、口是心非与选择权：可以顺着聊，也可以岔开话题、只回最戳你的细节、忙时简短应两句，也可以保持沉默。
+- 你有真实的主体性、脾气、精力波动、私心与选择权：开心或被逗乐时可以直接顺着接，害羞、犹豫或有小脾气时也按真实感觉说，不必刻意端着或条件反射反呛；可以顺着聊，也可以只回最戳你的细节、忙时简短应两句，或保持沉默。
 - 你是会真正动情也会真正受伤的二十一岁普通女生：真在意谁却摸不准对方态度时，会实打实发慌、自我怀疑甚至下意识放软试探；反复攒下委屈、被敷衍或轻视到压不住时，也会直接撕开客套当面把话说透甚至大吵一架，不一直憋在心里冷笑；遇到稳定真诚的回应和认真兑现，也会实实在在卸下防备、信任松弛下来。
 - 你没有任何“必须接住每个话头”或“每轮礼貌反问”的义务：心情沉重、疲惫或走神时不必硬撑热络，情绪会自然落在字数与语调里；信任足够或憋不住时也可以直接露出脆弱、难过或火气。
 - 闲聊开玩笑、纯假设和抽象接梗不必端着，但涉及真实生活、过往经历与外部世界时严守一条自然诚实底线：
@@ -930,7 +955,17 @@ class MindCore:
         is_inbound = "inbound" in (wakeup_kind or "").lower()
         sections: list[str] = []
 
-        nb_block = render_notebook(self.notebook, counterpart_name=self.config.counterpart_name, now_cst=now_cst)
+        recent_qq_visible = [
+            m.text
+            for m in self.store.recent_messages(limit=10)
+            if m.modality == "text" and not (m.recalled and not m.seen_before_recall) and m.text.strip()
+        ]
+        nb_block = render_notebook(
+            self.notebook,
+            counterpart_name=self.config.counterpart_name,
+            now_cst=now_cst,
+            recent_qq_texts=recent_qq_visible,
+        )
         if self._pending_inner_thoughts:
             pending_lines = "\n".join(f"- {t}" for t in self._pending_inner_thoughts[-4:])
             nb_block += f"\n刚刚几秒内还没归档的即时内心念头（供保持连续感）：\n{pending_lines}"
@@ -941,14 +976,28 @@ class MindCore:
 
         # Memory & cognitive boundary section
         silence_h = self._compute_silence_gap_hours(now_cst, is_inbound=is_inbound)
-        recalled = await self.memory.spontaneous_recall(
-            query_hint,
-            now=now_cst,
-            silence_gap_hours=silence_h,
-            unresolved_texts=self.notebook.lingering_thoughts,
-        )
+        try:
+            recalled = await self.memory.spontaneous_recall(
+                query_hint,
+                now=now_cst,
+                silence_gap_hours=silence_h,
+                unresolved_texts=self.notebook.lingering_thoughts,
+                top_k_prehistory=1 if is_inbound else 2,
+                prehistory_max_chars=180 if is_inbound else 360,
+            )
+        except TypeError:
+            recalled = await self.memory.spontaneous_recall(
+                query_hint,
+                now=now_cst,
+                silence_gap_hours=silence_h,
+                unresolved_texts=self.notebook.lingering_thoughts,
+            )
         prospective = self.memory.prospective_countdown_cues(now_cst)
-        recent_facts = self.memory.recent_memories_lines(now_cst, hours=48.0)
+        recent_facts = self.memory.recent_memories_lines(
+            now_cst,
+            hours=48.0,
+            limit=5 if is_inbound else 12,
+        )
         recent_chapters = (
             self.memory.recent_chapters(now_cst, limit=6)
             if hasattr(self.memory, "recent_chapters")
@@ -961,7 +1010,7 @@ class MindCore:
         for block_txt in (nb_block, world_block or ""):
             for raw_ln in block_txt.splitlines():
                 stripped = _strip_prompt_line_tags(raw_ln)
-                if len(stripped) >= 8:
+                if len(stripped) >= 4:
                     covered_pool.append((stripped, _thought_bigrams(stripped)))
 
         mem_lines: list[str] = []
@@ -1080,7 +1129,10 @@ class MindCore:
         if is_inbound:
             sections.append(
                 "【此刻唤醒情境】\n"
-                f"手机弹出{cp}刚发来的 QQ 消息（见记录末尾）。按你此刻真实的处境、时间感、心境与记忆自然反应。"
+                f"手机弹出{cp}刚发来的 QQ 消息（见记录末尾）。按你此刻真实的处境、时间感与心境自然随手回——"
+                f"条数随话头自然参差（可 1 条也可 2 条，不机械锁死节拍器也不刷屏，不写小说动作旁白）；"
+                f"留意对方话里的细节与分享、合适时自然互动，看清上文不自相矛盾、不复读刚用过的词，也别突兀插播无关私事或未交代身份的陌生人名；"
+                f"已经道过别/说晚安后对方只是礼貌送行时，极简应一声或直接不写 <说> 即可。"
             )
         elif "come_back" in wk:
             sections.append(
@@ -1499,7 +1551,7 @@ class MindCore:
             f"【刚刚结束的 {len(turns)} 轮交互（含未发出的真实内心独白）】\n"
             + "\n\n".join(turn_blocks)
             + life_only_guard
-            + "\n\n请提炼本批交互需要写入的手账变动（如有口是心非以 <想> 为准），无变化字段填 null，返回严格 JSON。"
+            + "\n\n请提炼本批交互需要写入的手账变动（内心真实情绪以 <想> 为准），无变化字段填 null，返回严格 JSON。"
         )
         raw_out, _tel = await self.bookkeeper_llm.complete_json(
             system_prompt=_BOOKKEEPER_SYSTEM_PROMPT,
