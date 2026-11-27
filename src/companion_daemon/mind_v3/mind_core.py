@@ -22,6 +22,7 @@ from typing import Any
 import yaml
 
 from .config import MindV3Config
+from .living_lexicon import record_living_lexicon_entry, sample_volatile_voice_soil
 from .llm_client import UnifiedLLMClient
 from .memory_river import MemoryRiver, extract_prospective_datetime
 from .models import (
@@ -56,9 +57,9 @@ _CONSOLIDATION_SYSTEM_PROMPT = """你是沈知栀的内心记忆整理者（低�
 5. `keep_undercurrents`（最多 4 条，每条 <= 170 字）：审视当前 `undercurrents`：
    - 保留仍在持续的现实生活暗流（如学业/论文、父母书店、挚友动向）；
    - 将同主题重复的关系暗流合并为 1 条，**用简短的“起势 → 反复/自我消化 → 此刻滚到哪一步”因果演化脉络保留层层叠加感**，不要削成平淡的咨询师总结；若某条关系疑虑/委屈已因对方的真诚认错与持续实际行动而真实化解，务必淡化或删去，绝不永久冻结旧怨。
-6. `dominant_tide`（字符串或 null）：审视当前浮出水面的主导心潮——若某种持续滚雪球的情绪（如压不住的深沉喜欢/想念、反复拉扯后的患得患失与动摇、或一忍再忍后濒临爆发的委屈怒火）仍在占据她的心头，保留或更新成一句滚烫真实的第一人称内心状态（⚠️只写情绪张力、酸楚、委屈、不甘或渴望本身，绝不写死成“扣死手机不回/一个字都不想回/懒得吵”之类把她锁死在沉默里的行为禁令）；若已因彻底宣泄、真诚修复或自然平静而退潮，填 `""` 清空；无变化填 null。
+6. `dominant_tide`（字符串或 null）：审视当前浮出水面的主导心潮——若某种持续滚雪球的情绪（如压不住的深沉喜欢/想念、反复拉扯后的患得患失与动摇、或一忍再忍后濒临爆发的委屈怒火）仍在占据她的心头，保留或更新成一句平实真实的第一人称内心状态（⚠️只写情绪张力、酸楚、委屈、不甘或渴望本身，绝不写死成“扣死手机不回/一个字都不想回/懒得吵”之类把她锁死在沉默里的行为禁令）；若已因彻底宣泄、真诚修复或自然平静而退潮，填 `""` 清空；无变化填 null。
 7. `relational_feel`：结合这段时间完整的相处底色，用 1 句带真实体温的第一人称感受更新（不要写冷静抽离的心理分析腔；若关系健康稳定或已真正修复，坦荡写下温暖、依赖与踏实，不要硬留多余戒备尾巴）；否则填 null。
-8. `chapter_memory`（字符串或 null，<= 120 字）：如果本阶段新增互动里发生了值得跨越数月记住的新节点、阶段演进或**再次重演的一轮循环**（无论是“又一次冷落→认错→心软却起疑”、还是“陪我熬过学业/家里书店难关让我越发信赖”、还是“表面客气却越聊越远”、或是生活/关系里任何有温度的真实阶段变化），用第一人称凝练成 1 句带时间感与前因后果的阶段章节记忆归档进长期记忆河；⚠️哪怕主题与前一个月章节相似，只要是**新发生的下一阶段或新一轮重演**，就必须新记一章（绝不当作重复跳过）；只有完全没新波澜的流水账、或与同一时期已有章节字面重复时才填 null。
+8. `chapter_memory`（字符串或 null，<= 120 字）：如果本阶段新增互动里发生了值得跨越数月记住的新节点、阶段演进或**再次重演的一轮循环**（无论是“又一次冷落→认错→心软却起疑”、还是“陪我熬过学业/家里书店难关让我越发信赖”、还是“表面客气却越聊越远”、或是生活/关系里任何有温度的真实阶段变化），用第一人称凝练成 1 句带时间感与前因后果的阶段章节记忆归档进长期记忆河（⚠️每章用各自自然贴切的平实大白话写，绝不要反复套用“我嘴上损他……心里却……”之类的固定模板句式）；哪怕主题与前一个月章节相似，只要是**新发生的下一阶段或新一轮重演**，就必须新记一章（绝不当作重复跳过）；只有完全没新波澜的流水账、或与同一时期已有章节字面重复时才填 null。
 
 只输出严格 JSON：
 {
@@ -142,7 +143,7 @@ _PLAIN_TAGS_FORMAT_TEMPLATE = """【输出方式（纯中文自然表达，禁�
 - [现实去做] 此刻现实生活决定做的行动或对身边人/微信群的回应（如“答应周祺周五去吃黄鱼面”“准备洗漱睡觉”）"""
 
 _BOOKKEEPER_SYSTEM_PROMPT = """你是沈知栀的后台静默手账归档员（严格 JSON、事实零虚构；用平实简短的第一人称大白话忠实记下她的真实情绪、主观在意与情绪惯性，绝不写成网文心理描写、言情旁白或抽离的心理咨询报告）。
-沈知栀是嘉兴老街小书店长大的中文系大三女生——细腻、要强爱面子、重分寸、嘴硬心软；你只负责把刚刚结束的 1~4 轮真实交互或独处反刍（包含对方原话、她未发出的第一人称内心独白 <想>、以及她实际发出的 QQ 消息/语音）精准提炼进手账更新字段，绝不改写她的台词。
+沈知栀是嘉兴老街小书店长大的中文系大三女生——细腻、重分寸、说话平实轻巧，心里有自己的主意和真情绪；你只负责把刚刚结束的 1~4 轮真实交互或独处反刍（包含对方原话、她未发出的第一人称内心独白 <想>、以及她实际发出的 QQ 消息/语音）精准提炼进手账更新字段，绝不改写她的台词。
 
 【底层人类心理与人际视角（仅作拓宽对真实人性的觉察空间，绝非固定剧本，一切服从当下具体经历，平淡时绝不硬套）】
 - 在乎与分寸：情绪的轻重常随一件事牵动了多少真正在意的人、尊严、归属或自我价值而变化；投入越深，被接住时的暖意与落空时的刺痛往往都越鲜明。
@@ -172,7 +173,8 @@ _BOOKKEEPER_SYSTEM_PROMPT = """你是沈知栀的后台静默手账归档员（�
   },
   "life_intention": "仅当本批最后一条交互明确隐含她要去做的现实行动/回身边人且尚未执行时填一句简短中文，否则 null",
   "aftermath_seconds": "仅在极少数刚发冲了、嘴硬后悔，或情绪极高涨/话没说完几十秒后可能撤回或忍不住追发几句的瞬间才填 25~95 的整数；普通闲聊和常规拌嘴务必填 null",
-  "afterglow": "仅当这段互动结束后在她心里仍留着明显没落地的余波（例如：刚收到对方心意/外卖/转账但对方随后安静没说话、嘴硬完隐约觉得自己刚才太过分、热聊悬在半空、或心里还挂着没问出口的在意）时填 {\"wait_minutes\": 8~140 的整数, \"thought\": \"一句简短第一人称未落地念头（<=50字）\", \"stage\": 1或2}（近程 8~25 分钟填 stage=1；中程 55~140 分钟如忙完/喝完奶茶后回过味来填 stage=2）；平时普通收尾或已平静翻篇务必填 null"
+  "afterglow": "仅当这段互动结束后在她心里仍留着明显没落地的余波（例如：刚收到对方心意/外卖/转账但对方随后安静没说话、嘴硬完隐约觉得自己刚才太过分、热聊悬在半空、或心里还挂着没问出口的在意）时填 {\"wait_minutes\": 8~140 的整数, \"thought\": \"一句简短第一人称未落地念头（<=50字）\", \"stage\": 1或2}（近程 8~25 分钟填 stage=1；中程 55~140 分钟如忙完/喝完奶茶后回过味来填 stage=2）；平时普通收尾或已平静翻篇务必填 null",
+  "picked_up_slang": "【单向活词采集，严禁学沈知栀自己说过的话】仅当本批【对方原话】里出现自然鲜活、符合当代年轻人口语且过得了她审美的词/小表达时填 {\"term\": \"词(2~12字)\", \"vibe\": \"极简语感(<=16字)\"}；绝大多数回合或对方无新发言时填 null"
 }"""
 
 
@@ -1039,6 +1041,29 @@ class MindCore:
                 f"{web_search_result.strip()}"
             )
 
+        # Volatile-tail rotating voice texture + DeepSeek-collected living lexicon (0ms local;
+        # strictly outside static_prefix so OpenRouter KV cache hit rate stays intact!).
+        if self.output_mode == "plain_tags":
+            voice_soil = sample_volatile_voice_soil(
+                self.store,
+                now_cst=now_cst,
+                wakeup_kind=wakeup_kind,
+                current_mood=self.notebook.current_mood,
+            )
+            if voice_soil:
+                sections.append(voice_soil)
+
+        if (
+            not is_inbound
+            and hasattr(self.store, "has_user_message")
+            and not self.store.has_user_message()
+        ):
+            sections.append(
+                "（客观聊天事实：你们目前还没有真正开始过私聊对话，对方至今尚未发过一条消息；"
+                "你自己的日常琐事或学业烦恼正常在自己生活里消化或跟室友周祺/老友群聊即可，"
+                "绝不要假装“之前聊过几句”，也不要莫名其妙给还不熟的人倾倒私事吐槽。）"
+            )
+
         cp = self.config.counterpart_name
         wk = (wakeup_kind or "").strip().lower()
         is_plain = self.output_mode == "plain_tags"
@@ -1139,10 +1164,10 @@ class MindCore:
         elif "world_event" in wk:
             sections.append(
                 "【此刻唤醒情境】\n"
-                f"刚刚你现实生活里新发生了一件事（见上方世界状态最新一条，目前【尚未向{cp}提过】）。按你真实的脾气与处境消化这件事，"
-                f"把你对身边人/微信群的回应或下一步行动写进 {life_cue}；"
-                f"只有当你真心想拿起手机给手机另一头的{cp}发 QQ 私聊分享或吐槽时才{speak_cue}（对方还不知道这件事和人物身份，用一两句活人口语自然带过背景即可），"
-                f"否则{silent_cue}独自消化，绝不要把对身边人说的话或微信群回复发进 QQ。"
+                f"刚刚你现实生活里新发生了一件事（见上方世界状态最新一条，目前【尚未向{cp}提过】）。你有自己独立的校园日常、室友周祺和朋友圈——"
+                f"大多数日常小波折独自消化或跟身边人聊完就很自然（把现实行动写进 {life_cue} 并{silent_cue}是完全正常的默认选择）；"
+                f"只有当你确实很想拿起手机给手机另一头的{cp}发 QQ 私聊分享或吐槽、且两人关系温度合适时才{speak_cue}（对方还不知道这件事和人物身份，用一两句活人口语自然带过背景即可），"
+                f"绝不要把对身边人说的话或微信群回复发进 QQ。"
                 f"{proactive_compass}"
             )
         else:
@@ -1497,6 +1522,18 @@ class MindCore:
             nb_upd.pop("dominant_tide", None)
         life_intent = _opt_str(raw_out.get("life_intention"))
         aftermath_s = _opt_int(raw_out.get("aftermath_seconds"), min_val=25, max_val=110)
+
+        # Single-direction living slang intake strictly from counterpart inbound turns (NEVER self-echo!)
+        if has_inbound:
+            raw_picked = raw_out.get("picked_up_slang")
+            if isinstance(raw_picked, dict) and str(raw_picked.get("term") or "").strip():
+                record_living_lexicon_entry(
+                    self.store,
+                    term=str(raw_picked.get("term") or "").strip(),
+                    vibe=str(raw_picked.get("vibe") or "").strip(),
+                    source="user",
+                    now=now_cst,
+                )
 
         afterglow: dict[str, Any] | None = None
         raw_ag = raw_out.get("afterglow")

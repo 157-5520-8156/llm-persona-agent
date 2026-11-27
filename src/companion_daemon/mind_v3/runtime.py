@@ -714,6 +714,24 @@ class MindV3Runtime:
         # Wire #4a: Wake MindCore to digest causal external events while awake (gated by Ring 3 OutreachGovernor)
         if ev.causal_weight == "causal":
             nb_now = self.store.load_notebook()
+            has_user_chat = (
+                self.store.has_user_message()
+                if hasattr(self.store, "has_user_message")
+                else True
+            )
+            # Cold-start restraint: when the counterpart has NEVER sent a single message yet
+            # (brand-new unbroken ice with no shared idioculture), let her live her own life
+            # privately rather than dumping personal campus frustrations onto a silent QQ contact.
+            if (
+                not has_user_chat
+                and not bge_spark
+                and not nb_now.idioculture
+                and not (nb_now.dominant_tide or "").strip()
+            ):
+                logger.info(
+                    "Cold-start life privacy: deferred QQ digest for causal world_event until counterpart breaks the ice"
+                )
+                return ev
             wk_kind = "spontaneous_resonance" if bge_spark else "world_event"
             dec = self.governor.evaluate_wakeup(
                 wakeup_kind=wk_kind,
@@ -818,24 +836,32 @@ class MindV3Runtime:
             if woke_at is not None and 0.0 <= (turn_now - woke_at).total_seconds() <= 5400.0:
                 wake_key = f"circadian_wake:{turn_now.date().isoformat()}"
                 if self._claim_organic_dedupe(wake_key, now=turn_now, ttl_hours=18.0):
-                    recent_after_wake = self.store.recent_messages(limit=6)
-                    already_spoke = any(
-                        m.speaker == "self" and m.at >= (woke_at - timedelta(minutes=15))
-                        for m in recent_after_wake
+                    has_user_chat = (
+                        self.store.has_user_message()
+                        if hasattr(self.store, "has_user_message")
+                        else True
                     )
-                    if not already_spoke:
-                        dec_wake = self.governor.evaluate_wakeup(
-                            wakeup_kind="circadian_wake",
-                            now=turn_now,
+                    if not has_user_chat:
+                        logger.info("Cold-start life privacy: skipped circadian_wake before counterpart first message")
+                    else:
+                        recent_after_wake = self.store.recent_messages(limit=6)
+                        already_spoke = any(
+                            m.speaker == "self" and m.at >= (woke_at - timedelta(minutes=15))
+                            for m in recent_after_wake
                         )
-                        if dec_wake.allowed:
-                            await self.run_living_checkin(
-                                now=turn_now,
-                                hint="早上刚醒来，新的一天刚开始。",
+                        if not already_spoke:
+                            dec_wake = self.governor.evaluate_wakeup(
                                 wakeup_kind="circadian_wake",
-                                governor_tier=dec_wake.tier,
+                                now=turn_now,
                             )
-                            return "circadian_wake"
+                            if dec_wake.allowed:
+                                await self.run_living_checkin(
+                                    now=turn_now,
+                                    hint="早上刚醒来，新的一天刚开始。",
+                                    wakeup_kind="circadian_wake",
+                                    governor_tier=dec_wake.tier,
+                                )
+                                return "circadian_wake"
 
         # 2. Prospective countdown triggers (pre-event / post-event; respect unanswered streak & event slot!)
         if hasattr(self.memory, "prospective_trigger_candidates"):

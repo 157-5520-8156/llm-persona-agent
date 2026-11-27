@@ -23,6 +23,7 @@ from typing import Any
 
 from .config import MindV3Config
 from .external_feeds import ExternalFeedsClient
+from .living_lexicon import record_living_lexicon_entry
 from .models import (
     SHANGHAI_TZ,
     EmbodiedState,
@@ -224,13 +225,14 @@ _WORLD_AUTHOR_SYSTEM_PROMPT = """你是沈知栀（Celia Shen）所处的客观�
 2. 尊重角色自主意愿、演化客观后果：若下方提供了她自己刚决定的行动意图（pending_life_intention），优先承接并演进她真的去做了之后客观世界里发生了什么（如路上见闻、店里人多没座或偶遇、买到什么、朋友回复了什么、或顺顺利利完成）；不要无视她的决定继续把她锁在原地。
 3. 独立外部波澜与生活丰富度：即使她没有特意安排，现实世界也按她当下真实人生阶段与所在城市的日间流动自然展开，不围绕聊天对象打转，也绝不把她整天困在同一个房间——在合理时机自然融入本拍偶发提供的生活发散切面，并在适合时产出带 `unknown_boundary` 的 `causal` 事件。
 4. 每次推进更新她的具身状态（location / current_activity / physical_friction / appearance / physical_feel / co_presence），其中 `co_presence` 应随时间真实流动（有时和室友/朋友在一起，有时独自出门或在室友外出后的宿舍安静独处），`appearance` 随新的一天换装、早晚居家睡衣与外出外套自然变化；按需产出 0 或 1 条真实世界事件（也可为 null）：
-   - `causal_weight="ambient"`：低情绪/低因果波澜的普通日常纹理，用 1 句简洁客观事实记录。
-   - `causal_weight="causal"`：不仅指改变外部人物关系/物体/日程/学业实习的事件，**也包括真正让人心里起波澜、碰壁受挫、尴尬出糗、读到刺痛/激起反驳欲的真实豆瓣/知乎内容、或撞见荒诞好笑人间场面的时刻**——写 2~4 句**干脆客观的事实与细节**（不替她写煽情散文总结），并在 `unknown_boundary` 写明客观未知边界。
-   - **严禁单线吸黑洞**：即使存在未决因果线，也不要连续 3 拍只围着同一件校园琐事打转；应让生活多线并行呼吸（例如穿插读完一条真实外部文章、出门见闻或其他熟人动静）。
+   - `causal_weight="ambient"`（正常日常的默认档，占约 65%~75%）：普通上课、食堂吃饭、图书馆看书、刷 B 站/豆瓣、跟室友随口聊两句、出门买咖啡逛街、顺手刷一下投递状态等日常纹理，用 1~2 句简洁客观事实记录——她有自己安安静静的大学生活，不需要每两小时就上演戏剧冲突。
+   - `causal_weight="causal"`（严格克制，仅在真正值得停下来消化或改变现实走向时使用）：明确改变外部人物关系/物体/日程/学业实习结果的关键节点，或真正带来明显受挫、惊喜、荒诞好笑场面或深度触动的一件事——写 2~4 句**干脆客观的事实与细节**（不替她写煽情散文总结），并在 `unknown_boundary` 写明客观未知边界。
+   - **严禁单线吸黑洞**：即使存在未决因果线，也绝不能连续超过 2 拍围着同一件校园/实习琐事打转；应让生活多线并行呼吸（穿插读完一条真实外部文章/B站视频、出门见闻、室友或嘉兴父母书店动静）。
 5. 严禁睡眠结算悖论：如果她正在入睡或 `asleep=true`，绝不能提前写出“一夜安稳/睡了个好觉/一觉到天亮”等醒来后的结算描述；只有在真正醒来的早晨才能结算睡眠。
 6. 人物自由演进：如果生活里自然遇到新的有名字的人（同学、老师、店员、社团熟人等），可直接通过 `npc_updates` 新增，不设出现次数门槛；已有熟人绝不能改写成陌生人。
 7. 如果对方之前提过的线索（world_leads）刚好契合此刻兴致与时间，可自然采纳并在 `consumed_user_lead` 标出；完全不必强行采纳。
 8. 若存在聊天后待承接的核对项（pending_world_checks）或尚未尘埃落定的重大生活线（open_causal_events），后续演进应保持事实连贯并在恰当时机（尤其是角色行动意图主动追问或跨天后）自然推进新进展；若某条旧线已尘埃落定或已被新事件完整承接，将其 `event_id` 列入 `resolved_event_ids`。
+9. 活词采集（可选，宁缺毋滥）：仅当下方【手机后台随手滑到过的内容】里恰好出现了一个 2025-2026 当代大学生自然会用的鲜活口语词/轻量网络热词（且符合21岁江南中文系女生的清淡审美，过滤掉粗俗、油腻、过时烂梗），可顺手写入 `fresh_slang`（仅 1 条，绝大多数时候填 null）。
 
 只输出严格 JSON，结构如下：
 {
@@ -247,8 +249,10 @@ _WORLD_AUTHOR_SYSTEM_PROMPT = """你是沈知栀（Celia Shen）所处的客观�
   "npc_updates": [],
   "consumed_user_lead": null,
   "resolved_pending_checks": [],
-  "resolved_event_ids": []
+  "resolved_event_ids": [],
+  "fresh_slang": null
 }
+若 `fresh_slang` 非 null，格式为：{"term": "鲜活词(2~12字)", "vibe": "极简语感说明(<=16字)"}。
 当 `event` 非 null 时，格式为：
 {
   "causal_weight": "ambient 或 causal",
@@ -474,6 +478,23 @@ def _filter_unconsumed_feed_items(
         if not already_read:
             out.append(item)
     return out
+
+
+def _detect_single_thread_monotony(recent_events: list[WorldEvent]) -> bool:
+    """Return True if the last 2 consecutive causal world events stay stuck on the same storyline thread."""
+    if len(recent_events) < 2:
+        return False
+    a, b = recent_events[-2], recent_events[-1]
+    if a.causal_weight != "causal" or b.causal_weight != "causal":
+        return False
+    ca = re.sub(r"[\s，。！？?!、；：:（）()「」“”\"'·\[\]-]", "", a.summary or "")
+    cb = re.sub(r"[\s，。！？?!、；：:（）()「」“”\"'·\[\]-]", "", b.summary or "")
+    if len(ca) < 8 or len(cb) < 8:
+        return False
+    ba = {ca[i : i + 2] for i in range(len(ca) - 1)}
+    bb = {cb[i : i + 2] for i in range(len(cb) - 1)}
+    overlap = len(ba & bb) / max(1, min(len(ba), len(bb)))
+    return overlap >= 0.20
 
 
 class WorldEngine:
@@ -871,7 +892,7 @@ class WorldEngine:
 
     def _should_run_world_step(self, local: datetime, meta: dict[str, Any]) -> bool:
         eff_minutes = (
-            min(self._world_step_interval_minutes, 45.0)
+            min(self._world_step_interval_minutes, 60.0)
             if self.get_pending_intention()
             else self._world_step_interval_minutes
         )
@@ -940,11 +961,20 @@ class WorldEngine:
             sections.append("\n【对方曾随口安利过的线索（去不去全看自己兴致）】\n" + "\n".join(f"- {ld}" for ld in leads[-5:]))
 
         # 2. Semi-stable recent state & open arcs (deduped newest-per-thread so storylines never rewind!)
-        open_arcs = _select_active_open_arcs(
-            self.store.open_causal_events(limit=12),
-            now=local,
-            limit=3,
-            max_age_days=5.0,
+        recent_evs_24 = self.store.recent_world_events(limit=24)
+        recent_evs = recent_evs_24[-5:]
+        pending_intent = self.get_pending_intention()
+        monotony_pause = (not pending_intent) and _detect_single_thread_monotony(recent_evs)
+
+        open_arcs = (
+            []
+            if monotony_pause
+            else _select_active_open_arcs(
+                self.store.open_causal_events(limit=12),
+                now=local,
+                limit=3,
+                max_age_days=5.0,
+            )
         )
         if open_arcs:
             sections.append(
@@ -956,8 +986,6 @@ class WorldEngine:
                     f"- ({arc.event_id}) [{st}] {arc.summary[:140]}｜未决边界：{arc.unknown_boundary[:80]}"
                 )
 
-        recent_evs_24 = self.store.recent_world_events(limit=24)
-        recent_evs = recent_evs_24[-5:]
         if recent_evs:
             sections.append("\n【最近真实发生的事】")
             for idx, ev in enumerate(recent_evs):
@@ -1021,10 +1049,15 @@ class WorldEngine:
                 f"\n【今日换装提示】新的一天开始了（天气：{emb.weather}），"
                 "请彻底换一套与昨天不同款式和颜色的日常穿搭与发型/随身包（禁止沿用昨天的外套只改围巾）。"
             )
-        pending_intent = self.get_pending_intention()
         if pending_intent:
             sections.append(
                 f"\n【角色自主决定的当前行动意图（务必优先承接并演进现实结果）】\n- {pending_intent}"
+            )
+        elif monotony_pause:
+            sections.append(
+                "\n【防单线黑洞·生活呼吸切换】最近连续两拍都停在同一条琐事线上；她有自己完整丰富的大学日常，"
+                "本拍请自然把镜头切到完全不同的生活维度（如刷到的 B 站/豆瓣/知乎内容、和室友周祺或高中老友群的另一件事、"
+                "嘉兴父母书店近况、或出门去校园/上海街巷买吃的逛一逛），暂停继续死磕同一件旧事，并优先按平静日常（ambient）推进。"
             )
         elif texture_seed is not None:
             sections.append(
@@ -1044,7 +1077,7 @@ class WorldEngine:
                 "\n【空间呼吸提示】近几拍一直待在寝室，此刻是白天/傍晚，请自然安排她走出寝室（食堂、校园、上海街巷、书店、咖啡馆或影院），别一直锁在书桌前。"
             )
 
-        pending = self.get_pending_world_checks()
+        pending = [] if monotony_pause else self.get_pending_world_checks()
         if pending:
             sections.append("\n【聊天后待世界承接/核对的事项】")
             for item in pending:
@@ -1432,11 +1465,34 @@ class WorldEngine:
         resolved_checks = payload.get("resolved_pending_checks")
         if isinstance(resolved_checks, list):
             self._resolve_pending_checks([str(x) for x in resolved_checks])
+        # Auto-expire stale pending_world_checks after 3 untouched world ticks to prevent black-hole loops
+        remaining_checks = self.get_pending_world_checks()
+        if remaining_checks:
+            ticks_seen = int(meta.get("pending_check_ticks") or 0) + 1
+            if ticks_seen >= 3:
+                self.store.save_kv("pending_world_checks", remaining_checks[1:], at=local)
+                meta["pending_check_ticks"] = 0
+            else:
+                meta["pending_check_ticks"] = ticks_seen
+        else:
+            meta["pending_check_ticks"] = 0
+
         resolved_ev_ids = payload.get("resolved_event_ids")
         if isinstance(resolved_ev_ids, list):
             for eid in resolved_ev_ids:
                 if str(eid or "").strip():
                     self.store.resolve_world_event_boundary(str(eid).strip())
+
+        # Single-direction living slang intake from external feeds ONLY (never self-echo!)
+        raw_slang = payload.get("fresh_slang")
+        if isinstance(raw_slang, dict) and str(raw_slang.get("term") or "").strip():
+            record_living_lexicon_entry(
+                self.store,
+                term=str(raw_slang.get("term") or "").strip(),
+                vibe=str(raw_slang.get("vibe") or "").strip(),
+                source="feed",
+                now=local,
+            )
 
         # Commit optional WorldEvent using general causal-weight resolution
         committed_event: WorldEvent | None = None

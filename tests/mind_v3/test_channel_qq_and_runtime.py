@@ -1547,6 +1547,125 @@ async def test_continuation_wait_realworld_arrival_tag_and_deepseek_plain_tags_t
     store.close()
 
 
+@pytest.mark.asyncio
+async def test_cold_start_privacy_unanswered_bge_block_and_living_lexicon_rotation(
+    tmp_path: Path,
+) -> None:
+    """Verify:
+    1. Brand-new DB (0 user messages) keeps causal world_events private instead of cold-ranting on QQ.
+    2. Once she sent an unanswered proactive message, BOTH Tier 3 world_event and Tier 2 BGE echo defer.
+    3. Living lexicon strictly rejects source='self', accepts feed/user, and rotates volatile voice soil
+       with 100% immutable static_prefix.
+    """
+    from dataclasses import replace
+
+    from companion_daemon.mind_v3.living_lexicon import (
+        load_living_lexicon,
+        record_living_lexicon_entry,
+        sample_volatile_voice_soil,
+    )
+    from companion_daemon.mind_v3.memory_river import MemoryRiver
+    from companion_daemon.mind_v3.mind_core import MindCore
+    from companion_daemon.mind_v3.outreach_governor import TIER_AMBIENT_RIPPLE, OutreachGovernor
+
+    cfg = replace(_make_config(tmp_path), mind_output_mode="plain_tags")
+    store = MindV3Store(":memory:")
+    now = datetime(2026, 11, 27, 7, 15, tzinfo=SHANGHAI_TZ)
+
+    # 1. Cold-start (0 user messages): causal world_event stays private (0 MindCore wakeups!)
+    stub_mind = StubMindCore(actions=[MindAction(inner_thought="不应被冷启动唤醒", messages=["不该发"])])
+
+    class _CausalWorld(StubWorldEngine):
+        async def tick(self, *, now: datetime) -> WorldEvent | None:
+            ev = WorldEvent(
+                event_id="we:cold-1",
+                occurred_at=now,
+                causal_weight="causal",
+                summary="出版社寒假实习网申入口突然下线。",
+                unknown_boundary="不确定是否还会重开。",
+            )
+            store.add_world_event(ev)
+            return ev
+
+    rt = MindV3Runtime(
+        cfg,
+        store=store,
+        memory=StubMemoryRiver(),
+        llm=StubLLMClient(),
+        feeds=SimpleNamespace(),
+        world=_CausalWorld(),
+        mind=stub_mind,
+        pacing_enabled=False,
+    )
+    ev = await rt.run_world_tick(now=now)
+    assert ev is not None
+    assert len(stub_mind.calls) == 0  # Stays in her own life until user breaks the ice!
+
+    # 2. After an unanswered proactive outreach, Tier 2 BGE echo AND Tier 3 ambient both defer!
+    store.add_message(ChatMessage(id=None, speaker="user", text="早安呀", at=now - timedelta(hours=12)))
+    store.add_message(ChatMessage(id=None, speaker="self", text="早呀，今早降温了", at=now))
+    gov = OutreachGovernor(store)
+    gov.record_wakeup_outcome(wakeup_kind="world_event", now=now, spoke_qq=True, tier=TIER_AMBIENT_RIPPLE)
+
+    dec_bge = gov.evaluate_wakeup(
+        wakeup_kind="spontaneous_resonance",
+        now=now + timedelta(minutes=45),
+        is_bge_20y_echo=True,
+        has_dominant_tide=False,
+    )
+    assert dec_bge.allowed is False and "unanswered_wait" in dec_bge.reason
+
+    dec_amb_late = gov.evaluate_wakeup(
+        wakeup_kind="world_event",
+        now=now + timedelta(hours=5),
+    )
+    assert dec_amb_late.allowed is False and "unanswered_proactive_wait" in dec_amb_late.reason
+
+    # Counterpart replies -> pressure clears and normal outreach resumes cleanly
+    store.add_message(ChatMessage(id=None, speaker="user", text="哈哈确实冷", at=now + timedelta(hours=5, minutes=1)))
+    gov.on_inbound_message(now + timedelta(hours=5, minutes=1))
+    dec_after_reply = gov.evaluate_wakeup(
+        wakeup_kind="world_event",
+        now=now + timedelta(hours=6, minutes=10),
+    )
+    assert dec_after_reply.allowed is True
+
+    # 3. Living lexicon strictly blocks source='self' & rotates volatile soil with immutable static_prefix
+    assert record_living_lexicon_entry(store, term="好家伙", vibe="自放大词", source="self", now=now) is False
+    assert record_living_lexicon_entry(store, term="已老实", vibe="服软自嘲", source="feed", now=now) is True
+    assert record_living_lexicon_entry(store, term="彻底解放", vibe="考完轻松", source="user", now=now) is True
+    lex = load_living_lexicon(store, now=now)
+    assert [x["term"] for x in lex] == ["已老实", "彻底解放"]
+
+    soil_1 = sample_volatile_voice_soil(store, now_cst=now, wakeup_kind="inbound_qq", current_mood="挺轻松")
+    soil_2 = sample_volatile_voice_soil(store, now_cst=now, wakeup_kind="inbound_qq", current_mood="挺轻松")
+    assert "已老实" in soil_1 or "彻底解放" in soil_1
+    assert soil_1 != soil_2  # Rotates across consecutive turns!
+
+    river = MemoryRiver(cfg, store)
+    mind = MindCore(cfg, store, river, StubLLMClient())  # type: ignore[arg-type]
+    prefix_before = mind.static_prefix
+    p1 = await mind._build_sensory_prompt(
+        now_cst=now,
+        wakeup_kind="inbound_qq",
+        world_block="天气阴",
+        qq_feed_block="[07:15] 对方: 哈喽",
+        query_hint="哈喽",
+    )
+    p2 = await mind._build_sensory_prompt(
+        now_cst=now + timedelta(minutes=1),
+        wakeup_kind="inbound_qq",
+        world_block="天气阴",
+        qq_feed_block="[07:16] 对方: 吃早饭没",
+        query_hint="吃早饭没",
+    )
+    assert mind.static_prefix == prefix_before  # 100% KV-cache immutable!
+    assert "自然语感底色" in p1 or "松弛语感底色" in p1
+    assert p1 != p2
+    store.close()
+
+
+
 
 
 

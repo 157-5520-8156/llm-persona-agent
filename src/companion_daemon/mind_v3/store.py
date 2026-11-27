@@ -233,6 +233,14 @@ class MindV3Store:
                 return None
             return to_shanghai(r[0])
 
+    def has_user_message(self) -> bool:
+        """Return True if the counterpart has sent at least one message in this conversation."""
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT 1 FROM messages WHERE speaker='user' LIMIT 1"
+            ).fetchone()
+            return r is not None
+
     def message_exists_by_platform_id(self, platform_msg_id: str) -> bool:
         if not platform_msg_id:
             return False

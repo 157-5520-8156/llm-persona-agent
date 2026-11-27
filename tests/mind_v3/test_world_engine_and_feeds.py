@@ -794,3 +794,62 @@ async def test_world_step_cache_ordering_90m_cadence_intention_fastpath_and_feed
     store.close()
 
 
+@pytest.mark.asyncio
+async def test_world_single_thread_monotony_break_and_feed_fresh_slang_intake() -> None:
+    """Verify two consecutive same-thread world events trigger anti-black-hole breathing switch,
+    and WorldEngine records valid feed-sourced fresh_slang into living_lexicon."""
+    from companion_daemon.mind_v3.living_lexicon import load_living_lexicon
+    from companion_daemon.mind_v3.world_engine import _detect_single_thread_monotony
+
+    store = MindV3Store(":memory:")
+    cfg = _make_config()
+    t0 = datetime(2026, 11, 27, 8, 0, tzinfo=SHANGHAI_TZ)
+    ev1 = WorldEvent(
+        event_id="we:mono-1",
+        occurred_at=t0,
+        causal_weight="causal",
+        summary="早上刷新出版社寒假实习网申页面发现招聘入口整条下线，学院群说名额大多走了内推。",
+        unknown_boundary="不清楚另一个同类岗位能不能补交推荐信。",
+    )
+    ev2 = WorldEvent(
+        event_id="we:mono-2",
+        occurred_at=t0 + timedelta(hours=2),
+        causal_weight="causal",
+        summary="课间再翻同平台那个出版社寒假实习岗位详情页，发现推荐信备注一会儿有一会儿没。",
+        unknown_boundary="还不确定教务调课后每周三天能不能排开。",
+    )
+    store.add_world_event(ev1)
+    store.add_world_event(ev2)
+    assert _detect_single_thread_monotony([ev1, ev2]) is True
+
+    stub_llm = _StubLLM(
+        [
+            {
+                "embodied_update": {
+                    "location": "华东师大二食堂外梧桐道",
+                    "current_activity": "和周祺吃完午饭逛去便利店买热乌龙",
+                },
+                "event": {
+                    "causal_weight": "ambient",
+                    "summary": "中午刷到一条B站猫猫翻车合集笑出声，顺路去罗森买了杯热桂花乌龙。",
+                    "unknown_boundary": "",
+                },
+                "fresh_slang": {"term": "草台班子", "vibe": "调侃混乱流程的小幽默"},
+            }
+        ]
+    )
+    engine = WorldEngine(cfg, store, llm=stub_llm)
+    engine.async_reconcile_from_speech(note="出版社岗位推荐信能不能补交", at=t0)
+    ev3 = await engine.tick(now=t0 + timedelta(hours=4))
+    assert ev3 is not None and ev3.causal_weight == "ambient"
+    prompt3 = stub_llm.calls[0]["user_prompt"]
+    assert "防单线黑洞·生活呼吸切换" in prompt3
+    assert "尚未尘埃落定的重大生活线" not in prompt3
+    assert "聊天后待世界承接/核对的事项" not in prompt3
+
+    lex = load_living_lexicon(store, now=t0 + timedelta(hours=4))
+    assert any(x["term"] == "草台班子" and x["source"] == "feed" for x in lex)
+    store.close()
+
+
+

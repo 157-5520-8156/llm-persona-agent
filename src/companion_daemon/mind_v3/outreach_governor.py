@@ -230,25 +230,35 @@ class OutreachGovernor:
 
         # Tier 3: Routine ambient life ripples (strictest restraint to avoid chatter & wasted tokens)
         if tier == TIER_AMBIENT_RIPPLE:
+            last_pro = to_shanghai(state.get("last_proactive_spoke_at"))
+            # Never stack another ambient proactive outreach while a previous proactive outreach
+            # is still waiting on a reply from the counterpart (she has her own life to live!).
+            if (
+                unanswered_rounds >= 1
+                and last_pro is not None
+                and (_last_user is None or last_pro >= _last_user)
+            ):
+                return _decide(False, f"ambient_unanswered_proactive_wait:{unanswered_rounds}")
             if eff_p >= 0.70:
                 return _decide(False, f"ambient_pressure_high:{eff_p:.2f}")
-            # Require >= 60m breathing space after the latest QQ message or proactive spoke turn
-            # (skip on empty conversation so brand-new/offline unit tests stay clean).
-            last_activity_candidates: list[datetime] = []
-            if recent:
-                last_activity_candidates.append(recent[-1].at.astimezone(SHANGHAI_TZ))
-            last_pro = to_shanghai(state.get("last_proactive_spoke_at"))
+            # Require >= 180m breathing space after an earlier proactive outreach, and >= 60m after
+            # the latest regular chat message (skip on empty conversation so unit tests stay clean).
             if last_pro is not None:
-                last_activity_candidates.append(last_pro)
-            if last_activity_candidates:
-                latest_act = max(last_activity_candidates)
-                mins_since = (now_cst - latest_act).total_seconds() / 60.0
+                pro_gap_m = (now_cst - last_pro).total_seconds() / 60.0
+                if 0.0 <= pro_gap_m < 180.0:
+                    return _decide(False, f"ambient_proactive_gap:{pro_gap_m:.1f}m")
+            if recent:
+                mins_since = (now_cst - recent[-1].at.astimezone(SHANGHAI_TZ)).total_seconds() / 60.0
                 if 0.0 <= mins_since < 60.0:
                     return _decide(False, f"ambient_recent_chat_gap:{mins_since:.1f}m")
             return _decide(True, "tier3_ambient_clear")
 
         # Tier 2: High salience (BGE 20y strong echo / irreversible major event / surfaced dominant_tide)
         if tier == TIER_HIGH_SALIENCE:
+            # Never punch through a pending unanswered message with a BGE echo / life ripple
+            # unless an authentic surfaced dominant_tide is actively driving emotional urgency.
+            if unanswered_rounds >= 1 and not has_dominant_tide:
+                return _decide(False, f"high_salience_unanswered_wait:{unanswered_rounds}")
             if eff_p >= 1.80:
                 return _decide(False, f"high_salience_pressure_cap:{eff_p:.2f}")
             return _decide(True, "tier2_high_salience_clear")
