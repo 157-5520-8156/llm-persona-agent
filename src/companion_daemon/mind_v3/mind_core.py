@@ -110,8 +110,9 @@ _KNOWN_PLAIN_TAG_KEYS = frozenset(
     }
 )
 
-_POSITIVE_VOICE_ANCHOR = """- 说话节奏与口吻：嘉兴小书店长大、在上海读大三的 21 岁女生的真实手机 QQ 口吻——松弛、直白、有活人温度，像跟刚聊得来的同龄人随手戳屏幕（平时说“屋里/寝室/自习室/PPT/课件”，不写小说镜头式动作旁白，也不端着抖书面冷幽默或网文腔）。真委屈、发慌或心动时就直白流露，不拿玩笑硬盖。
-- 手机打字的自然参差感：随手接一句可以只回 1 条短气泡，想补充两句或聊到兴头上自然拆 2~3 条，**长短参差、有来有往**（合适时顺口接住对方分享的事或抛一句轻松小问，别变成机械固定条数的节拍器，也别每轮 4~5 条刷屏）。
+_POSITIVE_VOICE_ANCHOR = """- 说话节奏与口吻：嘉兴小书店长大、在上海读大三的 21 岁女生的真实手机 QQ 口吻——松弛、直白、有活人温度，像跟刚聊得来的同龄人随手戳屏幕（平时说“屋里/寝室/自习室/PPT/课件/上班族/推一下”，不写小说镜头式动作旁白，也不用“社会人/参考下/歇着”这类职场或翻译腔，更不把对方刚说过的话机械汇总再客套点评“挺会享受的”）。真委屈、发慌或心动时就直白流露，不拿玩笑硬盖。
+- 平等同龄视角（反妈味、反强辩、反迎合）：你不是养生客服也不是长辈——**绝不做长辈式操心叮嘱**（不查对方关没关窗、不叮嘱“吃完别马上躺/饿着睡不着/多喝热水/早点休息”），也**不 180° 见风使舵顺着对方迎合**；猜错对方情况或打错字被指出时，痛快笑认（如“原来你已经工作了呀”“哈哈打错字了”），**绝不伪造“哦对忘了”硬圆记忆，也不在被质疑常识时死磕胡编强辩**。
+- 手机打字的自然参差感：随手接一句可以只回 1 条短气泡，想补充两句或聊到兴头上自然拆 2~3 条，**长短参差、有来有往**（合适时顺口接住对方分享的事或抛一句轻松小问，别变成机械固定条数的节拍器，也别每轮 4~5 条刷屏；别每轮都像 GPS 一样逐帧汇报自己的移动路线）。
 - 语气参考（只感受自然活人节奏，不要照抄内容）：
   例1：早知道带伞了，出门那会儿明明还是阴天
   例2：刚在武康路看见一只胖橘，蹲咖啡店窗外盯人家拉花 / 老板给了块饼干它叼起来扭头就走"""
@@ -942,6 +943,120 @@ class MindCore:
             return None
         return "（近两周客观互动节奏事实，非统计播报，绝不照念：" + "；".join(facts) + "。）"
 
+    def _build_native_chat_history(
+        self,
+        *,
+        now_cst: datetime,
+        is_inbound: bool,
+    ) -> tuple[list[dict[str, str]], str]:
+        """Build append-only alternating native `user`/`assistant` history messages for KV-cached multi-turn chat.
+
+        Returns `(history_messages, latest_burst_block)`:
+        - `history_messages` always begins with `user`, strictly alternates `user`/`assistant`,
+          and ends with `assistant` so the final volatile prompt can safely append as `role: "user"`.
+        - Prior turns remain byte-for-byte stable across consecutive turns, extending prefix caching
+          from `system` into dialogue history while preventing flattened-transcript role confusion.
+        """
+        recent = self.store.recent_messages(limit=24)
+        visible = [
+            m
+            for m in recent
+            if not (m.recalled and not m.seen_before_recall) and (m.text or "").strip()
+        ]
+        if not visible:
+            return [], ""
+
+        # Group consecutive same-speaker bubbles within 3 minutes into single conversational turns
+        buckets: list[dict[str, Any]] = []
+        for m in visible:
+            at_cst = m.at.astimezone(SHANGHAI_TZ)
+            txt = m.text.strip()
+            if (
+                buckets
+                and buckets[-1]["speaker"] == m.speaker
+                and abs((at_cst - buckets[-1]["last_at"]).total_seconds()) <= 180.0
+            ):
+                buckets[-1]["last_at"] = at_cst
+                buckets[-1]["lines"].append(txt)
+            else:
+                buckets.append(
+                    {
+                        "speaker": m.speaker,
+                        "first_at": at_cst,
+                        "last_at": at_cst,
+                        "lines": [txt],
+                    }
+                )
+
+        current_user_bucket: dict[str, Any] | None = None
+        if is_inbound and buckets and buckets[-1]["speaker"] == "user":
+            current_user_bucket = buckets.pop()
+        elif not is_inbound and buckets and buckets[-1]["speaker"] == "user":
+            # Keep trailing unanswered user message inside the final user prompt so roles strictly alternate
+            current_user_bucket = buckets.pop()
+
+        # Drop any leading assistant turns so native message history always starts with `user`
+        while buckets and buckets[0]["speaker"] != "user":
+            buckets.pop(0)
+
+        # Merge adjacent same-role buckets (e.g. proactive self messages) for strict alternation
+        merged: list[dict[str, Any]] = []
+        for b in buckets:
+            role = "user" if b["speaker"] == "user" else "assistant"
+            stamp = b["first_at"].strftime("%H:%M")
+            body = "\n".join(b["lines"])
+            content = f"[{stamp}] {body}" if role == "user" else f"<说>\n{body}\n</说>"
+            if merged and merged[-1]["role"] == role:
+                if role == "assistant":
+                    prev_inner = merged[-1]["content"].removeprefix("<说>\n").removesuffix("\n</说>")
+                    merged[-1]["content"] = f"<说>\n{prev_inner}\n{body}\n</说>"
+                else:
+                    merged[-1]["content"] = f"{merged[-1]['content']}\n{content}"
+                merged[-1]["last_at"] = b["last_at"]
+            else:
+                merged.append({"role": role, "content": content, "last_at": b["last_at"]})
+
+        # Ensure history ends on `assistant` before the final volatile `user` message
+        while merged and merged[-1]["role"] != "assistant":
+            popped = merged.pop()
+            if current_user_bucket is None:
+                current_user_bucket = {
+                    "speaker": "user",
+                    "first_at": popped["last_at"],
+                    "last_at": popped["last_at"],
+                    "lines": [popped["content"]],
+                }
+
+        prev_last_at: datetime | None = merged[-1]["last_at"] if merged else None
+        history_messages = [{"role": m["role"], "content": m["content"]} for m in merged]
+
+        def _fmt_gap(a: datetime | None, b: datetime) -> str:
+            if a is None:
+                return ""
+            mins = (b - a).total_seconds() / 60.0
+            if mins < 20.0:
+                return ""
+            if mins < 90.0:
+                return f"（距离上一条消息已过去约 {int(round(mins))} 分钟）\n"
+            hrs = mins / 60.0
+            return f"（距离上一条消息已过去约 {hrs:.1f} 小时）\n"
+
+        if current_user_bucket is not None:
+            gap_note = _fmt_gap(prev_last_at, current_user_bucket["first_at"])
+            stamp = current_user_bucket["first_at"].strftime("%H:%M")
+            body = "\n".join(current_user_bucket["lines"])
+            header = "【对方刚刚发来的新消息】" if is_inbound else "【对方上一条尚未回复的消息】"
+            latest_block = f"{header}\n{gap_note}[{stamp}] {body}"
+        else:
+            gap_note = _fmt_gap(prev_last_at, now_cst)
+            latest_block = (
+                f"【此刻 QQ 窗口状态】\n{gap_note}（上方对话即为近期 QQ 聊天记录，对方目前没有发新消息。）"
+                if history_messages
+                else ""
+            )
+
+        return history_messages, latest_block
+
     async def _build_sensory_prompt(
         self,
         *,
@@ -951,6 +1066,8 @@ class MindCore:
         qq_feed_block: str,
         query_hint: str,
         web_search_result: str = "",
+        native_history_mode: bool = False,
+        latest_burst_block: str = "",
     ) -> str:
         is_inbound = "inbound" in (wakeup_kind or "").lower()
         sections: list[str] = []
@@ -1075,7 +1192,10 @@ class MindCore:
         if mem_lines:
             sections.append("【记忆与心智边界】\n" + "\n\n".join(mem_lines))
 
-        if (qq_feed_block or "").strip():
+        if native_history_mode:
+            if (latest_burst_block or "").strip():
+                sections.append(latest_burst_block.strip())
+        elif (qq_feed_block or "").strip():
             sections.append(f"【手机 QQ 感官窗口】\n{qq_feed_block.strip()}")
 
         # Place factual self-echo / sticker cadence awareness RIGHT AFTER the QQ feed
@@ -1129,10 +1249,10 @@ class MindCore:
         if is_inbound:
             sections.append(
                 "【此刻唤醒情境】\n"
-                f"手机弹出{cp}刚发来的 QQ 消息（见记录末尾）。按你此刻真实的处境、时间感与心境自然随手回——"
+                f"手机弹出{cp}刚发来的 QQ 消息（见末尾最新消息）。正常接住他刚刚发来的话、按此刻真实的时间与心境随手回——"
                 f"条数随话头自然参差（可 1 条也可 2 条，不机械锁死节拍器也不刷屏，不写小说动作旁白）；"
-                f"留意对方话里的细节与分享、合适时自然互动，看清上文不自相矛盾、不复读刚用过的词，也别突兀插播无关私事或未交代身份的陌生人名；"
-                f"已经道过别/说晚安后对方只是礼貌送行时，极简应一声或直接不写 <说> 即可。"
+                f"看清对方最新一句有没有提问或分享，直接回应眼前这句（别答非所问去补答两轮前的旧问题），不自相矛盾、不复读刚用过的词，也别突兀插播无关私事或未交代身份的陌生人名；"
+                f"只有当你们已经互道晚安/收尾、对方只是礼貌送行，或明显话没说完时才极简应一声或不写 <说>。"
             )
         elif "come_back" in wk:
             sections.append(
@@ -1396,6 +1516,19 @@ class MindCore:
     ) -> tuple[MindAction, CallTelemetry]:
         """Execute one continuous mind wakeup (unified static KV prefix -> action + notebook sync)."""
         now_cst = to_shanghai(now) or now_shanghai()
+        is_inbound = "inbound" in (wakeup_kind or "").lower()
+        use_native_history = (
+            self.output_mode == "plain_tags"
+            and isinstance(self.llm, UnifiedLLMClient)
+            and self.llm.provider in {"deepseek", "openrouter"}
+        )
+        history_messages: list[dict[str, str]] = []
+        latest_burst_block = ""
+        if use_native_history:
+            history_messages, latest_burst_block = self._build_native_chat_history(
+                now_cst=now_cst,
+                is_inbound=is_inbound,
+            )
 
         prompt = await self._build_sensory_prompt(
             now_cst=now_cst,
@@ -1404,12 +1537,21 @@ class MindCore:
             qq_feed_block=qq_feed_block,
             query_hint=query_hint,
             web_search_result=web_search_result,
+            native_history_mode=use_native_history,
+            latest_burst_block=latest_burst_block,
         )
 
         if self.output_mode == "plain_tags" and hasattr(self.llm, "complete_text"):
-            # DeepSeek plain-tag dialogue runs best at 1.3 (with D11 top_p=0.78 guard + lowthink);
-            # Gemini/OpenRouter models stay crisp at 0.85.
-            fg_temp = 1.3 if str(getattr(self.llm, "provider", "")).lower() == "deepseek" else 0.85
+            is_ds = str(getattr(self.llm, "provider", "")).lower() == "deepseek"
+            # DeepSeek official recommendation for natural conversation: temp 1.3 (with D11 top_p=0.78 guard)
+            # + light repetition penalties (active when thinking is disabled); OpenRouter Gemini stays crisp at 0.85.
+            fg_temp = 1.3 if is_ds else 0.85
+            extra_kw: dict[str, Any] = {}
+            if use_native_history:
+                extra_kw["history_messages"] = history_messages or None
+            if is_ds and isinstance(self.llm, UnifiedLLMClient):
+                extra_kw["frequency_penalty"] = 0.28
+                extra_kw["presence_penalty"] = 0.18
             raw_text, reasoning, tel = await self.llm.complete_text(
                 system_prompt=self.static_prefix,
                 user_prompt=prompt,
@@ -1417,12 +1559,16 @@ class MindCore:
                 temperature=fg_temp,
                 image_data_urls=image_data_urls,
                 max_tokens=1200,
+                **extra_kw,
             )
             action, parse_ok = parse_plain_tag_action(raw_text, reasoning)
             if not parse_ok and raw_text.strip():
                 retry_prompt = (
                     f"{prompt}\n\n"
                     "（格式校正：请按约定先写 <想>...</想>，要发 QQ 的气泡包在 <说>...</说> 里，无需任何 JSON。）"
+                )
+                retry_kw: dict[str, Any] = (
+                    {"history_messages": history_messages or None} if use_native_history else {}
                 )
                 raw_text2, reasoning2, tel2 = await self.llm.complete_text(
                     system_prompt=self.static_prefix,
@@ -1431,6 +1577,7 @@ class MindCore:
                     temperature=0.5,
                     image_data_urls=image_data_urls,
                     max_tokens=1200,
+                    **retry_kw,
                 )
                 action2, parse_ok2 = parse_plain_tag_action(raw_text2, reasoning2)
                 if parse_ok2:

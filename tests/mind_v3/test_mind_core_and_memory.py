@@ -956,13 +956,32 @@ def test_plain_tag_parser_strict_isolation_and_tolerance() -> None:
     assert "周祺约吃黄鱼面" in act2.inner_thought
     assert act2.life_intention == "答应周祺去吃黄鱼面"
 
-    # 3. build_openrouter_payload respects json_mode and disable_reasoning flags
+    # 3. build_openrouter_payload & build_deepseek_payload multi-turn + disabled-thinking + penalties
     p_plain = build_openrouter_payload(model="google/gemini-3.5-flash-lite", system_prompt="s", user_prompt="u", temperature=0.85, json_mode=False)
     p_json = build_openrouter_payload(model="google/gemini-3.5-flash-lite", system_prompt="s", user_prompt="u", temperature=0.3, json_mode=True)
     p_no_think = build_openrouter_payload(model="qwen/qwen3.7-plus", system_prompt="s", user_prompt="u", temperature=0.85, json_mode=False, disable_reasoning=True)
     assert "response_format" not in p_plain
     assert p_json["response_format"] == {"type": "json_object"}
     assert p_no_think["reasoning"] == {"enabled": False}
+
+    hist = [{"role": "user", "content": "[15:10] 哈喽"}, {"role": "assistant", "content": "<说>\n哈喽\n</说>"}]
+    p_ds_off = build_deepseek_payload(
+        model="deepseek-flash",
+        system_prompt="sys",
+        user_prompt="now",
+        temperature=1.25,
+        reasoning_effort="disabled",
+        json_mode=False,
+        history_messages=hist,
+        frequency_penalty=0.28,
+        presence_penalty=0.18,
+    )
+    assert p_ds_off["thinking"] == {"type": "disabled"}
+    assert p_ds_off["frequency_penalty"] == 0.28
+    assert p_ds_off["presence_penalty"] == 0.18
+    assert [m["role"] for m in p_ds_off["messages"]] == ["system", "user", "assistant", "user"]
+    assert estimate_cost_cny("deepseek-v4-pro", prompt_tokens=10000, cache_hit_tokens=8000, completion_tokens=200) > 0
+    assert estimate_cost_cny("deepseek-flash", prompt_tokens=10000, cache_hit_tokens=8000, completion_tokens=200) > 0
 
 
 @pytest.mark.asyncio

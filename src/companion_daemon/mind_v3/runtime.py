@@ -115,6 +115,21 @@ class MindV3Runtime:
                 self.config, store=self.store, provider_override="deepseek"
             )
             self._owns_background_llm = True
+        elif (
+            owns_default_llm
+            and self.config.primary_provider == "deepseek"
+            and "pro" in (self.config.deepseek_model or "").lower()
+            and bool(self.config.deepseek_api_key)
+        ):
+            from dataclasses import replace as _dc_replace
+
+            from .llm_client import UnifiedLLMClient
+
+            bg_cfg = _dc_replace(self.config, deepseek_model="deepseek-flash")
+            self.background_llm = UnifiedLLMClient(
+                bg_cfg, store=self.store, provider_override="deepseek"
+            )
+            self._owns_background_llm = True
         else:
             self.background_llm = self.llm
             self._owns_background_llm = False

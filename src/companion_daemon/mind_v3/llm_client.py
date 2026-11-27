@@ -45,8 +45,14 @@ def estimate_cost_cny(
     miss = max(0, pt - hit)
     ct = max(0, int(completion_tokens))
     m = (model or "").lower()
+    if "deepseek-v4-pro" in m or "deepseek-pro" in m:
+        # DeepSeek-V4-Pro official CNY/1M (blended 75% off-peak 0.15/4.5/13.5 + 25% peak 0.30/9.0/27.0)
+        return (hit * 0.1875 + miss * 5.625 + ct * 16.875) / 1_000_000.0
+    if "deepseek-flash" in m or "deepseek-v4.1-flash" in m:
+        # DeepSeek-V4.1-Flash official CNY/1M (blended 75% off-peak 0.02/1.0/4.0 + 25% peak 0.04/2.0/8.0)
+        return (hit * 0.025 + miss * 1.25 + ct * 5.0) / 1_000_000.0
     if "deepseek" in m:
-        # DeepSeek official: cache hit ¥0.2/M, cache miss ¥2.0/M, output ¥3.0/M
+        # DeepSeek legacy/deepseek-chat benchmark rate: cache hit ¥0.2/M, cache miss ¥2.0/M, output ¥3.0/M
         return (hit * 0.2 + miss * 2.0 + ct * 3.0) / 1_000_000.0
     if "gemini-3.5-flash-lite" in m:
         # OpenRouter Google Gemini 3.5 Flash-Lite: $0.03/M cached, $0.30/M miss, $2.50/M out @ 7.25
@@ -101,6 +107,9 @@ def build_openrouter_payload(
     json_mode: bool = False,
     enable_prompt_cache: bool = True,
     disable_reasoning: bool = False,
+    history_messages: list[dict[str, Any]] | None = None,
+    frequency_penalty: float | None = None,
+    presence_penalty: float | None = None,
 ) -> dict[str, Any]:
     """Build OpenRouter OpenAI-compatible payload with explicit ephemeral prompt caching & multimodal support."""
     eff_temp = max(0.0, float(temperature))
@@ -109,19 +118,26 @@ def build_openrouter_payload(
         if enable_prompt_cache and system_prompt
         else system_prompt
     )
+    msgs: list[dict[str, Any]] = [{"role": "system", "content": sys_content}]
+    if history_messages:
+        msgs.extend(history_messages)
+    msgs.append(
+        {
+            "role": "user",
+            "content": build_openai_user_content(user_prompt, image_data_urls),
+        }
+    )
     payload: dict[str, Any] = {
         "model": model,
-        "messages": [
-            {"role": "system", "content": sys_content},
-            {
-                "role": "user",
-                "content": build_openai_user_content(user_prompt, image_data_urls),
-            },
-        ],
+        "messages": msgs,
         "temperature": eff_temp,
         "top_p": _resolve_top_p(eff_temp),
         "max_tokens": max(64, int(max_tokens)),
     }
+    if frequency_penalty is not None:
+        payload["frequency_penalty"] = float(frequency_penalty)
+    if presence_penalty is not None:
+        payload["presence_penalty"] = float(presence_penalty)
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
     if disable_reasoning:
@@ -139,30 +155,44 @@ def build_deepseek_payload(
     max_tokens: int = 1500,
     reasoning_effort: str = "",
     json_mode: bool = True,
+    history_messages: list[dict[str, Any]] | None = None,
+    frequency_penalty: float | None = None,
+    presence_penalty: float | None = None,
 ) -> dict[str, Any]:
-    """Build DeepSeek OpenAI-compatible request payload with D11 top_p guard & optional lowthink."""
+    """Build DeepSeek OpenAI-compatible request payload with D11 top_p guard, native multi-turn & thinking control."""
     eff_temp = max(0.0, float(temperature))
     effort = (reasoning_effort or "").strip().lower()
     use_think = effort in {"low", "medium", "high"}
+    disable_think = effort in {"none", "off", "disabled"}
     eff_max_tokens = max(64, int(max_tokens)) + (700 if use_think else 0)
+    msgs: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+    if history_messages:
+        msgs.extend(history_messages)
+    msgs.append(
+        {
+            "role": "user",
+            "content": build_openai_user_content(user_prompt, image_data_urls),
+        }
+    )
     payload: dict[str, Any] = {
         "model": model,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {
-                "role": "user",
-                "content": build_openai_user_content(user_prompt, image_data_urls),
-            },
-        ],
+        "messages": msgs,
         "temperature": eff_temp,
         "top_p": _resolve_top_p(eff_temp),
         "max_tokens": eff_max_tokens,
     }
+    if not use_think:
+        if frequency_penalty is not None:
+            payload["frequency_penalty"] = float(frequency_penalty)
+        if presence_penalty is not None:
+            payload["presence_penalty"] = float(presence_penalty)
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
     if use_think:
         payload["thinking"] = {"type": "enabled"}
         payload["reasoning_effort"] = effort
+    elif disable_think:
+        payload["thinking"] = {"type": "disabled"}
     return payload
 
 
@@ -329,6 +359,9 @@ class UnifiedLLMClient:
         temperature: float = 0.85,
         image_data_urls: list[str] | None = None,
         max_tokens: int = 1200,
+        history_messages: list[dict[str, Any]] | None = None,
+        frequency_penalty: float | None = None,
+        presence_penalty: float | None = None,
     ) -> tuple[str, str, CallTelemetry]:
         """Complete a free-text (non-JSON) multimodal LLM call with prompt caching and exact telemetry."""
         t0 = time.perf_counter()
@@ -350,7 +383,7 @@ class UnifiedLLMClient:
                 and "consolidation" not in purpose
                 and "bookkeeper" not in purpose
             )
-            if is_mind_turn and raw_eff in {"low", "medium", "high"}:
+            if is_mind_turn and raw_eff in {"low", "medium", "high", "none", "off", "disabled"}:
                 ds_effort = raw_eff
 
         try:
@@ -366,6 +399,9 @@ class UnifiedLLMClient:
                     json_mode=False,
                     enable_prompt_cache=True,
                     disable_reasoning=True,
+                    history_messages=history_messages,
+                    frequency_penalty=frequency_penalty,
+                    presence_penalty=presence_penalty,
                 )
                 resp = await self._post_http(self._openrouter_endpoint, payload)
                 if resp.status_code == 400 and "reasoning" in (resp.text or "").lower():
@@ -396,6 +432,9 @@ class UnifiedLLMClient:
                     max_tokens=max_tokens,
                     reasoning_effort=ds_effort,
                     json_mode=False,
+                    history_messages=history_messages,
+                    frequency_penalty=frequency_penalty,
+                    presence_penalty=presence_penalty,
                 )
                 resp = await self._post_http(self._deepseek_endpoint, payload)
                 resp.raise_for_status()
@@ -504,8 +543,9 @@ class UnifiedLLMClient:
         err = ""
         raw = ""
 
-        # Enable DeepSeek lowthink for MindCore dialogue/reflection turns (reduces AI-ism at +~120 reasoning tokens),
-        # while keeping Cold-Writer background JSON jobs (bookkeeper, consolidation, world_engine) fast without thinking.
+        # Enable DeepSeek lowthink for MindCore dialogue/reflection turns when configured,
+        # while explicitly disabling thinking on Cold-Writer background JSON jobs (bookkeeper,
+        # consolidation, world_engine) for DeepSeek V4 endpoints that otherwise default to thinking ON.
         ds_effort = ""
         if self.provider == "deepseek":
             raw_eff = str(getattr(self.config, "deepseek_reasoning_effort", "low") or "").strip().lower()
@@ -516,6 +556,10 @@ class UnifiedLLMClient:
             )
             if is_mind_turn and raw_eff in {"low", "medium", "high"}:
                 ds_effort = raw_eff
+            elif (not is_mind_turn) and any(
+                k in (self.model or "").lower() for k in ("deepseek-flash", "deepseek-v4")
+            ):
+                ds_effort = "disabled"
 
         try:
             if self.provider == "deepseek":

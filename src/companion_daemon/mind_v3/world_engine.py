@@ -574,6 +574,32 @@ class WorldEngine:
             if embodied.asleep:
                 embodied.asleep = False
                 meta.pop("sleep_started_at", None)
+            prev_stale = (
+                embodied.updated_at is not None
+                and (local - embodied.updated_at.astimezone(SHANGHAI_TZ)).total_seconds() >= 3600.0
+            )
+            moving_keywords = (
+                "回寝室", "回宿舍", "去图书馆", "去食堂", "出门", "回学校",
+                "去教室", "去便利店", "去超市", "去洗澡", "洗漱", "在路上",
+            )
+            is_moving = any(k in clean for k in moving_keywords)
+            if prev_stale or is_moving:
+                # Never stamp a brand-new `updated_at` onto stale 2-hour-old co_presence / friction!
+                embodied.co_presence = ""
+                embodied.physical_friction = ""
+                if prev_stale:
+                    embodied.physical_feel = "状态自然"
+                if any(k in clean for k in ("回寝室", "回宿舍", "洗漱", "去洗澡")):
+                    embodied.location = "华东师大闵行校区·宿舍/回寝途中"
+                elif "图书馆" in clean:
+                    embodied.location = "华东师大闵行校区·图书馆"
+                elif "食堂" in clean:
+                    embodied.location = "华东师大闵行校区·食堂"
+                elif is_moving:
+                    embodied.location = "华东师大闵行校区·校园途中"
+            if embodied.updated_at is not None:
+                elapsed_h = max(0.0, (local - embodied.updated_at.astimezone(SHANGHAI_TZ)).total_seconds() / 3600.0)
+                embodied.awake_hours = round(min(24.0, embodied.awake_hours + elapsed_h), 2)
             embodied.current_activity = clean[:80]
             self.store.save_kv("pending_life_intention", clean[:120], at=local)
 
@@ -1561,28 +1587,39 @@ class WorldEngine:
         daypart = _daypart_zh(local.hour)
 
         e = self.load_embodied()
-        env_line = f"{e.weather}；{e.co_presence}" if e.co_presence else e.weather
+        stale_min = (
+            max(0.0, (local - e.updated_at.astimezone(SHANGHAI_TZ)).total_seconds() / 60.0)
+            if e.updated_at is not None
+            else 0.0
+        )
+        is_stale_scene = (not e.asleep) and (e.updated_at is not None) and (stale_min >= 75.0)
+        live_awake_hours = e.awake_hours + (stale_min / 60.0 if (not e.asleep and e.updated_at is not None) else 0.0)
+
         if e.asleep:
             status_clause = "睡眠中（尚未醒来）"
         else:
-            status_clause = f"清醒，已醒约 {_format_awake_hours(e.awake_hours)} 小时"
+            status_clause = f"清醒，已醒约 {_format_awake_hours(live_awake_hours)} 小时"
 
         bio = compute_biographical_stage(local)
         horizon = self.load_macro_horizon()
-        # Guard against stale embodied snapshots (e.g. a 17:21 canteen meal shown verbatim at 19:41)
-        # so the character never acts out a 2-hour-old dinner or walk as happening right this second.
-        loc_act_line = f"地点与活动：{e.location}｜{e.current_activity}"
-        if (not e.asleep) and e.updated_at is not None:
-            stale_min = (local - e.updated_at.astimezone(SHANGHAI_TZ)).total_seconds() / 60.0
-            if stale_min >= 75.0:
-                prev_hm = e.updated_at.astimezone(SHANGHAI_TZ).strftime("%H:%M")
-                h_ago = round(stale_min / 60.0, 1)
-                h_str = str(int(h_ago)) if h_ago.is_integer() else f"{h_ago:.1f}"
-                loc_act_line = (
-                    f"上一次地点与活动快照（记录于 {prev_hm}，距此刻已过去约 {h_str} 小时，"
-                    f"那段活动早已自然结束，请按此刻 {local.strftime('%H:%M')} 真实作息自然衔接）："
-                    f"{e.location}｜{e.current_activity}"
-                )
+        # Atomic staleness quarantine: when an awake embodied snapshot is >=75m old, suppress ALL five
+        # transient scene fields (location, current_activity, co_presence, physical_feel, physical_friction)
+        # together so no model ever acts out a 2-hour-old canteen crowd or library desk as happening right now.
+        if is_stale_scene and e.updated_at is not None:
+            prev_hm = e.updated_at.astimezone(SHANGHAI_TZ).strftime("%H:%M")
+            h_ago = round(stale_min / 60.0, 1)
+            h_str = str(int(h_ago)) if h_ago.is_integer() else f"{h_ago:.1f}"
+            loc_act_line = (
+                f"上一次地点与活动快照（记录于 {prev_hm}，距此刻已过去约 {h_str} 小时，"
+                f"那段活动早已自然结束、人早已离开当时场所；此刻暂无新快照，"
+                f"请按此刻 {local.strftime('%H:%M')}（{wday}·{daypart}）的真实大学日常自然衔接，切勿把几小时前的旧地点说成正在发生）"
+            )
+            env_line = e.weather
+            appearance_line = f"{e.appearance}（{status_clause}）"
+        else:
+            loc_act_line = f"地点与活动：{e.location}｜{e.current_activity}"
+            env_line = f"{e.weather}；{e.co_presence}" if e.co_presence else e.weather
+            appearance_line = f"{e.appearance}；{e.physical_feel}（{status_clause}）"
 
         # Test/deterministic check: check existing `test_render_present_world_cst_and_calendar_cues`
         # expects "2026-04-12 14:15 (周日·下午，北京时间)" exact substring — keep exact format!
@@ -1591,11 +1628,11 @@ class WorldEngine:
             f"当前人生阶段：{bio['age']} 岁｜{bio['season']}{bio['decade']}｜{bio['life_stage']}",
             loc_act_line,
             f"天气与身边环境：{env_line}",
-            f"外观与体感：{e.appearance}；{e.physical_feel}（{status_clause}）",
+            f"外观与体感：{appearance_line}",
         ]
         if horizon.get("current_base_note"):
             lines.append(f"近期生活据点：{horizon['current_base_note']}")
-        if e.physical_friction:
+        if e.physical_friction and not is_stale_scene:
             lines.append(f"当下现实限制：{e.physical_friction}")
 
         life_arcs = horizon.get("life_arcs") if isinstance(horizon.get("life_arcs"), list) else []
@@ -1644,7 +1681,14 @@ class WorldEngine:
             lines.append("\n今天与近期真实发生的事：")
             ev_total = len(events)
             for idx, ev in enumerate(events):
-                st = ev.occurred_at.astimezone(SHANGHAI_TZ).strftime("%m-%d %H:%M")
+                ev_cst = ev.occurred_at.astimezone(SHANGHAI_TZ)
+                ev_age_m = max(0.0, (local - ev_cst).total_seconds() / 60.0)
+                if ev_age_m >= 60.0:
+                    ev_h = round(ev_age_m / 60.0, 1)
+                    ev_h_s = str(int(ev_h)) if ev_h.is_integer() else f"{ev_h:.1f}"
+                    st = f"{ev_cst.strftime('%m-%d %H:%M')} · 约{ev_h_s}小时前"
+                else:
+                    st = ev_cst.strftime("%m-%d %H:%M")
                 is_ix = str(ev.event_id or "").startswith("we:ix:")
                 if is_ix:
                     tag = "【刚刚收到】"
@@ -1681,8 +1725,8 @@ class WorldEngine:
                 context_blob = " ".join(
                     [
                         str(query_hint or ""),
-                        str(e.co_presence or ""),
-                        str(e.current_activity or ""),
+                        "" if is_stale_scene else str(e.co_presence or ""),
+                        "" if is_stale_scene else str(e.current_activity or ""),
                     ]
                 )
                 active_npcs = [

@@ -850,11 +850,16 @@ async def test_world_single_thread_monotony_break_and_feed_fresh_slang_intake() 
     lex = load_living_lexicon(store, now=t0 + timedelta(hours=4))
     assert any(x["term"] == "草台班子" and x["source"] == "feed" for x in lex)
 
-    # Stale embodied snapshot (>=75m old while awake) is explicitly labeled as past, never current!
+    # Stale embodied snapshot (>=75m old while awake) atomically quarantines ALL 5 transient fields
+    # (location, current_activity, co_presence, physical_feel, physical_friction) and advances awake_hours!
     engine.save_embodied(
         EmbodiedState(
             location="秋实食堂二楼",
             current_activity="刚端着老鸭粉丝汤坐下吹气",
+            co_presence="食堂里人来人往端着餐盘",
+            physical_feel="刚端汤有点热",
+            physical_friction="排队挤得转不开身",
+            awake_hours=5.0,
             asleep=False,
             updated_at=datetime(2026, 11, 27, 17, 20, tzinfo=SHANGHAI_TZ),
         )
@@ -862,6 +867,19 @@ async def test_world_single_thread_monotony_break_and_feed_fresh_slang_intake() 
     rendered_stale = engine.render_present_world(datetime(2026, 11, 27, 19, 40, tzinfo=SHANGHAI_TZ))
     assert "上一次地点与活动快照（记录于 17:20" in rendered_stale
     assert "早已自然结束" in rendered_stale
+    assert "秋实食堂二楼" not in rendered_stale
+    assert "老鸭粉丝汤" not in rendered_stale
+    assert "人来人往端着餐盘" not in rendered_stale
+    assert "刚端汤有点热" not in rendered_stale
+    assert "排队挤得转不开身" not in rendered_stale
+    assert "约 7 小时" in rendered_stale or "约 7.3 小时" in rendered_stale
+
+    # apply_self_intention moving/stale clears old co_presence & physical_friction instead of freshening them!
+    engine.apply_self_intention("准备回寝室", now=datetime(2026, 11, 27, 19, 45, tzinfo=SHANGHAI_TZ))
+    e_after_move = engine.load_embodied()
+    assert e_after_move.co_presence == ""
+    assert e_after_move.physical_friction == ""
+    assert "宿舍" in e_after_move.location or "寝" in e_after_move.location
 
     # Compact inbound view trims untouched default NPC bios while keeping mentioned NPCs!
     engine.set_passive_feed([f"[豆瓣] 条目{i} " + ("很长的书评摘要内容" * 8) for i in range(6)])
