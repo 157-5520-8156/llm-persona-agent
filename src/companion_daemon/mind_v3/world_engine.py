@@ -508,7 +508,7 @@ class WorldEngine:
         llm: Any | None = None,
         feeds: ExternalFeedsClient | None = None,
         *,
-        world_step_interval_minutes: float = 120.0,
+        world_step_interval_minutes: float = 90.0,
         texture_seed_probability: float = 0.65,
     ) -> None:
         self.config = config
@@ -1678,7 +1678,14 @@ class WorldEngine:
                     arc_unk = arc.unknown_boundary[:70] + ("…" if len(arc.unknown_boundary) > 70 else "")
                     lines.append(f"  （客观未知边界：{arc_unk}）")
         if events:
-            lines.append("\n今天与近期真实发生的事：")
+            all_past_hour = all(
+                max(0.0, (local - ev.occurred_at.astimezone(SHANGHAI_TZ)).total_seconds() / 60.0) >= 60.0
+                for ev in events
+            )
+            if is_stale_scene or all_past_hour:
+                lines.append("\n今天早些时候已经过去的事（以下均已结束，绝非此刻正在做的事）：")
+            else:
+                lines.append("\n今天与近期真实发生的事：")
             ev_total = len(events)
             for idx, ev in enumerate(events):
                 ev_cst = ev.occurred_at.astimezone(SHANGHAI_TZ)
