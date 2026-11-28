@@ -956,6 +956,16 @@ def test_plain_tag_parser_strict_isolation_and_tolerance() -> None:
     assert "周祺约吃黄鱼面" in act2.inner_thought
     assert act2.life_intention == "答应周祺去吃黄鱼面"
 
+    # 2b. Rescue explicit <说>...</说> leaked into reasoning_content when content is empty (DeepSeek-V4-Pro lowthink quirk)
+    act_leak, ok_leak = parse_plain_tag_action(
+        "",
+        "先简单回一句</thinking>\n\n<说>\n刚吃完，外头风好大\n</说>",
+    )
+    assert ok_leak is True
+    assert act_leak.messages == ["刚吃完，外头风好大"]
+    assert "<说>" not in act_leak.inner_thought
+    assert "先简单回一句" in act_leak.inner_thought
+
     # 3. build_openrouter_payload & build_deepseek_payload multi-turn + disabled-thinking + penalties
     p_plain = build_openrouter_payload(model="google/gemini-3.5-flash-lite", system_prompt="s", user_prompt="u", temperature=0.85, json_mode=False)
     p_json = build_openrouter_payload(model="google/gemini-3.5-flash-lite", system_prompt="s", user_prompt="u", temperature=0.3, json_mode=True)

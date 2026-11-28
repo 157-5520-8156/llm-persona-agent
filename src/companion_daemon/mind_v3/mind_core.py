@@ -502,11 +502,21 @@ def parse_plain_tag_action(content: str, reasoning: str = "") -> tuple[MindActio
     eliminating any risk of leaking inner thoughts or control lines into QQ!
     """
     text = (content or "").strip()
+    eff_reasoning = (reasoning or "").strip()
     if not text:
-        return MindAction(inner_thought=(reasoning or "").strip()), False
+        # Some reasoning endpoints (e.g. DeepSeek-V4-Pro lowthink) occasionally emit
+        # `</thinking>\n<说>...</说>` inside `reasoning_content` while leaving `content` empty.
+        # Safely rescue explicit `<说>...</说>` tags while keeping thought text strictly isolated.
+        sm_r = _SPEAK_BLOCK_RE.search(eff_reasoning)
+        if sm_r:
+            pre_thought = re.sub(r"</?(?:thinking|think)>\s*$", "", eff_reasoning[: sm_r.start()], flags=re.I).strip()
+            text = eff_reasoning[sm_r.start() :].strip()
+            eff_reasoning = pre_thought
+        else:
+            return MindAction(inner_thought=eff_reasoning), False
 
     # 1. Extract <想>...</想> (defensively tolerate a missing closing </想> before <说> or tags)
-    inner = (reasoning or "").strip()
+    inner = eff_reasoning
     had_think_tag = False
     tm = _THINK_BLOCK_RE.search(text)
     if tm:
@@ -1563,7 +1573,7 @@ class MindCore:
                 **extra_kw,
             )
             action, parse_ok = parse_plain_tag_action(raw_text, reasoning)
-            if not parse_ok and raw_text.strip():
+            if not parse_ok and (raw_text.strip() or (is_inbound and not action.messages)):
                 retry_prompt = (
                     f"{prompt}\n\n"
                     "（格式校正：请按约定先写 <想>...</想>，要发 QQ 的气泡包在 <说>...</说> 里，无需任何 JSON。）"
