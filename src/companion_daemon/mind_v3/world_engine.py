@@ -1691,7 +1691,46 @@ class WorldEngine:
         cp = self.config.counterpart_name
         ev_limit = 2 if compact_inbound else 5
         events = self.store.recent_world_events(limit=ev_limit)
-        recent_ids = {ev.event_id for ev in events}
+        # When an event was already digested first-person in a fresh (<=18h) solitary reflection,
+        # avoid repeating the verbose 3rd-person World Author prose in compact_inbound/spillover
+        # turns (prevents 4x redundant shouting & journalist copying) UNLESS the user's query
+        # directly probes that event's factual details/unknown_boundary!
+        digested_subjective_ids: set[str] = set()
+        if compact_inbound:
+            sol_meta = self.store.load_kv("solitary_reflection_meta")
+            sol_refs = self.store.load_kv("solitary_reflections")
+            has_fresh_sol = isinstance(sol_refs, list) and any(
+                isinstance(item, dict)
+                and (str(item.get("impression") or "").strip() or str(item.get("thought") or "").strip())
+                and (at_dt := to_shanghai(item.get("at"))) is not None
+                and 0.0 <= (local - at_dt).total_seconds() <= 18.0 * 3600.0
+                for item in sol_refs[-4:]
+            )
+            if has_fresh_sol and isinstance(sol_meta, dict):
+                digested_subjective_ids = {
+                    str(x) for x in (sol_meta.get("digested_event_ids") or []) if str(x)
+                }
+
+        def _query_probes_event(ev_obj: WorldEvent) -> bool:
+            q = (query_hint or "").strip()
+            if len(q) < 2:
+                return False
+            q_chars = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", q)
+            s_chars = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", f"{ev_obj.summary} {ev_obj.unknown_boundary}")
+            if len(q_chars) < 2 or len(s_chars) < 2:
+                return False
+            q_bi = {q_chars[i : i + 2] for i in range(len(q_chars) - 1)}
+            s_bi = {s_chars[i : i + 2] for i in range(len(s_chars) - 1)}
+            return len(q_bi & s_bi) >= 2
+
+        raw_recent_ids = {ev.event_id for ev in events}
+        if digested_subjective_ids:
+            events = [
+                ev
+                for ev in events
+                if ev.event_id not in digested_subjective_ids or _query_probes_event(ev)
+            ]
+
         older_open_arcs = [
             arc
             for arc in _select_active_open_arcs(
@@ -1700,7 +1739,8 @@ class WorldEngine:
                 limit=1 if compact_inbound else 3,
                 max_age_days=5.0,
             )
-            if arc.event_id not in recent_ids
+            if arc.event_id not in raw_recent_ids
+            and (arc.event_id not in digested_subjective_ids or _query_probes_event(arc))
         ]
         if older_open_arcs:
             lines.append("\n前几天尚未尘埃落定的事（仍在心上）：")

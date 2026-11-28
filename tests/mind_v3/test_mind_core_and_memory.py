@@ -2196,6 +2196,7 @@ async def test_unified_psychology_spillover_counterpart_threads_and_sleep_homeos
             if purpose == "mind_v3_solitary_reflection":
                 txt = (
                     "<想>刚在食堂听见旁边一桌把《红楼梦》剧情讲串成商战片，笑死我了，他平时也爱看这种荒诞乐子。</想>\n"
+                    "[眼里记下的] 食堂隔壁桌一本正经把红楼梦聊成豪门商战，差点给我笑呛着\n"
                     "[心境] 被旁边那桌逗乐了，挺轻松\n"
                     "[主潮] 刚撞见件离谱又好笑的小事，整个人乐得有点压不住\n"
                     "[想找他] 刚撞见这出离谱段子，觉得他听完肯定也会笑"
@@ -2288,7 +2289,8 @@ async def test_unified_psychology_spillover_counterpart_threads_and_sleep_homeos
     assert "mind_v3_solitary_spillover" in llm.purposes
     assert "红楼梦" in " ".join(m.text for m in store.recent_messages(limit=5))
 
-    # Fresh <=18h solitary residue appears inside inbound sensory prompt (A1 carryover!)
+    # Fresh <=18h first-person subjective impression appears inside inbound sensory prompt (deduped!)
+    assert "豪门商战" in res["impression"]
     inbound_prompt = await mind._build_sensory_prompt(
         now_cst=now + timedelta(minutes=40),
         wakeup_kind="inbound_qq",
@@ -2296,8 +2298,8 @@ async def test_unified_psychology_spillover_counterpart_threads_and_sleep_homeos
         qq_feed_block="",
         query_hint="在干嘛呢",
     )
-    assert "刚才独处时心里真正在想、还没完全散掉的情绪余波" in inbound_prompt
-    assert "红楼梦" in inbound_prompt
+    assert "第一人称余波" in inbound_prompt
+    assert "豪门商战" in inbound_prompt
 
     # Second spillover while previous proactive message is still unanswered MUST defer (unless dominant_tide overrides)
     mind.notebook.dominant_tide = ""
@@ -2343,8 +2345,25 @@ async def test_unified_psychology_spillover_counterpart_threads_and_sleep_homeos
         )
     )
     compact_world = we.render_present_world(fresh_t, compact_inbound=True)
-    assert "安心在上海写论文" in compact_world  # Not clipped at 84 chars!
+    assert "安心在上海写论文" in compact_world  # Undigested fresh causal event stays full clarity!
     assert "客观未知边界" in compact_world
+
+    # Once digested in fresh solitary_reflections, unrelated casual inbound avoids duplicating
+    # verbose 3rd-person World Author prose, while direct factual probing STILL surfaces it!
+    store.save_kv(
+        "solitary_reflection_meta",
+        {"last_at": fresh_t.isoformat(), "digested_event_ids": ["we:fresh-causal-1"]},
+        at=fresh_t,
+    )
+    store.save_kv(
+        "solitary_reflections",
+        [{"at": fresh_t.isoformat(), "thought": "家里又报喜不报忧", "impression": "刚听完妈妈语音，心里挺闷"}],
+        at=fresh_t,
+    )
+    compact_casual = we.render_present_world(fresh_t + timedelta(minutes=10), compact_inbound=True, query_hint="晚饭吃了没")
+    assert "安心在上海写论文" not in compact_casual
+    compact_probed = we.render_present_world(fresh_t + timedelta(minutes=10), compact_inbound=True, query_hint="你爸腰伤去医院了吗")
+    assert "客观未知边界" in compact_probed
 
     for i in range(4):
         store.add_world_event(

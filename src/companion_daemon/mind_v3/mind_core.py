@@ -110,6 +110,7 @@ _KNOWN_PLAIN_TAG_KEYS = frozenset(
         "还没放下",
         "主潮",
         "想找他",
+        "眼里记下的",
         "老梗",
         "自我察觉",
         "暗流",
@@ -119,14 +120,14 @@ _KNOWN_PLAIN_TAG_KEYS = frozenset(
     }
 )
 
-_POSITIVE_VOICE_ANCHOR = """- 同龄自然口吻：21 岁在沪读书的江南女生普通 QQ 聊天——平等、松弛、直白，不端长辈/客服架子，不写小说动作旁白；自然使用日常标点（逗号、问号等），不必刻意全删成空格。
+_POSITIVE_VOICE_ANCHOR = """- 同龄自然口语：21 岁在沪读书的女生普通 QQ 聊天——平等、松弛、带真实活人毛边，不端长辈/客服/心理咨询师架子，不写小说动作旁白，也不刻意飙散文金句；自然使用日常标点（逗号、问号等）。
 - 真实对话判断（绝不当没话硬接的捧哏）：你没有“每条消息都必须接住”的义务。面对没信息量、话题明显聊不下去的敷衍短回，正常活人要么**直接不回（不写 <说>，让死话题自然结束）**，要么干脆换个新话头——绝不为了礼貌或凑存在感原地复读、强行捧哏或没话找话。
-- 节奏自然参差：有话就聊，没话就短或沉默；1 条短句能说完就发 1 条，不必机械凑 2 条气泡，聊细节以当下常识与真实时间线为准。"""
+- 节奏与表达随真实兴致拉开：发闷、疲惫或关系还浅时自然极简短句或留白；真撞见离谱好笑、兴奋上头想分享时，可以像活人聊嗨那样随手连敲几条碎片短泡（按第一人称当下注意力只挑最抓眼球的一两点讲，不必憋成一两条工整书面长句）。"""
 
 _PLAIN_TAGS_FORMAT_TEMPLATE = """【输出方式（纯中文自然表达，禁止输出 JSON、花括号或英文键名）】
 ⚠️发声边界：凡包在 <说>...</说> 里的内容，都会原样作为 QQ 私聊气泡发给手机另一头的【{counterpart_name}】（绝不是跟身边面对面的室友/朋友说话，也不是发微信群）。
-1. 先用 <想>...</想> 极简写一句此刻真实的第一人称内心念头（尽量 ≤25 字；只给自己看，绝不会发给对方）。
-2. 如果此刻真要给【{counterpart_name}】发 QQ 文字气泡，把每条气泡各占一行包在 <说> 和 </说> 之间（条数随话头自然参差，不刷屏、不写小说动作旁白；若真想分享手机里刷到的某个 B 站视频，直接放原视频 https://www.bilibili.com/video/BV... 链接，绝不编造 BV 号）。如果你此刻是在回应身边人/微信群、话题已经聊死没必要硬接、双方已经道过晚安、用语音代替打字、或直觉对方话还没说完，就**直接不写 <说> 块**。
+1. 先用 <想>...</想> 写下此刻真实的第一人称内心念头（只给自己看，绝不会发给对方）：普通随口闲聊一短句即可；碰到心里压着事、关系还浅、隐私犹豫或分寸拿不准时，按真人习惯多想一两句（比如权衡对方是不是只随口一问、这事跟此刻的他合不合适说、还是先把情绪按住），想清楚再决定怎么开口。
+2. 如果此刻真要给【{counterpart_name}】发 QQ 文字气泡，把每条气泡各占一行包在 <说> 和 </说> 之间（条数和长短随当下情绪自然参差：冷淡/发闷/不熟可极简一句，真聊嗨或讲荒诞趣事可自然连敲多条碎片短泡，不写小说动作旁白；若真想分享手机里刷到的某个 B 站视频，直接放原视频 https://www.bilibili.com/video/BV... 链接，绝不编造 BV 号）。如果你此刻是在回应身边人/微信群、话题已经聊死没必要硬接、双方已经道过晚安、用语音代替打字、或直觉对方话还没说完，就**直接不写 <说> 块**。
 示例：
 <想>听着有点惨，随口接一句</想>
 <说>
@@ -728,6 +729,8 @@ def parse_plain_tag_action(content: str, reasoning: str = "") -> tuple[MindActio
                 nb["dominant_tide"] = val[:200]
         elif key == "想找他":
             data["solitary_reach_out_impulse"] = val[:120]
+        elif key == "眼里记下的":
+            data["solitary_impression"] = val[:120]
         elif key == "老梗":
             nb["add_idioculture"] = val
         elif key == "自我察觉":
@@ -824,8 +827,13 @@ class MindCore:
             self.store.save_notebook(self.notebook, at=now_cst)
         return changed
 
-    def _render_fresh_solitary_residue(self, *, now_cst: datetime) -> str:
-        """Return compact fresh (<=18h, post-sleep) private solitary reflections as live affective residue."""
+    def _render_fresh_solitary_residue(
+        self,
+        *,
+        now_cst: datetime,
+        existing_texts: list[str] | None = None,
+    ) -> str:
+        """Return compact fresh (<=18h, post-sleep) first-person perceptual/affective residue (deduped)."""
         raw = self.store.load_kv("solitary_reflections")
         if not isinstance(raw, list) or not raw:
             return ""
@@ -834,13 +842,20 @@ class MindCore:
         if sleep_reset is None and isinstance(world_meta, dict):
             sleep_reset = to_shanghai(world_meta.get("last_woke_up_at"))
 
+        existing_pool: list[tuple[str, set[str]]] = []
+        for ex in existing_texts or []:
+            s = _strip_prompt_line_tags(str(ex or ""))
+            if len(s) >= 6:
+                existing_pool.append((s, _thought_bigrams(s)))
+
         fresh_lines: list[str] = []
         for item in reversed(raw[-6:]):
             if not isinstance(item, dict):
                 continue
+            impression = str(item.get("impression") or "").strip()
             thought = str(item.get("thought") or "").strip()
             at_dt = to_shanghai(item.get("at"))
-            if not thought or at_dt is None:
+            if (not impression and not thought) or at_dt is None:
                 continue
             age_min = (now_cst - at_dt).total_seconds() / 60.0
             if age_min < 0.0 or age_min > 18.0 * 60.0:
@@ -848,21 +863,28 @@ class MindCore:
             # Pre-sleep reflections naturally fade across a full night's sleep (except within 3h)
             if sleep_reset is not None and at_dt < sleep_reset and age_min > 180.0:
                 continue
+            # Prefer vivid compact first-person perceptual trace (`impression`) over long essay prose
+            # to preserve selective attention and avoid literary-prose contagion in casual QQ chat.
+            if impression:
+                body = impression[:105]
+            else:
+                body = thought if len(thought) <= 92 else (thought[:91] + "…")
+            if existing_pool and _line_covered_by_existing(body, existing_pool):
+                continue
             if age_min < 60.0:
                 age_label = f"约 {max(1, int(round(age_min)))} 分钟前"
             else:
                 age_h = round(age_min / 60.0, 1)
                 h_txt = str(int(age_h)) if age_h.is_integer() else f"{age_h:.1f}"
                 age_label = f"约 {h_txt} 小时前"
-            clipped = thought if len(thought) <= 135 else (thought[:134] + "…")
-            fresh_lines.append(f"- [{age_label}] {clipped}")
+            fresh_lines.append(f"- [{age_label}] {body}")
             if len(fresh_lines) >= 2:
                 break
         if not fresh_lines:
             return ""
         fresh_lines.reverse()
         return (
-            "\n刚才独处时心里真正在想、还没完全散掉的情绪余波（会自然留在你此刻的状态、语气与注意力里，绝非必须向对方报备）：\n"
+            "\n刚才自己心里真正在意、还没散掉的第一人称余波（你的真实情绪和私密想法，提不提、怎么流露完全由你自己拿主意）：\n"
             + "\n".join(fresh_lines)
         )
 
@@ -1265,7 +1287,10 @@ class MindCore:
             now_cst=now_cst,
             recent_qq_texts=recent_qq_visible,
         )
-        fresh_residue = self._render_fresh_solitary_residue(now_cst=now_cst)
+        fresh_residue = self._render_fresh_solitary_residue(
+            now_cst=now_cst,
+            existing_texts=[self.notebook.dominant_tide, *self.notebook.lingering_thoughts],
+        )
         if fresh_residue:
             nb_block += fresh_residue
         if self._pending_inner_thoughts:
@@ -1525,10 +1550,10 @@ class MindCore:
             sections.append(
                 "【此刻唤醒情境】\n"
                 f"{spark_line}"
-                f"你刚刚先纯粹为自己经历、消化完一件事，下一秒自然想到了手机另一头的{cp}。"
-                f"如果此刻确实还想把这份兴致、好笑劲、半截心事或突然想起他的那句挂念发给他，就用最自然的活人 QQ 口吻{speak_cue}"
-                f"（像真人随手抛最戳人的半截，绝不把前因后果像新闻播报一样写满一屏；若提到对方尚不知情的私下经历或熟人，顺嘴带半句前情即可）；"
-                f"如果拿起手机那一刻又觉得算了、自己消化完就够了或不想打扰，直接{silent_cue}保持沉默。"
+                f"你刚刚先为自己经历完一件事，下一秒自然想到了手机另一头的{cp}。"
+                f"如果此刻确实想发给他，就完全按你第一人称此刻最抓眼球、最想吐槽或最戳你的那一两点随手{speak_cue}"
+                f"（像真人边想边敲短泡、只挑对方可能感兴趣或你最有感觉的片段，不必像记者把前因后果全交代齐；若提到他还不认识的人顺嘴带半句即可）；"
+                f"如果拿起手机那一刻又觉得算了或不想打扰，直接{silent_cue}保持沉默。"
             )
         elif "world_event" in wk:
             sections.append(
@@ -2274,10 +2299,11 @@ class MindCore:
             "【此刻状态：纯私密独处走神（绝不直接发 QQ，先纯粹为自己消化）】\n"
             f"{trigger_line}"
             "此刻你一个人待着，完全不需要为了谁表演或组织汇报措辞。\n"
-            "请只用第一人称给自己写一段真实、克制、不矫情的内心独白包在 <想>...</想> 里（平淡日子 2~3 句即可；真有开心惊喜、荒诞好笑、观念碰撞、委屈或放不下的心事时自然写透 3~6 句）：\n"
-            "- 你此刻对刚发生的事、自己的生活节奏、学业/书店牵挂、身边朋友或自己刚做成/搞砸的事，真正怎么想？开心就认开心，荒诞就吐槽，发闷、别扭、释然或走神都按真实感觉写。\n"
+            "请只用第一人称给自己写一段活生生的内心念头包在 <想>...</想> 里（平淡日子 2~3 句即可；碰见离谱好笑的事就鲜活地乐或吐槽，别端散文腔；真有沉重心事或委屈时再安静写透 3~5 句）：\n"
+            "- 按你此刻第一人称的注意力写：刚才最抓你眼球或最戳心口的是哪一两点？开心、好笑、发闷、走神或释然都按 21 岁女生最真实的口吻来，不要像写书评或复述新闻通稿。\n"
             "- 如果顺带回味起和对方的相处（被听懂时的松弛、开心被接住、试探落空，或者突然想起他前阵子提过的近况），按真实感受承认即可；没波澜就不必提他。\n"
             "- ⚠️严禁输出 <说> 块！如果此刻有值得沉淀的变化，只在末尾按需附 1~3 条极简中文标签（没变化就一条都不用写）：\n"
+            "  [眼里记下的] 若刚经历了一件具体的事，用极简 1 句第一人称口语记下此刻脑海里最鲜明的那一两点主观印象（不必把所有客观细节写全，没具体事则不写）\n"
             "  [心境] 一句极简情绪底色（<=24字）\n"
             "  [主潮] 仅当刚发生的大波动（无论是压不住的雀跃轻快，还是实打实的发闷/委屈）占满此刻心头时写一句；若此前主潮已经缓和退去写“平复”\n"
             "  [暗流] 正在发酵或更新的一条长期心事/观点（<=140字）\n"
@@ -2348,6 +2374,7 @@ class MindCore:
         revisit_minutes: int | None = None
         revisit_note: str = ""
         reach_out_impulse: str = ""
+        impression: str = ""
         if parse_ok and isinstance(action.raw, dict):
             raw_rv_m = action.raw.get("solitary_revisit_minutes")
             if isinstance(raw_rv_m, (int, float)) and raw_rv_m > 0:
@@ -2360,6 +2387,9 @@ class MindCore:
             ).strip()
             if raw_ro and raw_ro.lower() not in {"null", "none", "无", "空", "不找", "不用"}:
                 reach_out_impulse = raw_ro[:120]
+            raw_imp = str(action.raw.get("solitary_impression") or "").strip()
+            if raw_imp and raw_imp.lower() not in {"null", "none", "无", "空"}:
+                impression = raw_imp[:120]
 
         if parse_ok and thought:
             await self.memory.add_episodic(
@@ -2374,6 +2404,7 @@ class MindCore:
                     "at": now_cst.isoformat(),
                     "reason": (reason_hint or "").strip()[:120],
                     "thought": thought[:500],
+                    "impression": impression,
                     "updates": dict(action.notebook_update or {}),
                     "life_intention": action.life_intention,
                     "revisit_minutes": revisit_minutes,
@@ -2386,6 +2417,7 @@ class MindCore:
         return {
             "at": now_cst.isoformat(),
             "thought": thought,
+            "impression": impression,
             "notebook_update": dict(action.notebook_update or {}),
             "life_intention": action.life_intention,
             "revisit_minutes": revisit_minutes,

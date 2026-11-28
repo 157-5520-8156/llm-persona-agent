@@ -567,7 +567,15 @@ class MindV3Runtime:
             # Single-slot absorption: she is awake & checking QQ now, so cancel older lower-tier pending wakes.
             self.governor.absorb_stale_pending_wakes()
 
-            world_block = self.world.render_present_world(turn_now)
+            rpw_sig = inspect.signature(self.world.render_present_world)
+            if "compact_inbound" in rpw_sig.parameters and wakeup_kind == "solitary_spillover":
+                world_block = self.world.render_present_world(
+                    turn_now,
+                    compact_inbound=True,
+                    query_hint="",
+                )
+            else:
+                world_block = self.world.render_present_world(turn_now)
             qq_feed_block = self.qq.render_sensory_feed(turn_now, is_inbound=False)
 
             action, _tel = await self.mind.think(
