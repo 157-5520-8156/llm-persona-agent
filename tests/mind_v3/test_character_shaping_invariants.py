@@ -787,6 +787,34 @@ async def test_multicue_recall_with_real_world_block_low_info_gate_15m_window_an
     )
     assert q_burst.count("刚刚看完红楼梦片段") == 1
 
+    # 3b. Self-spoken recent `recalled` dedup + origin whisper + factual cadence mirror:
+    #     Once she ALREADY told the Red Chamber joke 2m ago (without mentioning the origin),
+    #     the next turn MUST NOT re-flash the whole joke body, ONLY whisper the faint origin!
+    store.add_message(
+        ChatMessage(
+            id=None,
+            speaker="self",
+            text="红楼梦的大观园账本拿现代公司治理来看全是荒诞商战梗，你最近也在重看吗？",
+            at=t_oct1 + timedelta(minutes=1),
+        )
+    )
+    sensory_followup = await mind._build_sensory_prompt(
+        now_cst=t_oct1 + timedelta(minutes=3),
+        wakeup_kind="inbound_qq",
+        world_block=real_world,
+        qq_feed_block="",
+        query_hint="哈哈你自己想出来的还是哪听的",
+    )
+    assert "[脑海里一直留着的个人看法/梗]" not in sensory_followup
+    assert "文学史课上走神想到的" in sensory_followup
+
+    # Factual cadence mirror: 1 question turn -> silent; 2 consecutive question turns -> neutral mirror!
+    assert "连续两轮你都在结尾顺手反问" not in (mind._measure_self_repetition_cue(now=t_oct1 + timedelta(minutes=3)) or "")
+    store.add_message(ChatMessage(id=None, speaker="user", text="对啊重看呢", at=t_oct1 + timedelta(minutes=4)))
+    store.add_message(ChatMessage(id=None, speaker="self", text="哈哈挺有意思的，你看到第几回了？", at=t_oct1 + timedelta(minutes=5)))
+    mirror_q2 = mind._measure_self_repetition_cue(now=t_oct1 + timedelta(minutes=6)) or ""
+    assert "连续两轮你都在结尾顺手反问" in mirror_q2
+
     # 4. Cold-start solo `run_world_tick` torture test:
     #    - Uses REAL dense vectors to prove third-person `world_sem` does NOT prematurely supersede the
     #      old Day-10 schema before first-person `solitary_reflect` sees it (and zero 0s self-echo!).

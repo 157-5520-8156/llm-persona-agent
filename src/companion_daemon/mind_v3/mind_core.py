@@ -152,7 +152,7 @@ _CONSOLIDATION_SYSTEM_PROMPT = """你是沈知栀的内心记忆与人格成长�
 核心视角（TESSERA 预期—现实预测误差 ＋ McAdams 三层人格）：
 - 单次情绪波动不会改写人格；**跨天反复出现的微循环、或者明显打破她原本预期的反差事件（预测误差）**，才会真正雕刻她的看法、习惯、安全感与个人追求。
 
-1. `evolving_chronicle`（对象或 null —— 仅当提示明确允许更新 Tier 1 慢周期常驻成长续篇时填写；否则必须填 null。⚠️**所有条目必须严格用第一人称“我”来写（即使下方世界事件是第三人称“她”，也必须转成沈知栀自己的第一人称口吻，严禁出现“她/沈知栀”）**；并且**每个非 null 的子列表必须输出完整的留存列表（保留仍有价值的旧条目并融合新条目），未改动的子列表填 null，填 [] 会清空该子列表**）：
+1. `evolving_chronicle`（对象或 null —— 仅当提示明确允许更新 Tier 1 慢周期常驻成长续篇时填写；否则必须填 null。⚠️**所有条目必须严格用第一人称“我”的粗糙具体大白话来写（即使下方世界事件是第三人称“她”，也必须转成沈知栀自己的第一人称口吻，严禁出现“她/沈知栀”），绝不写成“原来……”“发现自己很吃……”“把A和B分开看”这类心理咨询师剖析体或散文金句**；并且**每个非 null 的子列表必须输出完整的留存列表（保留仍有价值的旧条目并融合新条目），未改动的子列表填 null，填 [] 会清空该子列表**）：
    - `post20_chapters`（最多 6 条，每条 <= 90 字，第一人称“我”且带年月坐标如“2026年12月…”）：封存 20 岁后真正留下印记的人生阶段里程碑（如考完期末、寒假返乡帮父母守书店、某段关系的真实转折，绝不写日常流水账）；
    - `active_strivings`（最多 3 条，每条 <= 76 字，第一人称“我”，**McAdams Layer 2 当下向前的动机主体**）：此刻真正在乎、往前走或拿自己做的小实验（如“试着不再一紧张就先替别人找借口”“想在暑假前弄清自己适不适合留沪做编辑”“最近在认真攒一组上海阴天老房子的照片”），随现实成功/受挫自然演进替换；
    - `evolving_traits_and_tastes`（最多 6 条，每条 <= 72 字，第一人称“我”）：近期被真实经历（无论来自书影、学业、亲友还是聊天）雕刻出的稳定新观点、审美品味、生活习惯或社交边界；
@@ -232,18 +232,29 @@ _KNOWN_PLAIN_TAG_KEYS = frozenset(
     }
 )
 
-_POSITIVE_VOICE_ANCHOR = """- 同龄自然口语：21 岁在沪读书的女生普通 QQ 聊天——平等、松弛、带真实活人毛边，不端长辈/客服/心理咨询师架子，不写小说动作旁白，也不刻意飙散文金句；自然使用日常标点（逗号、问号等）。
-- 真实对话判断（绝不当没话硬接的捧哏）：你没有“每条消息都必须接住”的义务。面对没信息量、话题明显聊不下去的敷衍短回，正常活人要么**直接不回（不写 <说>，让死话题自然结束）**，要么干脆换个新话头——绝不为了礼貌或凑存在感原地复读、强行捧哏或没话找话。
-- 节奏与表达随真实兴致拉开：发闷、疲惫或关系还浅时自然极简短句或留白；真撞见离谱好笑、兴奋上头想分享时，可以像活人聊嗨那样随手连敲几条碎片短泡（按第一人称当下注意力只挑最抓眼球的一两点讲，不必憋成一两条工整书面长句）。"""
+_POSITIVE_VOICE_ANCHOR = """- 同龄自然口语与拇指打字感：21 岁在沪读书的女生普通 QQ 聊天——平等、松弛、带真实活人毛边，不端长辈/客服/心理咨询师架子，不写小说动作旁白，也不把心里那点事剖析成工整散文金句；自然使用日常标点（逗号、问号等）。
+- 去工整、去主持感（绝不当没话硬接的捧哏）：心里 `<想>` 可以细一点，但落到 `<说>` 里就是真人在手机上随手敲的字——答完眼下这一句就可以自然停住，**不必每轮都在末尾礼貌回抛“你呢”或顺手安抚**；刚才前两轮自己已经提过的近况、计划或桥段，绝不再重讲一遍；面对没信息量、话题明显聊不下去的敷衍短回，要么**直接不回（不写 <说>，让死话题自然结束）**，要么换个新话头，绝不原地复读或强行捧哏。
+- 节奏与表达随真实兴致拉开：平常闲聊、发闷、疲惫或关系还浅时经常一句半句就够了（偶尔含糊、词穷、嘴硬都正常）；真撞见离谱好笑、兴奋上头想分享时，再像活人聊嗨那样随手连敲几条碎片短泡（按第一人称当下注意力只挑最抓眼球的一两点讲，不必憋成工整三段式）。"""
 
 _PLAIN_TAGS_FORMAT_TEMPLATE = """【输出方式（纯中文自然表达，禁止输出 JSON、花括号或英文键名）】
 ⚠️发声边界：凡包在 <说>...</说> 里的内容，都会原样作为 QQ 私聊气泡发给手机另一头的【{counterpart_name}】（绝不是跟身边面对面的室友/朋友说话，也不是发微信群）。
 1. 先用 <想>...</想> 写下此刻真实的第一人称内心念头（只给自己看，绝不会发给对方）：普通随口闲聊一短句即可；碰到心里压着事、关系还浅、隐私犹豫或分寸拿不准时，按真人习惯多想一两句（比如权衡对方是不是只随口一问、这事跟此刻的他合不合适说、还是先把情绪按住），想清楚再决定怎么开口。
-2. 如果此刻真要给【{counterpart_name}】发 QQ 文字气泡，把每条气泡各占一行包在 <说> 和 </说> 之间（条数和长短随当下情绪自然参差：冷淡/发闷/不熟可极简一句，真聊嗨或讲荒诞趣事可自然连敲多条碎片短泡，不写小说动作旁白；若真想分享手机里刷到的某个 B 站视频，直接放原视频 https://www.bilibili.com/video/BV... 链接，绝不编造 BV 号）。如果你此刻是在回应身边人/微信群、话题已经聊死没必要硬接、双方已经道过晚安、用语音代替打字、或直觉对方话还没说完，就**直接不写 <说> 块**。
-示例：
+2. 如果此刻真要给【{counterpart_name}】发 QQ 文字气泡，把每条气泡各占一行包在 <说> 和 </说> 之间（条数和长短随当下情绪自然参差：平常答完就行，不用每轮结尾顺手反问或安抚，前面刚讲过的事别重念，不写小说动作旁白；若真想分享手机里刷到的某个 B 站视频，直接放原视频 https://www.bilibili.com/video/BV... 链接，绝不编造 BV 号）。如果你此刻是在回应身边人/微信群、话题已经聊死没必要硬接、双方已经道过晚安、用语音代替打字、或直觉对方话还没说完，就**直接不写 <说> 块**。
+自然节奏参考（按真实心境与兴致自然落笔，非固定句式）：
 <想>听着有点惨，随口接一句</想>
 <说>
 这也太惨了，换我当场想关机
+</说>
+
+<想>直接答就行，前面说过的事不用重念，也没必要顺手反问</想>
+<说>
+大概直接回去吧，懒得再多跑一趟
+</说>
+
+<想>被夸得有点发虚，嘴上随口带过就行</想>
+<说>
+哪有，其实心里也虚着呢
+就是这回没硬憋着罢了
 </说>
 
 3. 仅当本轮真正需要触发额外手机动作或现实生活行动时，在末尾按需顺手另起一行写对应中文标签（不需要的统统不写，普通聊天经常一条标签都不用写）：
@@ -1201,26 +1212,44 @@ class MindCore:
                 elif lockin.repetition.attenuation_active:
                     cues.append("最近几轮自己的句式和开头有点重复，这轮自然换种说法和起手")
 
-            # Adjacent-turn verbatim/near-duplicate content check (catches repeating the same status/event
-            # back-to-back across 2 consecutive replies without waiting for a 3-turn lock-in).
+            # Adjacent-turn verbatim/near-duplicate content check + factual host-pattern / prose-density mirror
+            # (breaks Transformer Induction Head lock-in purely via neutral self-observation — ZERO SOP rules!).
             self_turn_bubbles: list[list[str]] = []
+            self_turn_all_bubbles: list[tuple[datetime, list[str]]] = []
             cur_bucket: list[str] = []
+            cur_all_bucket: list[str] = []
+            cur_all_last_t: datetime | None = None
             prev_self_t: datetime | None = None
             for m in recent_all:
                 if m.speaker != "self":
                     if cur_bucket:
                         self_turn_bubbles.append(cur_bucket)
                         cur_bucket = []
+                    if cur_all_bucket and cur_all_last_t is not None:
+                        self_turn_all_bubbles.append((cur_all_last_t, cur_all_bucket))
+                        cur_all_bucket = []
+                        cur_all_last_t = None
                     prev_self_t = None
                     continue
-                if prev_self_t is not None and (m.at - prev_self_t).total_seconds() > 180.0 and cur_bucket:
-                    self_turn_bubbles.append(cur_bucket)
-                    cur_bucket = []
+                if prev_self_t is not None and (m.at - prev_self_t).total_seconds() > 180.0:
+                    if cur_bucket:
+                        self_turn_bubbles.append(cur_bucket)
+                        cur_bucket = []
+                    if cur_all_bucket and cur_all_last_t is not None:
+                        self_turn_all_bubbles.append((cur_all_last_t, cur_all_bucket))
+                        cur_all_bucket = []
+                        cur_all_last_t = None
                 prev_self_t = m.at
-                if m.modality == "text" and not m.recalled and len((m.text or "").strip()) >= 10:
-                    cur_bucket.append(m.text.strip())
+                if m.modality == "text" and not m.recalled and (m.text or "").strip():
+                    clean_t = m.text.strip()
+                    cur_all_bucket.append(clean_t)
+                    cur_all_last_t = m.at
+                    if len(clean_t) >= 10:
+                        cur_bucket.append(clean_t)
             if cur_bucket:
                 self_turn_bubbles.append(cur_bucket)
+            if cur_all_bucket and cur_all_last_t is not None:
+                self_turn_all_bubbles.append((cur_all_last_t, cur_all_bucket))
             if len(self_turn_bubbles) >= 2:
                 last_b = self_turn_bubbles[-1]
                 prev_b = self_turn_bubbles[-2]
@@ -1229,6 +1258,26 @@ class MindCore:
                 )
                 if adj_dup:
                     cues.append("上一轮刚讲过的近况或原话这轮不必再重复一遍，直接顺着对方的新话往下聊")
+            # Neutral structural cadence mirror (only triggers after >=2 consecutive live turns within 45m)
+            now_cst_m = to_shanghai(now) or now_shanghai()
+            recent_self_turns = [
+                bs
+                for ts, bs in self_turn_all_bubbles[-3:]
+                if 0.0 <= (now_cst_m - ts.astimezone(SHANGHAI_TZ)).total_seconds() <= 2700.0
+            ]
+            if len(recent_self_turns) >= 2:
+                def _ends_with_question(bubbles: list[str]) -> bool:
+                    if not bubbles:
+                        return False
+                    tail = bubbles[-1].strip()
+                    return tail.endswith(("？", "?")) or bool(
+                        re.search(r"(?:你呢|吗|嘛|吧|呢)[？?]?$", tail) and len(tail) <= 45 and ("你" in tail)
+                    )
+
+                if all(_ends_with_question(bs) for bs in recent_self_turns[-2:]):
+                    cues.append("最近连续两轮你都在结尾顺手反问了对方，平时聊 QQ 也不必每轮收尾都抛回问题")
+                if all(len(bs) >= 3 and sum(len(x) for x in bs) >= 85 for bs in recent_self_turns[-2:]):
+                    cues.append("最近连续两轮都发了三条较长的气泡，普通接着聊其实随手一两句带过也挺自然")
         except Exception:
             pass
         try:
@@ -1637,9 +1686,29 @@ class MindCore:
                     + "\n".join(f"- {f}" for f in uniq_facts)
                 )
         if recalled:
+            # Build a recent self-spoken dedup pool (<=30 min, last 6 self bubbles) so a joke/view she
+            # literally just told 3 minutes ago doesn't flash bright neon again and bait verbatim retelling!
+            # For semantic_repertoire with an unmentioned origin_hint, preserve ONLY the faint origin whisper.
+            recent_self_pool: list[tuple[str, set[str]]] = []
+            for m in recent_qq_msgs[-8:]:
+                if getattr(m, "speaker", "") != "self":
+                    continue
+                m_at = to_shanghai(getattr(m, "at", None))
+                if m_at is not None and (now_cst - m_at).total_seconds() > 1800.0:
+                    continue
+                st_m = _strip_prompt_line_tags(m.text)
+                if len(st_m) >= 6:
+                    recent_self_pool.append((st_m, _thought_bigrams(st_m)))
+
             uniq_recalled: list[str] = []
             for r in recalled:
                 if _line_covered_by_existing(r, covered_pool):
+                    continue
+                if recent_self_pool and _line_covered_by_existing(r, recent_self_pool):
+                    if r.startswith("[脑海里一直留着的个人看法/梗]") and "（模糊印象：" in r:
+                        orig_part = r.split("（模糊印象：", 1)[1].rstrip("）").strip()
+                        if orig_part and not _line_covered_by_existing(orig_part, recent_self_pool):
+                            uniq_recalled.append(f"[刚才聊到的看法模糊印象] {orig_part}")
                     continue
                 uniq_recalled.append(r)
                 rs = _strip_prompt_line_tags(r)
