@@ -21,6 +21,7 @@ from companion_daemon.mind_v3.llm_client import (
     build_gemini_multimodal_payload,
     build_openai_user_content,
     build_openrouter_payload,
+    build_tokenhub_payload,
     estimate_cost_cny,
 )
 from companion_daemon.mind_v3.memory_river import MemoryRiver, extract_prospective_datetime
@@ -920,6 +921,67 @@ async def test_openrouter_client_cache_control_complete_text_and_redaction() -> 
         assert "[REDACTED]" in err_client.telemetry[-1].error
     finally:
         await err_client.aclose()
+
+    # TokenHub direct provider: hy4 temp cap <=0.80, omit top_p, native thinking, cache telemetry & key redaction
+    th_captured: list[dict[str, Any]] = []
+
+    def th_handler(request: httpx.Request) -> httpx.Response:
+        th_captured.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": "<想>聊不下去了，先不回</想>"}}],
+                "usage": {
+                    "prompt_tokens": 11000,
+                    "completion_tokens": 22,
+                    "prompt_tokens_details": {"cached_tokens": 9800},
+                },
+            },
+        )
+
+    th_cfg = MindV3Config(
+        primary_provider="tokenhub",
+        deepseek_api_key="sk-ds-secret",
+        deepseek_base_url="https://api.deepseek.com",
+        deepseek_model="deepseek-chat",
+        gemini_api_key="",
+        gemini_base_url="https://generativelanguage.googleapis.com",
+        gemini_model="gemini-3.8-flash",
+        openai_proxy_url=None,
+        db_path=Path(":memory:"),
+        prehistory_db_path=Path("/nonexistent/prehistory.sqlite"),
+        character_yaml_path=REPO_ROOT / "configs" / "character.yaml",
+        sticker_vault_dir=REPO_ROOT / "data" / "sticker_vault",
+        bge_base_url="",
+        bge_model="bge-m3",
+        onebot_api_url="http://127.0.0.1:3000",
+        onebot_access_token=None,
+        onebot_event_token=None,
+        target_user_id="10001",
+        counterpart_name="对方",
+        tokenhub_api_key="sk-th-secret-never-leak",
+        tokenhub_base_url="https://tokenhub.tencentmaas.com/v1",
+        tokenhub_model="hy4",
+        tokenhub_reasoning_effort="off",
+        mind_output_mode="plain_tags",
+    )
+    th_client = UnifiedLLMClient(th_cfg, store=store, transport=httpx.MockTransport(th_handler))
+    try:
+        t_txt, t_reas, t_tel = await th_client.complete_text(
+            system_prompt="你是沈知栀",
+            user_prompt="听着挺绕",
+            purpose="mind_v3_inbound_qq",
+            temperature=0.9,
+        )
+        assert t_reas == ""
+        assert "<想>" in t_txt
+        assert th_captured[0]["temperature"] == 0.80
+        assert "top_p" not in th_captured[0]
+        assert th_captured[0]["thinking"] == {"type": "disabled"}
+        assert t_tel.provider == "tokenhub"
+        assert t_tel.cache_hit_tokens == 9800
+    finally:
+        await th_client.aclose()
         store.close()
 
 
@@ -974,8 +1036,38 @@ def test_plain_tag_parser_strict_isolation_and_tolerance() -> None:
     assert ok_cot is False
     assert act_cot.messages == []
 
-    # 3. build_openrouter_payload & build_deepseek_payload multi-turn + reasoning control + dual cache breakpoints
+    # 2d. Deliberate silence on a dead-end message (<想> only, no <说>) parses cleanly with ok=True!
+    act_silent, ok_silent = parse_plain_tag_action("<想>话题聊不下去了，先不回</想>")
+    assert ok_silent is True
+    assert act_silent.messages == []
+    assert "先不回" in act_silent.inner_thought
+
+    # 3. build_openrouter_payload, build_tokenhub_payload & build_deepseek_payload
     hist = [{"role": "user", "content": "[15:10] 哈喽"}, {"role": "assistant", "content": "<说>\n哈喽\n</说>"}]
+    p_th_hy4 = build_tokenhub_payload(
+        model="hy4",
+        system_prompt="sys",
+        user_prompt="u",
+        temperature=0.95,
+        reasoning_effort="off",
+        history_messages=hist,
+    )
+    assert p_th_hy4["temperature"] == 0.80  # hy4 safety cap <= 0.80
+    assert "top_p" not in p_th_hy4  # hy4 omits top_p
+    assert p_th_hy4["thinking"] == {"type": "disabled"}
+    assert [m["role"] for m in p_th_hy4["messages"]] == ["system", "user", "assistant", "user"]
+    p_th_think = build_tokenhub_payload(
+        model="hy4-flash",
+        system_prompt="sys",
+        user_prompt="u",
+        temperature=0.75,
+        reasoning_effort="on",
+    )
+    assert p_th_think["thinking"] == {"type": "enabled"}
+    assert p_th_think["max_tokens"] > 1200
+    assert estimate_cost_cny("hy4-flash", prompt_tokens=10000, cache_hit_tokens=8000, completion_tokens=200) > 0
+    assert estimate_cost_cny("hy4", prompt_tokens=10000, cache_hit_tokens=8000, completion_tokens=200) > 0
+
     p_plain = build_openrouter_payload(model="google/gemini-3.5-flash-lite", system_prompt="s", user_prompt="u", temperature=0.85, json_mode=False)
     p_json = build_openrouter_payload(model="google/gemini-3.5-flash-lite", system_prompt="s", user_prompt="u", temperature=0.3, json_mode=True)
     p_no_think = build_openrouter_payload(model="qwen/qwen3.7-plus", system_prompt="s", user_prompt="u", temperature=0.85, json_mode=False, disable_reasoning=True)

@@ -1664,8 +1664,11 @@ async def test_cold_start_privacy_unanswered_bge_block_and_living_lexicon_rotati
         query_hint="吃早饭没",
     )
     assert mind.static_prefix == prefix_before  # 100% KV-cache immutable!
-    assert "语感参照" in p1 or "语感底色" in p1
+    assert "顺耳的活词" in p1
     assert p1 != p2
+    empty_store = MindV3Store(":memory:")
+    assert sample_volatile_voice_soil(empty_store, now_cst=now, wakeup_kind="inbound_qq") == ""
+    empty_store.close()
 
     # 4. render_notebook filters out concrete anchors already verbatim in the recent QQ window (anti-echo)
     from companion_daemon.mind_v3.mind_core import render_notebook

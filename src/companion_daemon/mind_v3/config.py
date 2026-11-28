@@ -53,6 +53,11 @@ class MindV3Config:
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     openrouter_model: str = "google/gemini-3.5-flash-lite"
     openrouter_reasoning_effort: str = "off"
+    # Tencent Cloud TokenHub direct provider (e.g. hy4 / hy4-flash at https://tokenhub.tencentmaas.com/v1)
+    tokenhub_api_key: str = ""
+    tokenhub_base_url: str = "https://tokenhub.tencentmaas.com/v1"
+    tokenhub_model: str = "hy4"
+    tokenhub_reasoning_effort: str = "off"
     mind_output_mode: str = "json"
     bookkeeper_debounce_seconds: float = 45.0
     bookkeeper_max_pending_turns: int = 4
@@ -60,7 +65,7 @@ class MindV3Config:
 
 def _resolve_primary_provider(*, has_openrouter_key: bool = False) -> str:
     raw = (os.getenv("MIND_V3_PROVIDER") or "").strip().lower()
-    if raw in {"openrouter", "deepseek", "gemini"}:
+    if raw in {"tokenhub", "openrouter", "deepseek", "gemini"}:
         return raw
     return "openrouter" if has_openrouter_key else "deepseek"
 
@@ -69,7 +74,7 @@ def _resolve_output_mode(provider: str) -> str:
     raw = (os.getenv("MIND_V3_OUTPUT_MODE") or "").strip().lower()
     if raw in {"plain_tags", "json"}:
         return raw
-    return "plain_tags" if provider == "openrouter" else "json"
+    return "plain_tags" if provider in {"openrouter", "tokenhub"} else "json"
 
 
 def load_mind_v3_config(
@@ -121,6 +126,20 @@ def load_mind_v3_config(
         os.getenv("MIND_V3_OPENROUTER_MODEL")
         or "google/gemini-3.5-flash-lite"
     ).strip()
+    tokenhub_key = (
+        os.getenv("TOKENHUB_API_KEY")
+        or getattr(s, "tokenhub_api_key", None)
+        or ""
+    ).strip()
+    tokenhub_base = (
+        os.getenv("TOKENHUB_BASE_URL")
+        or getattr(s, "tokenhub_base_url", None)
+        or "https://tokenhub.tencentmaas.com/v1"
+    ).strip()
+    tokenhub_model = (
+        os.getenv("MIND_V3_TOKENHUB_MODEL")
+        or "hy4"
+    ).strip()
     output_mode = _resolve_output_mode(provider)
     try:
         debounce_s = max(0.0, float(os.getenv("MIND_V3_BOOKKEEPER_DEBOUNCE_SECONDS") or "45.0"))
@@ -155,6 +174,12 @@ def load_mind_v3_config(
         openrouter_model=openrouter_model,
         openrouter_reasoning_effort=(
             os.getenv("MIND_V3_OPENROUTER_REASONING_EFFORT") or "off"
+        ).strip().lower(),
+        tokenhub_api_key=tokenhub_key,
+        tokenhub_base_url=tokenhub_base,
+        tokenhub_model=tokenhub_model,
+        tokenhub_reasoning_effort=(
+            os.getenv("MIND_V3_TOKENHUB_REASONING_EFFORT") or "off"
         ).strip().lower(),
         mind_output_mode=output_mode,
         bookkeeper_debounce_seconds=debounce_s,

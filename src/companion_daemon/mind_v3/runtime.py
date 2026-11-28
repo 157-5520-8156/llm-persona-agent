@@ -106,7 +106,7 @@ class MindV3Runtime:
             self._owns_background_llm = False
         elif (
             owns_default_llm
-            and self.config.primary_provider == "openrouter"
+            and self.config.primary_provider in {"openrouter", "tokenhub"}
             and bool(self.config.deepseek_api_key)
         ):
             from .llm_client import UnifiedLLMClient
@@ -1839,12 +1839,16 @@ class MindV3Runtime:
         embodied = self.world.load_embodied()
         nb = self.store.load_notebook()
         default_model = (
-            self.config.openrouter_model
-            if self.config.primary_provider == "openrouter"
+            self.config.tokenhub_model
+            if self.config.primary_provider == "tokenhub"
             else (
-                self.config.deepseek_model
-                if self.config.primary_provider == "deepseek"
-                else self.config.gemini_model
+                self.config.openrouter_model
+                if self.config.primary_provider == "openrouter"
+                else (
+                    self.config.deepseek_model
+                    if self.config.primary_provider == "deepseek"
+                    else self.config.gemini_model
+                )
             )
         )
         return {

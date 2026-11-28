@@ -69,10 +69,16 @@ def estimate_cost_cny(
         return (hit * 0.064 + miss * 0.32 + ct * 1.28) * _USD_TO_CNY / 1_000_000.0
     if "glm-5.3" in m:
         return (hit * 0.0689 + miss * 0.0699 + ct * 1.40) * _USD_TO_CNY / 1_000_000.0
-    if "hy4-flash" in m:
+    if "tencent/hy4-flash" in m:
         return (hit * 0.0015 + miss * 0.035 + ct * 0.1405) * _USD_TO_CNY / 1_000_000.0
-    if "tencent/hy4" in m or m == "hy4":
+    if "hy4-flash" in m:
+        # Tencent TokenHub direct hy4-flash CNY/1M (usage_metrics.py verified)
+        return (hit * 0.02 + miss * 0.50 + ct * 2.00) / 1_000_000.0
+    if "tencent/hy4" in m:
         return (hit * 0.021 + miss * 0.417 + ct * 1.2505) * _USD_TO_CNY / 1_000_000.0
+    if m == "hy4" or m.startswith("hy4-"):
+        # Tencent TokenHub direct hy4 CNY/1M benchmark fallback
+        return (hit * 0.15 + miss * 3.00 + ct * 9.00) / 1_000_000.0
     if "gpt-6-luna-pro" in m:
         return (hit * 0.010 + miss * 0.100 + ct * 0.500) * _USD_TO_CNY / 1_000_000.0
     if "mimo-v2.6" in m:
@@ -242,6 +248,59 @@ def build_deepseek_payload(
     return payload
 
 
+def build_tokenhub_payload(
+    *,
+    model: str,
+    system_prompt: str,
+    user_prompt: str,
+    temperature: float,
+    image_data_urls: list[str] | None = None,
+    max_tokens: int = 1200,
+    reasoning_effort: str = "off",
+    json_mode: bool = False,
+    history_messages: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Build Tencent Cloud TokenHub direct payload (`hy4` temp <= 0.80, omit `top_p`, native `thinking` + implicit cache)."""
+    is_hy4 = "hy4" in (model or "").lower()
+    temp_ceiling = 0.80 if is_hy4 else 1.25
+    eff_temp = max(0.0, min(float(temperature), temp_ceiling))
+    eff = (reasoning_effort or "").strip().lower()
+    disable_think = eff in {"off", "none", "disabled", "false"}
+    enable_think = eff in {"on", "enabled", "true", "low", "medium", "high"}
+    headroom = 0
+    if eff in {"low"}:
+        headroom = 600
+    elif enable_think or eff in {"default", "auto"}:
+        headroom = 1000
+
+    msgs: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+    if history_messages:
+        msgs.extend(dict(m) for m in history_messages)
+    msgs.append(
+        {
+            "role": "user",
+            "content": build_openai_user_content(user_prompt, image_data_urls),
+        }
+    )
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": msgs,
+        "temperature": eff_temp,
+        "max_tokens": max(64, int(max_tokens)) + headroom,
+    }
+    if not is_hy4 and eff_temp > 1.05:
+        payload["top_p"] = 0.78
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
+    if disable_think:
+        payload["thinking"] = {"type": "disabled"}
+    elif enable_think:
+        payload["thinking"] = {"type": "enabled"}
+        if eff in {"low", "medium", "high"}:
+            payload["reasoning_effort"] = eff
+    return payload
+
+
 def build_gemini_multimodal_payload(
     *,
     system_prompt: str,
@@ -308,6 +367,7 @@ class UnifiedLLMClient:
         self._last_gemini_usage: ModelCallUsage | None = None
         self._deepseek_endpoint: str = "/v1/chat/completions"
         self._openrouter_endpoint: str = "/chat/completions"
+        self._tokenhub_endpoint: str = "/chat/completions"
         self._retry_transient: bool = transport is None
 
         if self.provider == "deepseek":
@@ -323,6 +383,23 @@ class UnifiedLLMClient:
                 headers={"Authorization": f"Bearer {config.deepseek_api_key or ''}"},
                 transport=transport,
             )
+        elif self.provider == "tokenhub":
+            self.model = config.tokenhub_model or "hy4"
+            base = (config.tokenhub_base_url or "https://tokenhub.tencentmaas.com/v1").rstrip("/")
+            self._tokenhub_endpoint = "/chat/completions" if base.endswith("/v1") else "/v1/chat/completions"
+            th_kwargs: dict[str, Any] = {
+                "base_url": base,
+                "timeout": 60.0,
+                "headers": {
+                    "Authorization": f"Bearer {config.tokenhub_api_key or ''}",
+                    "Content-Type": "application/json",
+                },
+            }
+            if transport is not None:
+                th_kwargs["transport"] = transport
+            else:
+                th_kwargs["transport"] = httpx.AsyncHTTPTransport(retries=2)
+            self._http = httpx.AsyncClient(**th_kwargs)
         elif self.provider == "openrouter":
             self.model = config.openrouter_model or "google/gemini-3.5-flash-lite"
             base = (config.openrouter_base_url or "https://openrouter.ai/api/v1").rstrip("/")
@@ -371,6 +448,7 @@ class UnifiedLLMClient:
             self.config.deepseek_api_key,
             self.config.gemini_api_key,
             self.config.openrouter_api_key,
+            self.config.tokenhub_api_key,
         ):
             if secret and secret in msg:
                 msg = msg.replace(secret, "[REDACTED]")
@@ -423,6 +501,7 @@ class UnifiedLLMClient:
 
         ds_effort = ""
         or_effort = "off"
+        th_effort = "off"
         is_mind_turn = (
             purpose.startswith("mind_v3_")
             and "consolidation" not in purpose
@@ -432,6 +511,21 @@ class UnifiedLLMClient:
             raw_eff = str(getattr(self.config, "deepseek_reasoning_effort", "low") or "").strip().lower()
             if is_mind_turn and raw_eff in {"low", "medium", "high", "none", "off", "disabled"}:
                 ds_effort = raw_eff
+        elif self.provider == "tokenhub":
+            raw_th_eff = str(getattr(self.config, "tokenhub_reasoning_effort", "off") or "off").strip().lower()
+            if is_mind_turn and raw_th_eff in {
+                "off",
+                "none",
+                "disabled",
+                "on",
+                "enabled",
+                "low",
+                "medium",
+                "high",
+                "default",
+                "auto",
+            }:
+                th_effort = raw_th_eff
         elif self.provider == "openrouter":
             raw_or_eff = str(getattr(self.config, "openrouter_reasoning_effort", "off") or "off").strip().lower()
             if is_mind_turn and (
@@ -496,6 +590,36 @@ class UnifiedLLMClient:
                         billed_usd = float(usage["cost"])
                     except (TypeError, ValueError):
                         billed_usd = None
+            elif self.provider == "tokenhub":
+                assert self._http is not None
+                payload = build_tokenhub_payload(
+                    model=self.model,
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    temperature=temperature,
+                    image_data_urls=cleaned_images or None,
+                    max_tokens=max_tokens,
+                    reasoning_effort=th_effort,
+                    json_mode=False,
+                    history_messages=history_messages,
+                )
+                resp = await self._post_http(self._tokenhub_endpoint, payload)
+                if resp.status_code == 400 and "reasoning_effort" in payload:
+                    payload.pop("reasoning_effort", None)
+                    resp = await self._post_http(self._tokenhub_endpoint, payload)
+                resp.raise_for_status()
+                data = resp.json()
+                msg_obj = data["choices"][0]["message"]
+                raw = str(msg_obj.get("content") or "")
+                reasoning = str(msg_obj.get("reasoning_content") or msg_obj.get("reasoning") or "")
+                usage = data.get("usage") or {}
+                pt = int(usage.get("prompt_tokens") or 0)
+                hit = int(
+                    usage.get("prompt_cache_hit_tokens")
+                    or (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+                    or 0
+                )
+                ct = int(usage.get("completion_tokens") or 0)
             elif self.provider == "deepseek":
                 assert self._http is not None
                 payload = build_deepseek_payload(
@@ -660,6 +784,30 @@ class UnifiedLLMClient:
                     or 0
                 )
                 ct = int(usage.get("completion_tokens") or 0)
+            elif self.provider == "tokenhub":
+                assert self._http is not None
+                payload = build_tokenhub_payload(
+                    model=self.model,
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    temperature=temperature,
+                    image_data_urls=cleaned_images or None,
+                    max_tokens=max_tokens,
+                    reasoning_effort="off",
+                    json_mode=True,
+                )
+                resp = await self._post_http(self._tokenhub_endpoint, payload)
+                resp.raise_for_status()
+                data = resp.json()
+                raw = str(data["choices"][0]["message"]["content"] or "")
+                usage = data.get("usage") or {}
+                pt = int(usage.get("prompt_tokens") or 0)
+                hit = int(
+                    usage.get("prompt_cache_hit_tokens")
+                    or (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+                    or 0
+                )
+                ct = int(usage.get("completion_tokens") or 0)
             elif self.provider == "openrouter":
                 assert self._http is not None
                 payload = build_openrouter_payload(
@@ -793,6 +941,33 @@ class UnifiedLLMClient:
                     cand2 = self._parse_json(raw2)
                     if "parse_error" not in cand2:
                         parsed = cand2
+                elif self.provider == "tokenhub":
+                    assert self._http is not None
+                    retry_payload = build_tokenhub_payload(
+                        model=self.model,
+                        system_prompt=system_prompt,
+                        user_prompt=retry_prompt,
+                        temperature=retry_temp,
+                        image_data_urls=cleaned_images or None,
+                        max_tokens=max_tokens,
+                        reasoning_effort="off",
+                        json_mode=True,
+                    )
+                    r2 = await self._http.post(self._tokenhub_endpoint, json=retry_payload)
+                    r2.raise_for_status()
+                    d2 = r2.json()
+                    raw2 = str(d2["choices"][0]["message"]["content"] or "")
+                    u2 = d2.get("usage") or {}
+                    pt += int(u2.get("prompt_tokens") or 0)
+                    hit += int(
+                        u2.get("prompt_cache_hit_tokens")
+                        or (u2.get("prompt_tokens_details") or {}).get("cached_tokens")
+                        or 0
+                    )
+                    ct += int(u2.get("completion_tokens") or 0)
+                    cand2 = self._parse_json(raw2)
+                    if "parse_error" not in cand2:
+                        parsed = cand2
                 elif self.provider == "openrouter":
                     assert self._http is not None
                     retry_payload = build_openrouter_payload(
@@ -896,5 +1071,6 @@ __all__ = [
     "build_gemini_multimodal_payload",
     "build_openai_user_content",
     "build_openrouter_payload",
+    "build_tokenhub_payload",
     "estimate_cost_cny",
 ]

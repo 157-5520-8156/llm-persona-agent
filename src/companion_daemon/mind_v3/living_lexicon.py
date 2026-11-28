@@ -157,49 +157,32 @@ def sample_volatile_voice_soil(
     wakeup_kind: str,
     current_mood: str = "",
 ) -> str:
-    """Rotate 2 calm rhythm fragments + up to 2 DeepSeek-collected living expressions.
+    """Rotate up to 1 real externally/user-collected living expression into the volatile tail.
 
-    Runs in 0ms locally; injected strictly into the volatile user prompt tail so the
-    static system prefix remains 100% byte-for-byte immutable for KV caching.
+    Deliberately omits static canned sentence templates (which small/mid models tend to copy
+    verbatim out of context) so ONLY genuinely encountered living slang enters the tail, and
+    returns `""` when the lexicon is empty (maximizing KV cache cleanliness).
     """
+    _ = (wakeup_kind, current_mood)
     state = _load_lexicon_state(store)
     cursor = int(state.get("cursor") or 0)
     entries = _prune_entries(state["entries"], now_cst=now_cst)
+    if not entries:
+        return ""
 
-    tags = _select_register_tags(now_cst=now_cst, wakeup_kind=wakeup_kind, current_mood=current_mood)
-    tagged = [txt for tag, txt in VOICE_RHYTHM_POOL if tag in tags]
-    if len(tagged) < 2:
-        tagged = [txt for _, txt in VOICE_RHYTHM_POOL]
-
-    rhythm_a = tagged[cursor % len(tagged)]
-    rhythm_b = tagged[(cursor + 1) % len(tagged)] if len(tagged) > 1 else rhythm_a
-
-    picked_slang: list[str] = []
-    if entries:
-        # Weight slightly toward the newest half while still rotating across the full pool
-        n = len(entries)
-        ordered = list(reversed(entries))
-        for k in range(min(2, n)):
-            it = ordered[(cursor + k) % n]
-            term = str(it.get("term") or "").strip()
-            vibe = str(it.get("vibe") or "").strip()
-            if term:
-                picked_slang.append(f"「{term}」（{vibe}）" if vibe else f"「{term}」")
-
-    # Persist rotated cursor cleanly without touching any static prompt
+    ordered = list(reversed(entries))
+    it = ordered[cursor % len(ordered)]
+    term = str(it.get("term") or "").strip()
+    vibe = str(it.get("vibe") or "").strip()
     store.save_kv(
         LIVING_LEXICON_KV_KEY,
         {"entries": entries, "cursor": (cursor + 1) % 100000},
         at=now_cst,
     )
-
-    lines = [
-        "【随手语感参照（只借松弛短句节奏，不抄内容、不硬塞热词）】",
-        f"- 节奏：{rhythm_a} ｜ {rhythm_b}" if rhythm_b != rhythm_a else f"- 节奏：{rhythm_a}",
-    ]
-    if picked_slang:
-        lines.append("- 最近顺耳的活词（贴题才顺嘴用）：" + "、".join(picked_slang))
-    return "\n".join(lines)
+    if not term:
+        return ""
+    item_str = f"「{term}」（{vibe}）" if vibe else f"「{term}」"
+    return f"【最近顺耳的活词（贴题才顺嘴用，不硬塞）】\n- {item_str}"
 
 
 __all__ = [

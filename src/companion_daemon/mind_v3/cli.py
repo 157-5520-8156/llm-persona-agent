@@ -21,7 +21,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--port", type=int, default=8787, help="Bind port (default: 8787)")
     parser.add_argument(
         "--provider",
-        choices=("deepseek", "gemini"),
+        choices=("tokenhub", "openrouter", "deepseek", "gemini"),
         default=None,
         help="Override primary LLM provider (default: MIND_V3_PROVIDER or deepseek)",
     )
