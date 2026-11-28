@@ -141,7 +141,12 @@ def build_openrouter_payload(
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
     if disable_reasoning:
-        payload["reasoning"] = {"enabled": False}
+        if "glm-5.3" in (model or "").lower():
+            # OpenRouter Z.ai GLM-5.3 rejects reasoning.enabled=false (400 mandatory),
+            # while reasoning.effort="low" succeeds on request #1 (~55 reasoning tokens, 1.5s latency).
+            payload["reasoning"] = {"effort": "low"}
+        else:
+            payload["reasoning"] = {"enabled": False}
     return payload
 
 
@@ -405,8 +410,12 @@ class UnifiedLLMClient:
                 )
                 resp = await self._post_http(self._openrouter_endpoint, payload)
                 if resp.status_code == 400 and "reasoning" in (resp.text or "").lower():
-                    payload.pop("reasoning", None)
-                    resp = await self._post_http(self._openrouter_endpoint, payload)
+                    if payload.get("reasoning") == {"enabled": False} and "mandatory" in (resp.text or "").lower():
+                        payload["reasoning"] = {"effort": "low"}
+                        resp = await self._post_http(self._openrouter_endpoint, payload)
+                    if resp.status_code == 400 and "reasoning" in (resp.text or "").lower():
+                        payload.pop("reasoning", None)
+                        resp = await self._post_http(self._openrouter_endpoint, payload)
                 resp.raise_for_status()
                 data = resp.json()
                 msg_obj = data["choices"][0]["message"]
