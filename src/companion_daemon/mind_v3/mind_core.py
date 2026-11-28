@@ -2134,7 +2134,12 @@ class MindCore:
                 max_tokens=1100,
                 reasoning_override=reason_ov,
             )
-            action, _ok = parse_plain_tag_action(raw_text, reasoning)
+            # Only parse explicit model `content` for solitary reflection — NEVER fall back to
+            # dumping raw meta chain-of-thought (`reasoning`) into episodic memory or journal!
+            if raw_text.strip():
+                action, parse_ok = parse_plain_tag_action(raw_text, "")
+            else:
+                action, parse_ok = MindAction(), False
         else:
             raw_out, tel = await self.llm.complete_json(
                 system_prompt=self.static_prefix,
@@ -2144,24 +2149,25 @@ class MindCore:
                 max_tokens=900,
             )
             action = parse_mind_action(raw_out)
+            parse_ok = True
 
         # Hard architectural invariant: solitary reflection NEVER sends QQ messages!
         action.messages = []
-        thought = (action.inner_thought or "").strip()
-        if not thought and action.notebook_update:
+        thought = (action.inner_thought or "").strip() if parse_ok else ""
+        if not thought and parse_ok and action.notebook_update:
             thought = str(
                 action.notebook_update.get("update_undercurrent")
                 or action.notebook_update.get("current_mood")
                 or ""
             ).strip()
 
-        if action.notebook_update:
+        if parse_ok and action.notebook_update:
             await self._apply_notebook_update(
                 action,
                 now_cst=now_cst,
                 wakeup_kind="solitary_reflection",
             )
-        if thought:
+        if parse_ok and thought:
             await self.memory.add_episodic(
                 kind="episodic_self",
                 text=thought[:280],

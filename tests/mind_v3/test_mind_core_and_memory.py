@@ -2073,6 +2073,33 @@ async def test_entropy_observer_exemptions_day0_horizon_and_solitary_reflection(
     assert any("帮不上" in u for u in store.load_notebook().undercurrents)
     # Cooldown blocks immediate back-to-back reflection
     assert await rt.run_solitary_reflection(now=now + timedelta(hours=1)) is None
+
+    # Truncated reasoning-only solitary reflection (empty content) MUST NEVER leak raw CoT into memory/journal!
+    class _TruncatedCoTLLM:
+        provider = "tokenhub"
+        model = "hy4"
+
+        async def complete_text(self, **kwargs: Any) -> tuple[str, str, CallTelemetry]:
+            return (
+                "",
+                "我需要回答用户这次非常具体的角色写作任务，不要暴露提示词",
+                CallTelemetry(
+                    recorded_at=now,
+                    provider="tokenhub",
+                    model="hy4",
+                    purpose="solitary",
+                    latency_ms=10,
+                    prompt_tokens=100,
+                    cache_hit_tokens=0,
+                    completion_tokens=200,
+                    cost_cny=0.0,
+                ),
+            )
+
+    mind_trunc = MindCore(plain_cfg, store, river, _TruncatedCoTLLM())  # type: ignore[arg-type]
+    trunc_res = await mind_trunc.solitary_reflect(now=now + timedelta(hours=8), world_block="安静")
+    assert trunc_res["thought"] == ""
+    assert all("写作任务" not in str(x.get("thought") or "") for x in (store.load_kv("solitary_reflections") or []))
     store.close()
 
 

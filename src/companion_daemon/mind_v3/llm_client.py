@@ -269,9 +269,11 @@ def build_tokenhub_payload(
     enable_think = eff in {"on", "enabled", "true", "low", "medium", "high"}
     headroom = 0
     if eff in {"low"}:
-        headroom = 600
+        headroom = 800
     elif enable_think or eff in {"default", "auto"}:
-        headroom = 1000
+        # TokenHub hy4 thinking traces with the full 10k-char atlas routinely use 1,800-2,600 tokens;
+        # provide generous headroom so `content` is never truncated empty inside reasoning_content.
+        headroom = 2800 if is_hy4 else 1200
 
     msgs: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
     if history_messages:
