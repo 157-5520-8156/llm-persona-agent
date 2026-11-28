@@ -336,6 +336,50 @@ class MindV3Store:
             for r in reversed(rows)
         ]
 
+    def earliest_world_event_at(self) -> datetime | None:
+        """Earliest recorded world event timestamp (for accurate solo-life span calculation)."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT MIN(occurred_at) AS earliest_at FROM world_events"
+            ).fetchone()
+        if not row or not row["earliest_at"]:
+            return None
+        return to_shanghai(row["earliest_at"])
+
+    def recent_world_events_by_weight(
+        self,
+        *,
+        causal_weight: str,
+        since: datetime | None = None,
+        limit: int = 30,
+    ) -> list[WorldEvent]:
+        """Fetch world events filtered by causal_weight so high-frequency ambient ticks never evict causal arcs."""
+        with self._lock:
+            if since is not None:
+                rows = self._conn.execute(
+                    "SELECT * FROM world_events WHERE causal_weight=? AND occurred_at >= ? "
+                    "ORDER BY occurred_at DESC LIMIT ?",
+                    (causal_weight, since.astimezone(SHANGHAI_TZ).isoformat(), limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM world_events WHERE causal_weight=? ORDER BY occurred_at DESC LIMIT ?",
+                    (causal_weight, limit),
+                ).fetchall()
+        return [
+            WorldEvent(
+                event_id=str(r["event_id"]),
+                occurred_at=to_shanghai(r["occurred_at"]) or now_shanghai(),
+                causal_weight=str(r["causal_weight"]),
+                summary=str(r["summary"]),
+                unknown_boundary=str(r["unknown_boundary"]),
+                involved_npcs=tuple(json.loads(r["involved_npcs_json"] or "[]")),
+                shared_with_user=bool(r["shared_with_user"]),
+                irreversible=bool(r["irreversible"]),
+            )
+            for r in reversed(rows)
+        ]
+
     def mark_world_event_shared(self, event_id: str) -> None:
         with self._lock:
             self._conn.execute(
@@ -405,6 +449,25 @@ class MindV3Store:
             rows = self._conn.execute(
                 "SELECT * FROM episodic_memories WHERE superseded_by IS NULL ORDER BY occurred_at DESC LIMIT ?",
                 (limit,),
+            ).fetchall()
+        return [self._row_to_mem(r) for r in reversed(rows)]
+
+    def all_active_memories_by_kind(
+        self,
+        kinds: tuple[str, ...] | list[str] | set[str],
+        *,
+        limit: int = 400,
+    ) -> list[EpisodicMemory]:
+        """Query active memories strictly within selected `kind`s so long-term repertoire/chapters never starve."""
+        clean_kinds = [str(k).strip() for k in kinds if str(k).strip()]
+        if not clean_kinds:
+            return []
+        placeholders = ",".join("?" for _ in clean_kinds)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM episodic_memories WHERE superseded_by IS NULL AND kind IN ({placeholders}) "
+                "ORDER BY occurred_at DESC LIMIT ?",
+                (*clean_kinds, limit),
             ).fetchall()
         return [self._row_to_mem(r) for r in reversed(rows)]
 

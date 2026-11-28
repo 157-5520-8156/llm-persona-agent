@@ -34,7 +34,7 @@ from .interactions import (
     update_interaction,
 )
 from .media_plugin import MediaPlugin
-from .memory_river import _cjk_bigrams
+from .memory_river import _cjk_bigrams, infer_active_affect_dims
 from .models import (
     SHANGHAI_TZ,
     ChatMessage,
@@ -705,6 +705,44 @@ class MindV3Runtime:
                     merged.append(u)
             nb_obj.undercurrents = merged[-4:]
 
+    def _is_cold_start_private(self, nb: Any | None = None) -> bool:
+        """Single source of truth for cold-start 0-QQ privacy.
+
+        Strictly requires at least one real counterpart message OR established shared idioculture.
+        NEVER lets her own private `dominant_tide` (written by solitary_reflect) punch a hole in
+        cold-start privacy!
+        """
+        has_user_chat = (
+            self.store.has_user_message()
+            if hasattr(self.store, "has_user_message")
+            else True
+        )
+        if has_user_chat:
+            return False
+        nb_cur = nb if nb is not None else self.store.load_notebook()
+        return not bool(getattr(nb_cur, "idioculture", None))
+
+    async def _persist_world_semantic_takeaway(
+        self,
+        world_sem: dict[str, Any] | None,
+        *,
+        occurred_at: datetime,
+    ) -> None:
+        if not isinstance(world_sem, dict):
+            return
+        tk = str(world_sem.get("takeaway") or "").strip()
+        if not tk or not hasattr(self.memory, "add_semantic_repertoire"):
+            return
+        try:
+            await self.memory.add_semantic_repertoire(
+                takeaway=tk,
+                occurred_at=occurred_at,
+                origin_hint=str(world_sem.get("origin_hint") or ""),
+                embed=True,
+            )
+        except Exception as exc:
+            logger.warning("Failed persisting world semantic_takeaway: %s", exc)
+
     async def run_world_tick(self, *, now: datetime | None = None) -> WorldEvent | None:
         """Run one independent WorldEngine tick and close the World -> MemoryRiver -> Mind loop."""
         turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
@@ -717,6 +755,14 @@ class MindV3Runtime:
         ev = await self.world.tick(now=turn_now)
         self._last_world_tick_at = turn_now
         self._sync_macro_undercurrents_to_mind()
+        raw_world_sem = getattr(self.world, "last_semantic_takeaway", None)
+        pending_world_sem: dict[str, Any] | None = (
+            dict(raw_world_sem)
+            if isinstance(raw_world_sem, dict) and str(raw_world_sem.get("takeaway") or "").strip()
+            else None
+        )
+        if pending_world_sem is not None:
+            self.world.last_semantic_takeaway = None
         meta_after = self.store.load_kv("world_meta")
         new_woke_at = (
             str(meta_after.get("last_woke_up_at") or "")
@@ -731,11 +777,27 @@ class MindV3Runtime:
                 )
             except Exception as exc:
                 logger.warning("Sleep homeostasis reset skipped: %s", exc)
+
+        # Defer `world_sem` on awake `causal` ticks that will immediately run first-person
+        # `solitary_reflect` so third-person `world_sem` never prematurely supersedes her old
+        # schema before she gets to reflect on it first-person!
+        will_reflect_causal = bool(
+            ev is not None
+            and ev.causal_weight == "causal"
+            and not self.world.load_embodied().asleep
+            and hasattr(self.mind, "solitary_reflect")
+        )
+        if pending_world_sem is not None and not will_reflect_causal:
+            await self._persist_world_semantic_takeaway(pending_world_sem, occurred_at=turn_now)
+            pending_world_sem = None
+
         if ev is None:
             return None
 
-        # Wire #3: Persist causal / NPC-involved life events into long-term MemoryRiver (ToM protected!)
-        if ev.causal_weight == "causal" or bool(ev.involved_npcs):
+        # Wire #3: Persist ONLY genuine `causal` life events into long-term `episodic_world` (ToM protected!).
+        # Routine `ambient` ticks (even when mentioning a roommate/parent) already update `npcs` and any
+        # worthy angle/joke flows through `semantic_takeaway`, so they never flood foreground chat cards!
+        if ev.causal_weight == "causal":
             if hasattr(self.memory, "add_episodic"):
                 try:
                     await self.memory.add_episodic(
@@ -751,24 +813,34 @@ class MindV3Runtime:
         if self.world.load_embodied().asleep:
             return ev
 
-        # Hard cold-start life privacy invariant: when the counterpart has NEVER sent a single
-        # message yet (and there is no shared idioculture / surfaced dominant_tide), let her live
-        # her own independent life quietly without ANY automatic QQ wakeup (neither world_event
-        # nor BGE 20y resonance nor ambient ripple) until the counterpart breaks the ice.
+        # Hard cold-start life privacy invariant (strictly ZERO QQ wakeups until counterpart breaks ice;
+        # private `dominant_tide` NEVER bypasses this lock!). Private `solitary_reflect` still runs!
         nb_now = self.store.load_notebook()
-        has_user_chat = (
-            self.store.has_user_message()
-            if hasattr(self.store, "has_user_message")
-            else True
-        )
-        if (
-            not has_user_chat
-            and not nb_now.idioculture
-            and not (nb_now.dominant_tide or "").strip()
-        ):
-            logger.info(
-                "Cold-start life privacy: deferred QQ wakeup for world tick until counterpart breaks the ice"
-            )
+        if self._is_cold_start_private(nb_now):
+            if ev.causal_weight == "causal" and hasattr(self.mind, "solitary_reflect"):
+                cold_bge: dict[str, Any] | None = None
+                if hasattr(self.memory, "match_bge_prehistory_resonance"):
+                    try:
+                        cand_c = await self.memory.match_bge_prehistory_resonance(ev.summary, threshold=0.65)
+                        if cand_c and self._claim_organic_dedupe(str(cand_c["dedupe_key"]), now=turn_now, ttl_hours=48.0):
+                            cold_bge = cand_c
+                    except Exception as exc:
+                        logger.warning("Cold-start BGE prehistory resonance check failed: %s", exc)
+                sol_res: dict[str, Any] | None = None
+                try:
+                    sol_res = await self.run_solitary_reflection(
+                        now=turn_now,
+                        force=True,
+                        reason_hint=str(cold_bge["spark"]) if cold_bge else ev.summary,
+                    )
+                except Exception as exc:
+                    logger.warning("Cold-start private solitary reflection failed: %s", exc)
+                if pending_world_sem is not None and not (isinstance(sol_res, dict) and sol_res.get("semantic_takeaway")):
+                    await self._persist_world_semantic_takeaway(pending_world_sem, occurred_at=turn_now)
+            else:
+                logger.info(
+                    "Cold-start life privacy: deferred QQ wakeup for world tick until counterpart breaks the ice"
+                )
             return ev
 
         # Lever 1: Zero-LLM local BGE-M3 high-precision 20-year memory echo (cos >= 0.65, 48h dedupe)
@@ -786,14 +858,19 @@ class MindV3Runtime:
         # organically emits `[想找他]` does `run_solitary_reflection` bridge into Tier 2 `solitary_spillover` QQ outreach.
         if ev.causal_weight == "causal":
             if hasattr(self.mind, "solitary_reflect"):
+                sol_res_open: dict[str, Any] | None = None
                 try:
-                    await self.run_solitary_reflection(
+                    sol_res_open = await self.run_solitary_reflection(
                         now=turn_now,
                         force=True,
                         reason_hint=str(bge_spark["spark"]) if bge_spark else ev.summary,
                     )
                 except Exception as exc:
                     logger.warning("Inner-first causal solitary reflection failed: %s", exc)
+                if pending_world_sem is not None and not (
+                    isinstance(sol_res_open, dict) and sol_res_open.get("semantic_takeaway")
+                ):
+                    await self._persist_world_semantic_takeaway(pending_world_sem, occurred_at=turn_now)
             else:
                 wk_kind = "spontaneous_resonance" if bge_spark else "world_event"
                 dec = self.governor.evaluate_wakeup(
@@ -821,7 +898,7 @@ class MindV3Runtime:
         if self._has_unanswered_self_streak(count=2):
             return ev
 
-        # Wire #4b: High-precision BGE 20y echo on ambient sensory events
+        # Wire #4b: High-precision BGE 20y echo on ambient sensory events (post-icebreak, governed by OutreachGovernor)
         if bge_spark:
             dec_bge = self.governor.evaluate_wakeup(
                 wakeup_kind="spontaneous_resonance",
@@ -840,7 +917,7 @@ class MindV3Runtime:
                     logger.warning("Ambient BGE 20y resonance wakeup failed: %s", exc)
             return ev
 
-        # Wire #4c: 0ms 6D CCRT / idioculture / counterpart_threads / lingering-thought resonance check!
+        # Wire #4c: 0ms equal-treatment 6D CCRT / idioculture / counterpart_threads / private & shared memory resonance!
         if hasattr(self.memory, "detect_organic_resonance"):
             nb = self.store.load_notebook()
             res_sig = inspect.signature(self.memory.detect_organic_resonance)
@@ -852,9 +929,13 @@ class MindV3Runtime:
             }
             if "counterpart_threads" in res_sig.parameters:
                 res_kw["counterpart_threads"] = nb.counterpart_threads
+            if "active_affect_dims" in res_sig.parameters:
+                res_kw["active_affect_dims"] = infer_active_affect_dims(nb.current_mood, nb.dominant_tide)
             spark = self.memory.detect_organic_resonance(ev.summary, **res_kw)
             if spark:
-                if spark.get("source") == "counterpart_thread" and hasattr(self.mind, "solitary_reflect"):
+                if spark.get("source") in {"counterpart_thread", "private_memory"} and hasattr(
+                    self.mind, "solitary_reflect"
+                ):
                     if self._claim_organic_dedupe(str(spark["dedupe_key"]), now=turn_now, ttl_hours=18.0):
                         try:
                             await self.run_solitary_reflection(
@@ -863,8 +944,8 @@ class MindV3Runtime:
                                 reason_hint=str(spark["spark"]),
                             )
                         except Exception as exc:
-                            logger.warning("Counterpart-thread resonance reflection failed: %s", exc)
-                else:
+                            logger.warning("Private/counterpart resonance reflection failed: %s", exc)
+                elif spark.get("source") != "private_memory":
                     dec_amb = self.governor.evaluate_wakeup(
                         wakeup_kind="spontaneous_resonance",
                         now=turn_now,
@@ -899,10 +980,12 @@ class MindV3Runtime:
         if embodied.asleep:
             return None
 
-        # 0. Slow-cycle weekly/monthly relationship & portrait consolidation (0ms check when not due!)
+        # 0. Slow-cycle equal-treatment life & Tier-1 identity consolidation (0ms check when not due!)
+        # Guard with `_bookkeep_lock` so concurrent background bookkeeper writes cannot race with consolidation.
         if hasattr(self.mind, "consolidate_long_term_memory"):
             try:
-                await self.mind.consolidate_long_term_memory(now=turn_now)
+                async with self._bookkeep_lock:
+                    await self.mind.consolidate_long_term_memory(now=turn_now)
             except Exception as exc:
                 logger.warning("Long-term memory consolidation failed (non-blocking): %s", exc)
 
@@ -993,13 +1076,21 @@ class MindV3Runtime:
                     }
                     if "counterpart_threads" in res_feed_sig.parameters:
                         feed_res_kw["counterpart_threads"] = nb.counterpart_threads
+                    if "active_affect_dims" in res_feed_sig.parameters:
+                        feed_res_kw["active_affect_dims"] = infer_active_affect_dims(
+                            nb.current_mood, nb.dominant_tide
+                        )
                     spark = self.memory.detect_organic_resonance(item, **feed_res_kw)
                     if spark and (best_spark is None or int(spark["score"]) > int(best_spark["score"])):
                         best_spark = spark
                 if newly_scanned:
                     self.store.save_kv("scanned_passive_feed", (scanned + newly_scanned)[-80:], at=turn_now)
                 if best_spark:
-                    if best_spark.get("source") == "counterpart_thread" and hasattr(self.mind, "solitary_reflect"):
+                    is_cold_feed = self._is_cold_start_private(nb)
+                    private_feed_route = is_cold_feed or (
+                        best_spark.get("source") in {"counterpart_thread", "private_memory"}
+                    )
+                    if private_feed_route and hasattr(self.mind, "solitary_reflect"):
                         if self._claim_organic_dedupe(str(best_spark["dedupe_key"]), now=turn_now, ttl_hours=18.0):
                             await self.run_solitary_reflection(
                                 now=turn_now,
@@ -1007,21 +1098,22 @@ class MindV3Runtime:
                                 reason_hint=str(best_spark["spark"]),
                             )
                             return "solitary_reflection"
-                    dec_feed = self.governor.evaluate_wakeup(
-                        wakeup_kind="spontaneous_resonance",
-                        now=turn_now,
-                        has_dominant_tide=bool((nb.dominant_tide or "").strip()),
-                    )
-                    if dec_feed.allowed and self._claim_organic_dedupe(
-                        str(best_spark["dedupe_key"]), now=turn_now, ttl_hours=18.0
-                    ):
-                        await self.run_living_checkin(
-                            now=turn_now,
-                            hint=str(best_spark["spark"]),
+                    elif (not is_cold_feed) and best_spark.get("source") != "private_memory":
+                        dec_feed = self.governor.evaluate_wakeup(
                             wakeup_kind="spontaneous_resonance",
-                            governor_tier=dec_feed.tier,
+                            now=turn_now,
+                            has_dominant_tide=bool((nb.dominant_tide or "").strip()),
                         )
-                        return "spontaneous_resonance"
+                        if dec_feed.allowed and self._claim_organic_dedupe(
+                            str(best_spark["dedupe_key"]), now=turn_now, ttl_hours=18.0
+                        ):
+                            await self.run_living_checkin(
+                                now=turn_now,
+                                hint=str(best_spark["spark"]),
+                                wakeup_kind="spontaneous_resonance",
+                                governor_tier=dec_feed.tier,
+                            )
+                            return "spontaneous_resonance"
 
         # 4. Late-night drowsiness transition (ONLY during genuine late-night hours 22:00-03:59, never at 10 AM!)
         is_night_window = turn_now.hour >= 22 or turn_now.hour < 4
@@ -1030,8 +1122,9 @@ class MindV3Runtime:
             or ((turn_now.hour >= 23 or turn_now.hour < 4) and embodied.awake_hours >= 13.0)
         )
         if is_late_drowsy:
-            # Skip circadian_winddown if she already spoke within 45m OR already exchanged goodnight
-            # this evening without any new conversation since (prevents redundant 23:15 "晚安" echo).
+            is_cold_start_late = self._is_cold_start_private(nb)
+            # Skip circadian_winddown if cold-start private, or she already spoke within 45m,
+            # or already exchanged goodnight this evening without any new conversation since.
             recent_tail = self.store.recent_messages(limit=4)
             recent_self_late = [m for m in recent_tail if m.speaker == "self"]
             recently_spoke_late = any(
@@ -1050,7 +1143,8 @@ class MindV3Runtime:
             )
             wind_key = f"circadian_winddown:{night_date}"
             if (
-                not recently_spoke_late
+                not is_cold_start_late
+                and not recently_spoke_late
                 and not already_goodnight_tonight
                 and self._claim_organic_dedupe(wind_key, now=turn_now, ttl_hours=18.0)
             ):
@@ -1098,15 +1192,20 @@ class MindV3Runtime:
                     return "hot_lull"
 
         # 5. Prolonged unresolved silence (>=18h) -> 6D CCRT resonance or quiet inner rumination
-        if silence_h >= 18.0 and (nb.lingering_thoughts or nb.dominant_tide):
+        if silence_h >= 18.0 and (nb.lingering_thoughts or nb.dominant_tide) and not self._is_cold_start_private(nb):
             if nb.lingering_thoughts and hasattr(self.memory, "detect_organic_resonance"):
-                spark = self.memory.detect_organic_resonance(
-                    "",
-                    now=turn_now,
-                    silence_gap_hours=silence_h,
-                    lingering_thoughts=nb.lingering_thoughts,
-                    idioculture=nb.idioculture,
-                )
+                res_sil_sig = inspect.signature(self.memory.detect_organic_resonance)
+                sil_kw: dict[str, Any] = {
+                    "now": turn_now,
+                    "silence_gap_hours": silence_h,
+                    "lingering_thoughts": nb.lingering_thoughts,
+                    "idioculture": nb.idioculture,
+                }
+                if "active_affect_dims" in res_sil_sig.parameters:
+                    sil_kw["active_affect_dims"] = infer_active_affect_dims(
+                        nb.current_mood, nb.dominant_tide
+                    )
+                spark = self.memory.detect_organic_resonance("", **sil_kw)
                 if spark and self._claim_organic_dedupe(str(spark["dedupe_key"]), now=turn_now, ttl_hours=12.0):
                     await self.run_living_checkin(
                         now=turn_now,
@@ -1139,11 +1238,22 @@ class MindV3Runtime:
     # Minimum physical anti-loop debounce between two private reflections (NO fixed daily count cap!).
     SOLITARY_ANTI_LOOP_DEBOUNCE_MINUTES: float = 40.0
 
+    def _load_pending_solitary_echoes(self) -> list[dict[str, Any]]:
+        """Load per-source pending solitary echoes (seamlessly normalizes legacy single-dict format)."""
+        raw = self.store.load_kv("solitary_pending_echo")
+        items: list[dict[str, Any]] = []
+        if isinstance(raw, list):
+            items = [dict(x) for x in raw if isinstance(x, dict) and x.get("due_at")]
+        elif isinstance(raw, dict) and raw.get("due_at"):
+            items = [dict(raw)]
+        items.sort(key=lambda it: str(it.get("due_at") or ""))
+        return items
+
     def evaluate_organic_solitary_trigger(self, *, now: datetime) -> tuple[str, str, str] | None:
         """Organically decide whether a private solitary reflection is naturally due right now.
 
         Zero hardcoded daily caps and zero rigid timer ladders! Driven purely by:
-        1. `self_echo`: she herself left a `[还没放下]` mental return point when last reflecting;
+        1. `self_echo`: she herself left a `[还没放下]` mental return point (up to 3 days) when last reflecting;
         2. `chat_aftermath`: a recent emotionally/relationally weighted chat ended and went quiet;
         3. `event_salience`: an undigested `causal` real-world life event occurred >=20m ago;
         4. `quiet_evening`: optional gentle end-of-day wind-down drift (21:30-23:30) ONLY if she
@@ -1170,14 +1280,14 @@ class MindV3Runtime:
             if 0.0 <= chat_quiet_min < 18.0:
                 return None
 
-        # Pathway 1 & 2: Pending self-scheduled `[还没放下]` echo OR post-chat emotional aftermath
-        pending_raw = self.store.load_kv("solitary_pending_echo")
-        if isinstance(pending_raw, dict) and pending_raw.get("due_at"):
-            due_dt = to_shanghai(pending_raw.get("due_at"))
+        # Pathway 1 & 2: Pending self-scheduled `[还没放下]` echo (1-3d Rimé delayed digestion)
+        # OR post-chat emotional aftermath (isolated per-source so chat_aftermath NEVER clobbers self_echo!)
+        for item in self._load_pending_solitary_echoes():
+            due_dt = to_shanghai(item.get("due_at"))
             if due_dt is not None and turn_now >= due_dt:
-                src = str(pending_raw.get("source") or "self_echo")
-                note = str(pending_raw.get("note") or "").strip()
-                token = str(pending_raw.get("token") or f"{src}:{due_dt.isoformat()}")
+                src = str(item.get("source") or "self_echo")
+                note = str(item.get("note") or "").strip()
+                token = str(item.get("token") or f"{src}:{due_dt.isoformat()}")
                 return src, note, token
 
         # Pathway 3: Undigested real-world `causal` event (>=20m old, <=36h old)
@@ -1226,19 +1336,39 @@ class MindV3Runtime:
         token: str = "",
         now: datetime | None = None,
     ) -> None:
-        """Persist a single-slot organic solitary reflection trigger (chat aftermath or self `[还没放下]`)."""
+        """Persist a per-source bounded queue (max 3) of organic solitary echoes so `chat_aftermath`
+        NEVER clobbers a multi-day Rimé `[还没放下]` `self_echo`.
+        """
         turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
-        self.store.save_kv(
-            "solitary_pending_echo",
+        src = (source or "self_echo").strip()
+        existing: list[dict[str, Any]] = []
+        for it in self._load_pending_solitary_echoes():
+            if str(it.get("source") or "") == src:
+                continue
+            # Keep ALL future echoes from other sources, AND keep multi-day Rimé delayed echoes
+            # (>=12h scheduled span) that came due while asleep/chatting (<36h overdue); retire only
+            # short same-day echoes already missed before this new scheduling moment.
+            it_due = to_shanghai(it.get("due_at"))
+            it_sched = to_shanghai(it.get("scheduled_at"))
+            if it_due is not None and it_due <= turn_now:
+                is_multiday_echo = (
+                    it_sched is not None and (it_due - it_sched).total_seconds() >= 12.0 * 3600.0
+                )
+                overdue_hours = (turn_now - it_due).total_seconds() / 3600.0
+                if not (is_multiday_echo and overdue_hours < 36.0):
+                    continue
+            existing.append(it)
+        existing.append(
             {
-                "source": source,
+                "source": src,
                 "due_at": due_at.astimezone(SHANGHAI_TZ).isoformat(),
                 "note": (note or "").strip()[:140],
-                "token": token or f"{source}:{due_at.astimezone(SHANGHAI_TZ).isoformat()}",
+                "token": token or f"{src}:{due_at.astimezone(SHANGHAI_TZ).isoformat()}",
                 "scheduled_at": turn_now.isoformat(),
-            },
-            at=turn_now,
+            }
         )
+        existing.sort(key=lambda it: str(it.get("due_at") or ""))
+        self.store.save_kv("solitary_pending_echo", existing[:3], at=turn_now)
 
     async def run_solitary_reflection(
         self,
@@ -1275,13 +1405,19 @@ class MindV3Runtime:
             if result.get("life_intention") and hasattr(self.world, "apply_self_intention"):
                 self.world.apply_self_intention(str(result["life_intention"]), now=turn_now)
 
-        # Clear consumed pending echo BEFORE storing any newly self-scheduled `[还没放下]` revisit
-        if source in {"self_echo", "chat_aftermath"} or force:
-            pending_now = self.store.load_kv("solitary_pending_echo")
-            if isinstance(pending_now, dict) and (
-                not dedupe_token or str(pending_now.get("token") or "") == dedupe_token or force
-            ):
-                self.store.save_kv("solitary_pending_echo", {}, at=turn_now)
+        # Clear ONLY the consumed pending echo (NEVER wipe an unrelated multi-day `self_echo`!)
+        if source in {"self_echo", "chat_aftermath"}:
+            pending_list = self._load_pending_solitary_echoes()
+            remaining = [
+                it
+                for it in pending_list
+                if not (
+                    (dedupe_token and str(it.get("token") or "") == dedupe_token)
+                    or (not dedupe_token and str(it.get("source") or "") == source)
+                )
+            ]
+            if len(remaining) != len(pending_list):
+                self.store.save_kv("solitary_pending_echo", remaining, at=turn_now)
 
         meta_raw = self.store.load_kv("solitary_reflection_meta")
         meta = dict(meta_raw) if isinstance(meta_raw, dict) else {}
@@ -1326,12 +1462,7 @@ class MindV3Runtime:
         result["spillover_reason"] = ""
         if reach_impulse and not self.world.load_embodied().asleep:
             nb_post = self.store.load_notebook()
-            has_user_chat = (
-                self.store.has_user_message()
-                if hasattr(self.store, "has_user_message")
-                else True
-            )
-            if has_user_chat or nb_post.idioculture or (nb_post.dominant_tide or "").strip():
+            if not self._is_cold_start_private(nb_post):
                 dec_sp = self.governor.evaluate_wakeup(
                     wakeup_kind="solitary_spillover",
                     now=turn_now,

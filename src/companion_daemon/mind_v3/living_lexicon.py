@@ -23,20 +23,6 @@ LEXICON_TTL_DAYS = 21.0
 _ALLOWED_SOURCES = frozenset({"feed", "user"})
 _STRIP_BRACKETS_RE = re.compile(r"^[「」『』“”\"'‘’【】\[\]()（）\s]+|[「」『』“”\"'‘’【】\[\]()（）\s]+$")
 
-# Curated multi-register everyday 21yo Shanghai student QQ rhythm fragments (varied ultra-short, single, & occasional 2-bubble with natural light punctuation).
-VOICE_RHYTHM_POOL: tuple[tuple[str, str], ...] = (
-    ("vent", "排二十分钟队红烧肉没了，最后默默点了番茄炒蛋"),
-    ("vent", "改一下午格式闪退了 / 我真的想原地关机"),
-    ("vent", "这课件看得头大，先下楼买杯热的"),
-    ("banter", "真的假的？"),
-    ("banter", "笑死，居然还有这种操作"),
-    ("banter", "行吧行吧，算你说得对"),
-    ("sleepy", "好困，差点对着PPT直接睡过去"),
-    ("warm", "听着不错诶，回头我也去看看"),
-    ("daily", "外面风好大，拿个快递手都吹木了"),
-    ("soft", "刚才发完看了一眼感觉语气有点冲，其实没那个意思"),
-)
-
 
 def _clean_term(raw: Any) -> str:
     s = _STRIP_BRACKETS_RE.sub("", str(raw or "").strip())
@@ -131,25 +117,6 @@ def load_living_lexicon(store: MindV3Store, *, now: datetime | None = None) -> l
     return _prune_entries(state["entries"], now_cst=now_cst)
 
 
-def _select_register_tags(
-    *,
-    now_cst: datetime,
-    wakeup_kind: str,
-    current_mood: str,
-) -> tuple[str, ...]:
-    wk = (wakeup_kind or "").strip().lower()
-    mood = (current_mood or "").strip()
-    if "winddown" in wk or now_cst.hour >= 23 or now_cst.hour < 5:
-        return ("sleepy", "soft", "warm")
-    if any(k in mood for k in ("堵", "烦", "气", "累", "蔫", "委屈", "难受")):
-        return ("vent", "soft", "daily")
-    if any(k in mood for k in ("暖", "甜", "开心", "高兴", "踏实", "发软", "不好意思")):
-        return ("warm", "banter", "soft")
-    if "world_event" in wk or "resonance" in wk:
-        return ("daily", "vent")
-    return ("banter", "warm", "daily", "soft")
-
-
 def sample_volatile_voice_soil(
     store: MindV3Store,
     *,
@@ -188,7 +155,6 @@ def sample_volatile_voice_soil(
 __all__ = [
     "LIVING_LEXICON_KV_KEY",
     "MAX_LIVING_LEXICON",
-    "VOICE_RHYTHM_POOL",
     "load_living_lexicon",
     "record_living_lexicon_entry",
     "sample_volatile_voice_soil",

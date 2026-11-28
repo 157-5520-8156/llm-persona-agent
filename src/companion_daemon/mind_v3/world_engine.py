@@ -148,12 +148,12 @@ _LIFE_TEXTURE_SEEDS: tuple[tuple[str, tuple[int, int], str], ...] = (
     (
         "culture_digest",
         (10, 24),
-        "真读进去一条活水精神食粮：从下方真实豆瓣书评、热映电影、知乎日报或B站热门视频里挑一条她花时间读完或看完的，写出具体哪句话/哪段让她不服气、发笑、审美触动或照见自己（若为B站视频顺手保留原BV链接，标 causal）",
+        "真读进去一条活水精神食粮：从下方真实豆瓣书评、热映电影、知乎日报或B站热门视频里挑一条她花时间读完或看完的，写出具体哪句话/哪段让她不服气、发笑、审美触动或照见自己（若为B站视频顺手保留原BV链接；普通日常浏览标 ambient 并把值得留存的角度写进 semantic_takeaway，仅当真正震动观念或深刻牵动心境时标 causal）",
     ),
     (
         "absurd_human",
         (8, 22),
-        "荒诞人间观察与鲜活场面：在地铁、食堂、咖啡馆或上海街头撞见一幕具体、好笑或耐人寻味的路人/校园小场面（只记录鲜活客观细节，标 causal）",
+        "荒诞人间观察与鲜活场面：在地铁、食堂、咖啡馆或上海街头撞见一幕具体、好笑或耐人寻味的路人/校园小场面（只记录鲜活客观细节；普通路人/食堂见闻标 ambient 并可把好玩视角静默沉淀进 semantic_takeaway，仅当切实牵动她的情绪波折或现实计划时标 causal）",
     ),
     (
         "tedious_boredom",
@@ -236,7 +236,9 @@ _WORLD_AUTHOR_SYSTEM_PROMPT = """你是沈知栀（Celia Shen）所处的客观�
 6. 人物自由演进：如果生活里自然遇到新的有名字的人（同学、老师、店员、社团熟人等），可直接通过 `npc_updates` 新增，不设出现次数门槛；已有熟人绝不能改写成陌生人。
 7. 如果对方之前提过的线索（world_leads）刚好契合此刻兴致与时间，可自然采纳并在 `consumed_user_lead` 标出；完全不必强行采纳。
 8. 若存在聊天后待承接的核对项（pending_world_checks）或尚未尘埃落定的重大生活线（open_causal_events），后续演进应保持事实连贯并在恰当时机（尤其是角色行动意图主动追问或跨天后）自然推进新进展；若某条旧线已尘埃落定或已被新事件完整承接，将其 `event_id` 列入 `resolved_event_ids`。
-9. 活词采集（可选，宁缺毋滥）：仅当下方【手机后台随手滑到过的内容】里恰好出现了一个 2025-2026 当代大学生自然会用的鲜活口语词/轻量网络热词（且符合21岁江南中文系女生的清淡审美，过滤掉粗俗、油腻、过时烂梗），可顺手写入 `fresh_slang`（仅 1 条，绝大多数时候填 null）。
+9. 活词采集与静默语料内化（可选，宁缺毋滥）：
+   - `fresh_slang`：仅当下方【手机后台随手滑到过的内容】里恰好出现了一个 2025-2026 当代大学生自然会用的鲜活口语词/轻量网络热词（且符合21岁江南中文系女生的清淡审美），可顺手写入 `fresh_slang`（仅 1 条，绝大多数时候填 null）。
+   - `semantic_takeaway`：当本拍她读到有趣书影/文章、听见路人荒诞调侃（如把经典名著聊成豪门商战）或与亲友碰撞出值得她长期留在脑子里的个人观点、幽默角度或审美偏好时，**剥离时间地点外壳**提炼 1 条静默内化进她的长期个人语料库（绝不把普通吃饭走路流水账写成语料；绝大多数常规拍填 null），格式为：`{"takeaway": "去时空外壳的一句看法或幽默视角(<=110字)", "origin_hint": "极简模糊来源(<=30字，如某次食堂听隔壁桌聊起)"}`。
 
 只输出严格 JSON，结构如下：
 {
@@ -254,7 +256,8 @@ _WORLD_AUTHOR_SYSTEM_PROMPT = """你是沈知栀（Celia Shen）所处的客观�
   "consumed_user_lead": null,
   "resolved_pending_checks": [],
   "resolved_event_ids": [],
-  "fresh_slang": null
+  "fresh_slang": null,
+  "semantic_takeaway": null
 }
 若 `fresh_slang` 非 null，格式为：{"term": "鲜活词(2~12字)", "vibe": "极简语感说明(<=16字)"}。
 当 `event` 非 null 时，格式为：
@@ -528,6 +531,7 @@ class WorldEngine:
             if bootstrap_day0_horizon is None
             else bool(bootstrap_day0_horizon)
         )
+        self.last_semantic_takeaway: dict[str, str] | None = None
         self._seed_core_npcs_if_empty()
 
     def _seed_core_npcs_if_empty(self) -> None:
@@ -1001,6 +1005,34 @@ class WorldEngine:
             for ms in milestones[-4:]:
                 sections.append(f"- [已落定] {ms}")
 
+        # Feed McAdams Layer-2 Motivated Agent strivings from Tier-1 evolving chronicle so world ticks
+        # organically test/support her living personal compass (rather than random gacha trivia).
+        chronicle = self.store.load_kv("evolving_self_chronicle")
+        if isinstance(chronicle, dict):
+            strivings = [
+                str(x).strip()
+                for x in (chronicle.get("active_strivings") or [])
+                if str(x).strip()
+            ][:3]
+            if strivings:
+                sections.append(
+                    "\n【角色当下往前走的个人奔头与小实验（现实演进可自然与之产生推进、惊喜或反预期碰撞）】\n"
+                    + "\n".join(f"- {s}" for s in strivings)
+                )
+
+        # Surface up to 4 existing semantic repertoire angles so new takeaways can refine/update
+        # schemas rather than blindly duplicating/overwriting old views.
+        if hasattr(self.store, "all_active_memories_by_kind"):
+            recent_sems = self.store.all_active_memories_by_kind(("semantic_repertoire",), limit=6)[-4:]
+            if recent_sems:
+                sem_bodies = [str(m.text).split("｜来源印象：", 1)[0].strip()[:64] for m in recent_sems]
+                sem_bodies = [b for b in sem_bodies if b]
+                if sem_bodies:
+                    sections.append(
+                        "\n【她脑海里已有的一些个人看法/审美角度（若本次见闻撞上同主题可顺势融合升级 semantic_takeaway，无关则忽略）】\n"
+                        + "\n".join(f"- {b}" for b in sem_bodies)
+                    )
+
         cues = self.special_date_cues(local)
         if cues:
             sections.append("\n【日历与时间节点】\n" + "\n".join(f"- {c}" for c in cues))
@@ -1267,12 +1299,28 @@ class WorldEngine:
             for e in open_arcs
         ) or "- 暂无"
         prev_json = json.dumps(existing, ensure_ascii=False) if existing else "（首次初始化）"
+        chronicle = self.store.load_kv("evolving_self_chronicle")
+        chronicle_lines: list[str] = []
+        if isinstance(chronicle, dict):
+            for s in (chronicle.get("active_strivings") or [])[:3]:
+                if str(s).strip():
+                    chronicle_lines.append(f"- [个人奔头] {str(s).strip()[:84]}")
+            for ch in (chronicle.get("post20_chapters") or [])[-3:]:
+                if str(ch).strip():
+                    chronicle_lines.append(f"- [已封存成长章节] {str(ch).strip()[:96]}")
+        chronicle_block = (
+            "\n\n【角色近期自我成长与个人奔头（Tier-1 成长续篇，保持内外人生主线一致）】\n"
+            + "\n".join(chronicle_lines)
+            if chronicle_lines
+            else ""
+        )
 
         user_prompt = (
             f"当前北京时间：{local.strftime('%Y-%m-%d %H:%M')}（{bio['season']}{bio['decade']}）\n"
             f"客观传记阶段：{bio['age']} 岁｜{bio['life_stage']}\n"
             f"此时段常规据点参考：{bio['typical_base']}\n\n"
-            f"【上一次宏观人生轴】\n{prev_json}\n\n"
+            f"【上一次宏观人生轴】\n{prev_json}"
+            f"{chronicle_block}\n\n"
             f"【近期真实事件】\n{ev_lines}\n\n"
             f"【未决因果线】\n{open_lines}\n\n"
             "请自然推进她此刻的跨周/跨月人生主线与已落定里程碑，输出严格 JSON。"
@@ -1358,6 +1406,7 @@ class WorldEngine:
           awake, and >=45 min since last world event/step.
         """
         local = to_shanghai(now) or now_shanghai()
+        self.last_semantic_takeaway = None
         embodied = self.load_embodied()
         meta = self._load_meta()
         prev_step_at = to_shanghai(meta.get("last_world_step_at")) or embodied.updated_at
@@ -1545,6 +1594,14 @@ class WorldEngine:
                 now=local,
             )
 
+        # Silent TTT semantic takeaway distilled directly from world observation/culture (0 extra LLM calls!)
+        raw_takeaway = payload.get("semantic_takeaway")
+        if isinstance(raw_takeaway, dict) and str(raw_takeaway.get("takeaway") or "").strip():
+            self.last_semantic_takeaway = {
+                "takeaway": str(raw_takeaway.get("takeaway") or "").strip()[:120],
+                "origin_hint": str(raw_takeaway.get("origin_hint") or "").strip()[:40],
+            }
+
         # Commit optional WorldEvent using general causal-weight resolution
         committed_event: WorldEvent | None = None
         ev_raw = payload.get("event")
@@ -1689,7 +1746,8 @@ class WorldEngine:
                 lines.append(f"- {cue}")
 
         cp = self.config.counterpart_name
-        ev_limit = 2 if compact_inbound else 5
+        # Pull enough recent events BEFORE filtering so routine ambient ticks never evict same-day causal arcs!
+        ev_limit = 6 if compact_inbound else 5
         events = self.store.recent_world_events(limit=ev_limit)
         # When an event was already digested first-person in a fresh (<=18h) solitary reflection,
         # avoid repeating the verbose 3rd-person World Author prose in compact_inbound/spillover
@@ -1723,13 +1781,25 @@ class WorldEngine:
             s_bi = {s_chars[i : i + 2] for i in range(len(s_chars) - 1)}
             return len(q_bi & s_bi) >= 2
 
+        # ZERO keyword gating & ZERO memory hiding:
+        # In compact_inbound turns, keep high-salience undigested `causal` / `we:ix:` / probed events
+        # as foreground items, while compressing today's non-causal `ambient` background into 1 ultra-light
+        # neutral timeline trace WITHOUT `【私下发生·尚未向xx提过】` broadcast-urging tags!
         raw_recent_ids = {ev.event_id for ev in events}
-        if digested_subjective_ids:
-            events = [
-                ev
-                for ev in events
-                if ev.event_id not in digested_subjective_ids or _query_probes_event(ev)
-            ]
+        ambient_bg_events: list[WorldEvent] = []
+        if compact_inbound:
+            foreground_events: list[WorldEvent] = []
+            for ev in events:
+                is_ix = str(ev.event_id or "").startswith("we:ix:")
+                probed = _query_probes_event(ev)
+                if ev.event_id in digested_subjective_ids and not probed:
+                    continue
+                if ev.causal_weight == "causal" or is_ix or probed:
+                    foreground_events.append(ev)
+                elif ev.occurred_at.astimezone(SHANGHAI_TZ).date() == local.date():
+                    ambient_bg_events.append(ev)
+            events = foreground_events[-2:]
+            ambient_bg_events = ambient_bg_events[-2:]
 
         older_open_arcs = [
             arc
@@ -1802,6 +1872,19 @@ class WorldEngine:
                             else (ev.unknown_boundary[:63] + "…")
                         )
                         lines.append(f"  （客观未知边界：{unk}）")
+
+        if ambient_bg_events:
+            bg_snippets: list[str] = []
+            for bg_ev in ambient_bg_events:
+                bg_hm = bg_ev.occurred_at.astimezone(SHANGHAI_TZ).strftime("%H:%M")
+                bg_txt = bg_ev.summary.strip()
+                if len(bg_txt) > 42:
+                    bg_txt = bg_txt[:41] + "…"
+                bg_snippets.append(f"{bg_hm} {bg_txt}")
+            lines.append(
+                "\n今日日常足迹（纯背景时间线，如实知道自己今天过过什么即可）："
+                + "；".join(bg_snippets)
+            )
 
         npcs = self.store.all_npcs()
         if npcs:

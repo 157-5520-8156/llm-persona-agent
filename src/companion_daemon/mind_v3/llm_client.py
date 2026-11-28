@@ -130,11 +130,24 @@ def build_openrouter_payload(
 ) -> dict[str, Any]:
     """Build OpenRouter OpenAI-compatible payload with dual-breakpoint ephemeral caching & reasoning control."""
     eff_temp = max(0.0, float(temperature))
-    sys_content: str | list[dict[str, Any]] = (
-        [{"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}]
-        if enable_prompt_cache and system_prompt
-        else system_prompt
-    )
+    _TIER1_MARKER = "\n\n【二十岁之后的续写与当下成长"
+    if enable_prompt_cache and system_prompt:
+        if _TIER1_MARKER in system_prompt:
+            t0_text, t1_tail = system_prompt.split(_TIER1_MARKER, 1)
+            sys_content: str | list[dict[str, Any]] = [
+                {"type": "text", "text": t0_text, "cache_control": {"type": "ephemeral"}},
+                {
+                    "type": "text",
+                    "text": _TIER1_MARKER + t1_tail,
+                    "cache_control": {"type": "ephemeral"},
+                },
+            ]
+        else:
+            sys_content = [
+                {"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}
+            ]
+    else:
+        sys_content = system_prompt
     msgs: list[dict[str, Any]] = [{"role": "system", "content": sys_content}]
     if history_messages:
         # Copy history messages and attach a second ephemeral cache breakpoint on the latest

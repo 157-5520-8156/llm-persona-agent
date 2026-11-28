@@ -303,6 +303,69 @@ def _clean_atlas_text(raw: str) -> str:
     return text.strip()
 
 
+_SEMANTIC_ORIGIN_SEP = "｜来源印象："
+_AFFECT_NEGATION_RE = re.compile(
+    r"(?:不怎么|不再|不太|没那么|没有那么|并没有|并不|没有|并无|不算|谈不上|毫不|没什么|没怎么|不|没)"
+    r"(?:[^\s，。！？；、,]{1,4}[和与跟及或])?$"
+)
+
+
+def infer_active_affect_dims(mood_text: str, dominant_tide: str = "") -> tuple[str, ...]:
+    """0ms zero-LLM affect cue extractor directly reusing existing 6D markers (with negation guard)."""
+    blob = f"{mood_text or ''} {dominant_tide or ''}".strip()
+    if not blob:
+        return ()
+    dims: list[str] = []
+    markers = getattr(at, "_AFFECT_DIM_TEXT_MARKERS", {})
+    if isinstance(markers, dict):
+        for dim, toks in markers.items():
+            matched_non_negated = False
+            for raw_tok in toks:
+                tok = str(raw_tok)
+                if not tok:
+                    continue
+                start = 0
+                while True:
+                    pos = blob.find(tok, start)
+                    if pos < 0:
+                        break
+                    prefix = blob[max(0, pos - 10) : pos]
+                    # Only look back to the nearest clause boundary
+                    for sep in ("，", "。", "！", "？", "；", "、", ",", ".", "!", "?", ";", "\n", " "):
+                        if sep in prefix:
+                            prefix = prefix.rsplit(sep, 1)[-1]
+                    if not _AFFECT_NEGATION_RE.search(prefix):
+                        matched_non_negated = True
+                        break
+                    start = pos + len(tok)
+                if matched_non_negated:
+                    break
+            if matched_non_negated:
+                dims.append(str(dim))
+    return tuple(dims)
+
+
+def _split_semantic_repertoire(raw: str) -> tuple[str, str]:
+    text = (raw or "").strip()
+    if _SEMANTIC_ORIGIN_SEP in text:
+        body, origin = text.split(_SEMANTIC_ORIGIN_SEP, 1)
+        return body.strip(), origin.strip()
+    return text, ""
+
+
+def _soft_hazy_clip(text: str, *, max_chars: int = 64) -> str:
+    """Fade distant (>30d) raw episodic prose along natural clause boundaries instead of mid-word [:48] slicing."""
+    s = (text or "").strip()
+    if len(s) <= max_chars:
+        return s
+    window = s[:max_chars]
+    for sep in ("。", "！", "？", "；", "，", "、"):
+        idx = window.rfind(sep)
+        if idx >= int(max_chars * 0.45):
+            return window[:idx] + "…"
+    return window + "…"
+
+
 class MemoryRiver:
     """20-year read-only autobiographical memory river + SQLite-backed runtime episodic river."""
 
@@ -436,18 +499,88 @@ class MemoryRiver:
         self.store.add_memory(mem)
         return mem
 
-    def format_with_fading(self, rec: EpisodicMemory, now: datetime) -> str:
-        """3-tier Ebbinghaus presentation fading on read without mutating source records.
+    async def add_semantic_repertoire(
+        self,
+        *,
+        takeaway: str,
+        occurred_at: datetime,
+        origin_hint: str = "",
+        embed: bool = True,
+    ) -> EpisodicMemory | None:
+        """Persist a decontextualized personal view/humor angle/taste (TTT Semanticization + Schema Updating).
 
-        - `<= 7 days`: clear full text
-        - `8..30 days`: gist (~80 chars, labeled 大致印象)
-        - `> 30 days`: hazy (~48 chars, labeled 较久远模糊印象)
+        - Strips timestamped event-card framing so everyday sights become dormant personal assets.
+        - Checks existing active `semantic_repertoire` entries (BGE cosine >= 0.78 or CJK bigram overlap)
+          and supersedes matching old schemas in-place so repeated encounters refine rather than pile up.
+        - Preserves an optional faint `origin_hint` dual-track for honest source recall if directly asked.
+        """
+        clean_body = (takeaway or "").strip()[:140]
+        if len(clean_body) < 4:
+            return None
+        clean_origin = (origin_hint or "").strip()[:48]
+        occ_cst = to_shanghai(occurred_at) or now_shanghai()
+        emb = await self.embed_text(clean_body) if embed else None
+        new_bi = _cjk_bigrams(clean_body)
+
+        # TTT Schema Updating: query `semantic_repertoire` independently so high-frequency episodic rows
+        # never push older schemas out of LIMIT 500!
+        if hasattr(self.store, "all_active_memories_by_kind"):
+            active_sems = self.store.all_active_memories_by_kind(("semantic_repertoire",), limit=500)
+        else:
+            active_sems = [
+                r for r in self.store.all_active_memories(limit=500) if r.kind == "semantic_repertoire"
+            ]
+        matched_olds: list[EpisodicMemory] = []
+        inherited_origin = ""
+        for rec in active_sems:
+            old_body, old_origin = _split_semantic_repertoire(rec.text)
+            old_bi = _cjk_bigrams(old_body)
+            dense_hit = bool(
+                emb and rec.embedding and len(emb) == len(rec.embedding) and _cosine(emb, rec.embedding) >= 0.78
+            )
+            lex_hit = False
+            if new_bi and old_bi:
+                ov = len(new_bi & old_bi)
+                ratio = ov / max(1, min(len(new_bi), len(old_bi)))
+                lex_hit = (old_body == clean_body) or (ov >= 3 and ratio >= 0.45)
+            if dense_hit or lex_hit:
+                matched_olds.append(rec)
+                if not inherited_origin and old_origin:
+                    inherited_origin = old_origin
+
+        final_origin = clean_origin or inherited_origin
+        stored_text = (
+            f"{clean_body}{_SEMANTIC_ORIGIN_SEP}{final_origin}" if final_origin else clean_body
+        )
+        mem = EpisodicMemory(
+            mem_id=f"mem:{uuid.uuid4().hex[:12]}",
+            kind="semantic_repertoire",
+            text=stored_text,
+            occurred_at=occ_cst,
+            known_by={"self"},
+            embedding=emb,
+            prospective_at=None,
+            superseded_by=None,
+        )
+        self.store.add_memory(mem)
+        for old in matched_olds:
+            self.store.supersede_memory(old.mem_id, mem.mem_id)
+        return mem
+
+    def format_with_fading(self, rec: EpisodicMemory, now: datetime) -> str:
+        """Dual-track presentation: semanticized repertoire stays crisp (NO [:48] truncation & NO SOP tail!),
+        while raw episodic memories undergo natural 3-tier Ebbinghaus fading without mutating source records.
         """
         now_cst = to_shanghai(now) or now_shanghai()
         occ_cst = to_shanghai(rec.occurred_at) or now_cst
         age_days = max(0.0, (now_cst - occ_cst).total_seconds() / 86400.0)
         who_tag = "" if "user" in rec.known_by else "（私下经历，对方按理不知情）"
 
+        if rec.kind == "semantic_repertoire":
+            body, origin = _split_semantic_repertoire(rec.text)
+            if origin:
+                return f"[脑海里一直留着的个人看法/梗] {body}（模糊印象：{origin}）"
+            return f"[脑海里一直留着的个人看法/梗] {body}"
         if rec.kind == "prehistory":
             body = rec.text if len(rec.text) <= 360 else (rec.text[:359] + "…")
             return f"[过往记忆·{occ_cst.year}年]{who_tag} {body}"
@@ -462,7 +595,7 @@ class MemoryRiver:
             gist = rec.text[:80] + ("…" if len(rec.text) > 80 else "")
             return f"[{stamp}·大致印象]{who_tag} {gist}"
         stamp = occ_cst.strftime("%Y-%m-%d" if age_days > 60.0 else "%m-%d")
-        hazy = rec.text[:48] + ("…" if len(rec.text) > 48 else "")
+        hazy = _soft_hazy_clip(rec.text, max_chars=64)
         return f"[{stamp}·较久远模糊印象]{who_tag} {hazy}"
 
     async def spontaneous_recall(
@@ -472,11 +605,23 @@ class MemoryRiver:
         now: datetime,
         silence_gap_hours: float = 0.0,
         unresolved_texts: list[str] | None = None,
+        active_affect_dims: tuple[str, ...] | list[str] | set[str] = (),
+        relational_asymmetry: bool = False,
         top_k_prehistory: int = 2,
         top_k_episodic: int = 3,
+        top_k_semantic: int = 2,
         prehistory_max_chars: int = 360,
+        exclude_recent_hours: float = 0.0,
     ) -> list[str]:
-        """Hybrid 6D CCRT resonance + 1024-dim BGE-M3 cosine + CJK morphological bigrams."""
+        """Unified 6D CCRT resonance + BGE-M3 multi-cue recall with dedicated long-term semantic slots.
+
+        Upgrades (zero wheel-reinventing):
+        1. Equal treatment: 6D resonance scans ALL memories (`semantic_repertoire`, `episodic_self`,
+           `episodic_world`, `life_chapter`, `episodic_chat`) — NO `"user" in known_by` exclusion!
+        2. Dedicated long-term semantic slot (`top_k_semantic`) with ZERO 24h recency boost so
+           weeks-old internalized repertoire/views never get starved by recent daily chatter.
+        3. Passes live `active_affect_dims` & `relational_asymmetry` into existing 6D scorers.
+        """
         q = (query or "").strip()
         if not q or len(q) < 4 or _LOW_INFO_RE.match(q):
             return []
@@ -484,11 +629,13 @@ class MemoryRiver:
         now_cst = to_shanghai(now) or now_shanghai()
         out: list[str] = []
 
-        # 1. 6D CCRT / psychological resonance against 20y causal arcs
+        # 1. 6D CCRT / psychological resonance against 20y causal arcs (now with live affect & asymmetry!)
         try:
             arcs = at.match_causal_arc_resonance(
                 query_text=q,
+                active_affect_dims=active_affect_dims,
                 silence_gap_hours=silence_gap_hours,
+                relational_asymmetry=relational_asymmetry,
                 unresolved_texts=tuple(unresolved_texts or ()),
             )
             for arc in arcs[:2]:
@@ -512,51 +659,130 @@ class MemoryRiver:
         q_bi = _cjk_bigrams(q)
         q_emb = await self.embed_text(q)
 
-        # 2. Active episodic memories from MindV3Store (zero predicate whitelist!)
-        episodic_rows = self.store.all_active_memories(limit=500)
+        # 2. Active memories split into two non-competing retrieval slots:
+        #    - Slot A (`sem_scored`): `semantic_repertoire` + `>72h` older memories, ZERO recency boost!
+        #    - Slot B (`epi_scored`): recent/general episodic memories
+        #    Load long-term `semantic_repertoire` & `life_chapter` independently so 500+ episodic rows
+        #    NEVER starve months-old assets!
+        episodic_rows = list(self.store.all_active_memories(limit=500))
+        seen_mem_ids = {r.mem_id for r in episodic_rows}
+        if hasattr(self.store, "all_active_memories_by_kind"):
+            for lt_rec in self.store.all_active_memories_by_kind(
+                ("semantic_repertoire", "life_chapter", "consolidated_portrait", "counterpart_fact"),
+                limit=400,
+            ):
+                if lt_rec.mem_id not in seen_mem_ids:
+                    episodic_rows.append(lt_rec)
+                    seen_mem_ids.add(lt_rec.mem_id)
+
+        sem_scored: list[tuple[float, EpisodicMemory]] = []
         epi_scored: list[tuple[float, EpisodicMemory]] = []
         for rec in episodic_rows:
+            age_h = max(0.0, (now_cst - rec.occurred_at).total_seconds() / 3600.0)
+            # Apply `exclude_recent_hours` uniformly across ALL kinds (prevents 0s same-tick self-echo!)
+            if exclude_recent_hours > 0.0 and age_h < exclude_recent_hours:
+                continue
+            search_text = _split_semantic_repertoire(rec.text)[0] if rec.kind == "semantic_repertoire" else rec.text
             has_dense = bool(q_emb and rec.embedding and len(q_emb) == len(rec.embedding))
             dense = _cosine(q_emb, rec.embedding) if has_dense else 0.0  # type: ignore[arg-type]
-            r_bi = _cjk_bigrams(rec.text)
+            r_bi = _cjk_bigrams(search_text)
             lex = len(q_bi & r_bi) / max(1, min(len(q_bi), 6)) if (q_bi and r_bi) else 0.0
             base_rel = (0.72 * dense + 0.28 * lex) if has_dense else lex
             # Gate on genuine relevance so recency alone never drags unrelated memories in
             passes = (base_rel >= 0.36 or lex >= 0.25) if has_dense else (lex >= 0.16)
             if not passes:
                 continue
-            age_h = max(0.0, (now_cst - rec.occurred_at).total_seconds() / 3600.0)
-            recency_boost = 0.15 if age_h <= 24.0 else (0.08 if age_h <= 72.0 else 0.0)
-            epi_scored.append((base_rel + recency_boost, rec))
+            if rec.kind == "semantic_repertoire" or age_h > 72.0:
+                # Strict ZERO recency boost so weeks-old semanticized repertoire competes purely on cue match!
+                sem_bonus = 0.06 if rec.kind == "semantic_repertoire" else 0.0
+                sem_scored.append((base_rel + sem_bonus, rec))
+            else:
+                recency_boost = 0.12 if age_h <= 24.0 else 0.05
+                epi_scored.append((base_rel + recency_boost, rec))
 
+        sem_scored.sort(key=lambda x: -x[0])
         epi_scored.sort(key=lambda x: -x[0])
-        selected_epi_ids: set[str] = set()
-        for _, rec in epi_scored[:top_k_episodic]:
-            selected_epi_ids.add(rec.mem_id)
+        selected_ids: set[str] = set()
+        for _, rec in sem_scored[: max(0, int(top_k_semantic))]:
+            selected_ids.add(rec.mem_id)
+            out.append(self.format_with_fading(rec, now_cst))
+        for _, rec in epi_scored[: max(0, int(top_k_episodic))]:
+            if rec.mem_id in selected_ids:
+                continue
+            selected_ids.add(rec.mem_id)
             out.append(self.format_with_fading(rec, now_cst))
 
-        # 2b. 6-Dimensional psychological resonance over consolidated/shared runtime understandings
-        understanding_rows = [
-            rec
-            for rec in episodic_rows
-            if rec.mem_id not in selected_epi_ids
-            and rec.kind in {"life_chapter", "consolidated_portrait", "counterpart_fact", "episodic_chat"}
-            and "user" in rec.known_by
-        ]
+        # 2b. Equal-treatment 6-Dimensional psychological resonance over ALL runtime understandings
+        #     (includes private `episodic_self`, `episodic_world`, `semantic_repertoire`, AND chat!)
+        #     Keep ALL long-term assets (`semantic_repertoire`/`life_chapter`/`consolidated_portrait`/
+        #     `counterpart_fact`) plus latest 160 episodic records, AND require a LIVE CUE hit so
+        #     self-contained dramatic diary words NEVER hijack unrelated calm queries!
+        lt_understanding_rows: list[EpisodicMemory] = []
+        ep_understanding_rows: list[EpisodicMemory] = []
+        for rec in episodic_rows:
+            if rec.mem_id in selected_ids:
+                continue
+            age_h = max(0.0, (now_cst - rec.occurred_at).total_seconds() / 3600.0)
+            if exclude_recent_hours > 0.0 and age_h < exclude_recent_hours:
+                continue
+            if rec.kind in {"semantic_repertoire", "life_chapter", "consolidated_portrait", "counterpart_fact"}:
+                lt_understanding_rows.append(rec)
+            elif rec.kind in {"episodic_chat", "episodic_self", "episodic_world"}:
+                ep_understanding_rows.append(rec)
+        understanding_rows = lt_understanding_rows + ep_understanding_rows[-160:]
         if understanding_rows:
             try:
                 u_by_id = {rec.mem_id: rec for rec in understanding_rows}
+                u_text_by_id = {
+                    rec.mem_id: (
+                        _split_semantic_repertoire(rec.text)[0]
+                        if rec.kind == "semantic_repertoire"
+                        else rec.text
+                    )
+                    for rec in understanding_rows
+                }
                 ranked_u = at.score_living_understandings_resonance(
-                    [(rec.mem_id, rec.text) for rec in understanding_rows[-120:]],
+                    [(rec.mem_id, u_text_by_id[rec.mem_id]) for rec in understanding_rows],
                     q,
+                    active_affect_dims=active_affect_dims,
                     silence_gap_hours=silence_gap_hours,
+                    relational_asymmetry=relational_asymmetry,
                     unresolved_texts=tuple(unresolved_texts or ()),
                 )
-                for hit in ranked_u[:2]:
+                affect_markers = getattr(at, "_AFFECT_DIM_TEXT_MARKERS", {})
+                active_aff_set = {str(d) for d in active_affect_dims if str(d)}
+                unr_bgs: set[str] = set()
+                for u_item in unresolved_texts or ():
+                    unr_bgs.update(_cjk_bigrams(str(u_item)))
+                step2b_added = 0
+                for hit in ranked_u:
+                    if step2b_added >= 2:
+                        break
                     score_bp = int(hit.get("score_bp") or 0)
                     uid = str(hit.get("facet") or hit.get("item_id") or "")
-                    if score_bp >= 1400 and uid in u_by_id:
-                        out.append(self.format_with_fading(u_by_id[uid], now_cst))
+                    if score_bp < 1400 or uid not in u_by_id or uid in selected_ids:
+                        continue
+                    u_txt = u_text_by_id[uid]
+                    u_bi = _cjk_bigrams(u_txt)
+                    # Require >=2 particle-stripped content bigrams for scene/unresolved matches
+                    # (prevents a single generic particle bigram like "吃了" from false-triggering!).
+                    has_scene_cue = len(q_bi & u_bi) >= 2
+                    has_affect_cue = bool(active_aff_set) and any(
+                        any(str(tok) in u_txt for tok in affect_markers.get(d, ()))
+                        for d in active_aff_set
+                    )
+                    has_unr_cue = bool(unr_bgs) and len(unr_bgs & u_bi) >= 2
+                    has_silence_cue = silence_gap_hours >= 18.0 and any(
+                        k in u_txt for k in ("冷落", "晾", "回消息", "沉默", "断开", "失联")
+                    )
+                    has_asym_cue = bool(relational_asymmetry) and any(
+                        k in u_txt for k in ("对等", "戒备", "分寸", "态度")
+                    )
+                    if not (has_scene_cue or has_affect_cue or has_unr_cue or has_silence_cue or has_asym_cue):
+                        continue
+                    selected_ids.add(uid)
+                    out.append(self.format_with_fading(u_by_id[uid], now_cst))
+                    step2b_added += 1
             except Exception:
                 pass
 
@@ -601,6 +827,9 @@ class MemoryRiver:
         kept_rev: list[EpisodicMemory] = []
         kept_bis: list[set[str]] = []
         for rec in reversed(items):
+            # Dormant semanticized repertoire stays underwater until cue-activated (never dumped as recent event cards!)
+            if rec.kind == "semantic_repertoire":
+                continue
             bi = _cjk_bigrams(rec.text)
             is_dup = False
             for existing, ex_bi in zip(kept_rev, kept_bis):
@@ -621,10 +850,13 @@ class MemoryRiver:
         return [self.format_with_fading(rec, now_cst) for rec in reversed(kept_rev)]
 
     def recent_chapters(self, now: datetime, *, limit: int = 6) -> list[str]:
-        """Return chronological cross-month life/relational chapter memories (0ms SQLite scan)."""
+        """Return chronological cross-month life/relational chapter memories (0ms SQLite scan, starvation-proof)."""
         now_cst = to_shanghai(now) or now_shanghai()
-        active = self.store.all_active_memories(limit=500)
-        chapters = [rec for rec in active if rec.kind == "life_chapter"]
+        if hasattr(self.store, "all_active_memories_by_kind"):
+            chapters = self.store.all_active_memories_by_kind(("life_chapter",), limit=max(limit, 50))
+        else:
+            active = self.store.all_active_memories(limit=500)
+            chapters = [rec for rec in active if rec.kind == "life_chapter"]
         return [self.format_with_fading(rec, now_cst) for rec in chapters[-limit:]]
 
     def prospective_countdown_cues(self, now: datetime) -> list[str]:
@@ -678,7 +910,7 @@ class MemoryRiver:
 
         active = self.store.all_active_memories(limit=300)
         for rec in reversed(active):
-            if "user" in rec.known_by:
+            if "user" in rec.known_by or rec.kind == "semantic_repertoire":
                 continue
             r_bi = _cjk_bigrams(rec.text)
             if len(r_bi) < 4:
@@ -763,14 +995,16 @@ class MemoryRiver:
         lingering_thoughts: list[str] | tuple[str, ...] = (),
         idioculture: list[str] | tuple[str, ...] = (),
         counterpart_threads: list[str] | tuple[str, ...] = (),
+        active_affect_dims: tuple[str, ...] | list[str] | set[str] = (),
+        relational_asymmetry: bool = False,
         allow_6d_ccrt: bool = True,
     ) -> dict[str, Any] | None:
-        """0ms zero-LLM-cost '触景生情' detector using 6D CCRT resonance + idioculture/thought/counterpart/chat echo.
+        """0ms zero-LLM-cost '触景生情' detector using equal-treatment 6D CCRT + shared & private memory echoes.
 
-        Replaces blind hourly polling: returns a structured resonance spark ONLY when an external
-        world snippet, fresh passive feed item, or prolonged unresolved silence genuinely collides
-        with her 20-year 6D psychological arcs, shared inside jokes, lingering thoughts,
-        counterpart's live unresolved threads, or shared chat.
+        Scans ALL lived memories (`idioculture`, `counterpart_threads`, `lingering_thoughts`,
+        `semantic_repertoire`, `life_chapter`, private `episodic_self`/`episodic_world`, AND
+        shared chat) while labeling private hits `source='private_memory'` so Ring 3 digests them
+        privately first rather than cold-broadcasting them on QQ.
         """
         raw = (stimulus or "").strip()
         is_silence_only = not raw
@@ -779,7 +1013,7 @@ class MemoryRiver:
 
         best: dict[str, Any] | None = None
 
-        # 1. Shared idioculture / counterpart_threads / lingering_thoughts / recent shared episodic chat collision
+        # 1. Equal-treatment echo over idioculture / counterpart_threads / lingering_thoughts / ALL memories
         if raw:
             s_bi = _cjk_bigrams(raw)
             if len(s_bi) >= 2:
@@ -832,21 +1066,40 @@ class MemoryRiver:
                                 "score": score,
                             }
 
-                for mem in reversed(self.store.all_active_memories(limit=80)):
-                    if "user" not in mem.known_by:
-                        continue
-                    m_bi = _cjk_bigrams(mem.text)
+                mem_pool: list[EpisodicMemory] = list(reversed(self.store.all_active_memories(limit=80)))
+                seen_pool_ids = {m.mem_id for m in mem_pool}
+                if hasattr(self.store, "all_active_memories_by_kind"):
+                    for lt_m in reversed(
+                        self.store.all_active_memories_by_kind(
+                            ("semantic_repertoire", "life_chapter"), limit=120
+                        )
+                    ):
+                        if lt_m.mem_id not in seen_pool_ids:
+                            mem_pool.append(lt_m)
+                            seen_pool_ids.add(lt_m.mem_id)
+                for mem in mem_pool:
+                    mem_body = (
+                        _split_semantic_repertoire(mem.text)[0]
+                        if mem.kind == "semantic_repertoire"
+                        else mem.text
+                    )
+                    m_bi = _cjk_bigrams(mem_body)
                     if len(m_bi) < 3:
                         continue
                     ov = len(s_bi & m_bi)
                     ratio = ov / max(1, min(len(s_bi), len(m_bi)))
                     if ov >= 4 and ratio >= 0.25:
                         score = 1700 + ov * 220
+                        is_shared = "user" in mem.known_by
                         if best is None or score > best["score"]:
                             best = {
-                                "source": "shared_memory",
+                                "source": "shared_memory" if is_shared else "private_memory",
                                 "dedupe_key": f"res:mem:{mem.mem_id}:{hashlib.sha1(raw[:40].encode('utf-8')).hexdigest()[:8]}",
-                                "spark": f"刚看到/经历「{raw[:72]}」，突然联想到之前聊过的「{mem.text[:64]}」",
+                                "spark": (
+                                    f"刚看到/经历「{raw[:72]}」，突然联想到之前聊过的「{mem_body[:64]}」"
+                                    if is_shared
+                                    else f"刚看到/经历「{raw[:72]}」，隐约和心里存着的想法/过往「{mem_body[:64]}」撞上了"
+                                ),
                                 "score": score,
                             }
 
@@ -859,7 +1112,9 @@ class MemoryRiver:
         try:
             arcs = at.match_causal_arc_resonance(
                 query_text=raw,
+                active_affect_dims=active_affect_dims,
                 silence_gap_hours=silence_gap_hours if is_silence_only else 0.0,
+                relational_asymmetry=relational_asymmetry,
                 unresolved_texts=tuple(lingering_thoughts) if is_silence_only else (),
             )
         except Exception:
@@ -992,4 +1247,4 @@ class MemoryRiver:
         return new_mem
 
 
-__all__ = ["MemoryRiver", "extract_prospective_datetime"]
+__all__ = ["MemoryRiver", "extract_prospective_datetime", "infer_active_affect_dims"]
