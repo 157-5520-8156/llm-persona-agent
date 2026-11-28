@@ -24,6 +24,7 @@ from typing import Any
 from .config import MindV3Config
 from .external_feeds import ExternalFeedsClient
 from .living_lexicon import record_living_lexicon_entry
+from .llm_client import UnifiedLLMClient
 from .models import (
     SHANGHAI_TZ,
     EmbodiedState,
@@ -226,8 +227,9 @@ _WORLD_AUTHOR_SYSTEM_PROMPT = """你是沈知栀（Celia Shen）所处的客观�
 2. 尊重角色自主意愿、演化客观后果：若下方提供了她自己刚决定的行动意图（pending_life_intention），优先承接并演进她真的去做了之后客观世界里发生了什么（如路上见闻、店里人多没座或偶遇、买到什么、朋友回复了什么、或顺顺利利完成）；不要无视她的决定继续把她锁在原地。
 3. 独立外部波澜与生活丰富度：即使她没有特意安排，现实世界也按她当下真实人生阶段与所在城市的日间流动自然展开，不围绕聊天对象打转，也绝不把她整天困在同一个房间——在合理时机自然融入本拍偶发提供的生活发散切面，并在适合时产出带 `unknown_boundary` 的 `causal` 事件。
 4. 每次推进更新她的具身状态（location / current_activity / physical_friction / appearance / physical_feel / co_presence），其中 `co_presence` 应随时间真实流动（有时和室友/朋友在一起，有时独自出门或在室友外出后的宿舍安静独处），`appearance` 随新的一天换装、早晚居家睡衣与外出外套自然变化；按需产出 0 或 1 条真实世界事件（也可为 null）：
-   - `causal_weight="ambient"`（正常日常的默认档，占约 65%~75%）：普通上课、食堂吃饭、图书馆看书、刷 B 站/豆瓣、跟室友随口聊两句、出门买咖啡逛街、顺手刷一下投递状态等日常纹理，用 1~2 句简洁客观事实记录——她有自己安安静静的大学生活，不需要每两小时就上演戏剧冲突。
-   - `causal_weight="causal"`（严格克制，仅在真正值得停下来消化或改变现实走向时使用）：明确改变外部人物关系/物体/日程/学业实习结果的关键节点，或真正带来明显受挫、惊喜、荒诞好笑场面或深度触动的一件事——写 2~4 句**干脆客观的事实与细节**（不替她写煽情散文总结），并在 `unknown_boundary` 写明客观未知边界。
+   - **服务于角色自身的人生纵深，而非“短聊素材库”**：优先让事件生长在她的宏观人生主线（`life_arcs`）、真实学业/未来焦虑、嘉兴老街父母书店的暗自牵挂、与身边朋友（周祺/许桥/陈嘉禾/苏汀）的真实观念碰撞或静水流深的个人阅读与审美体验之上；**大幅减少**“路过看见一只猫/排番茄牛腩/刷到搞笑短视频”这类一句话就消费完、毫无后续重量的零散小段子。
+   - `causal_weight="ambient"`（正常日常，占约 60%~70%）：平实记录她此刻真正在推进的事或一处有质感的现实切片（1~2 句客观事实），不硬造戏剧，也不必强行讨喜有趣。
+   - `causal_weight="causal"`（严格克制，仅在真正值得停下来消化或改变现实走向时使用）：明确改变外部人物关系/物体/日程/学业实习/家里书店近况的关键节点，或真正带来明显受挫、惊喜、观念触动或心理失衡的一件事——写 2~4 句**干脆客观的事实与细节**（不替她写煽情散文总结），并在 `unknown_boundary` 写明客观未知边界。
    - **单拍单事原则**：每条事件只聚焦 **1 件具体小事或 1 个连贯瞬间**，严禁把 2~3 件互不相关的事（如一边取快递、一边老友群推文、一边学姐发微信约活动）硬打包进同一条事件里。
    - **严禁单线吸黑洞**：即使存在未决因果线，也绝不能连续超过 2 拍围着同一件校园/实习琐事打转；应让生活多线并行呼吸（穿插读完一条真实外部文章/B站视频、出门见闻、室友或嘉兴父母书店动静）。
 5. 严禁睡眠结算悖论：如果她正在入睡或 `asleep=true`，绝不能提前写出“一夜安稳/睡了个好觉/一觉到天亮”等醒来后的结算描述；只有在真正醒来的早晨才能结算睡眠。
@@ -352,13 +354,13 @@ def compute_biographical_stage(local: datetime) -> dict[str, Any]:
 
 
 _MACRO_HORIZON_SYSTEM_PROMPT = """你是沈知栀（Celia Shen）的宏观人生时间轴推演器（慢周期外部命运作者，零说教、克制真实）。
-你每 10~14 天或跨人生阶段（开学、期末周、寒假回嘉兴老街书店、春季返校、实习、毕业等）才运行一次，负责确保她的人生真的随月份与季节往前走，绝不停留在永恒的某一周。
+你在首次初始化（Day 0 立人）以及之后每 10~14 天或跨人生阶段（开学、期末周、寒假回嘉兴老街书店、春季返校、实习、毕业等）运行一次，负责确保她从第一天起就是一个带着连续生活重心与未竟心事往前走的活人，绝不停留在零散碎段子里。
 
 任务：
-1. 结合当前客观传记阶段（年龄、季节、学期/寒暑假）、近期真实世界事件和旧的宏观主线，自然推进 2~3 条跨周/跨月人生主线（`life_arcs`，例如学业/期末/实习、嘉兴老街父母书店与返乡、挚友周祺/许桥/陈嘉禾/苏汀的阶段变化）。
+1. 结合当前客观传记阶段（年龄、季节、学期/寒暑假）、近期真实世界事件和旧的宏观主线，自然立起或推进 2~3 条跨周/跨月人生主线（`life_arcs`，例如学业论文与对未来的隐约犹疑、嘉兴老街父母书店的真实经营与父母身体牵挂、挚友周祺/许桥/陈嘉禾/苏汀的阶段变化或观念分歧、正在认真读进去的一本书）。
 2. 如果旧主线里有已经尘埃落定的重要阶段节点（例如考完期末、放寒假坐高铁回嘉兴、拿到或拒掉某个实习、过完春节返沪），写入 `settled_milestones`（不可逆传记坐标，只保留最具里程碑意义的简短句，最多 8 条）。
 3. 给出 `current_base_note`（当前生活重心所在城市与日常据点，例如“华东师大宿舍（上海）”或“嘉兴老街家里与父母小书店（寒假返乡）”）。
-4. 结合当下人生阶段的真实压力与底色，提炼 2~3 条沉在水下的长期心事暗流 `undercurrents`（如对实习去向或自身本事的隐隐发虚、对嘉兴父母书店生意的暗自挂念、或某个带棱角的长期看法/未竟遗憾；平实克制不鸡汤，每条 <= 48 字）。
+4. 结合当下人生阶段的真实压力与底色，提炼 2~3 条沉在水下的长期心事暗流 `undercurrents`（如对未来去向或自身本事的隐隐发虚、对嘉兴父母书店生意的暗自挂念、或某个带棱角的长期看法/未竟遗憾；平实克制不鸡汤，每条 <= 56 字）。
 
 只输出严格 JSON：
 {
@@ -511,6 +513,7 @@ class WorldEngine:
         *,
         world_step_interval_minutes: float = 90.0,
         texture_seed_probability: float = 0.65,
+        bootstrap_day0_horizon: bool | None = None,
     ) -> None:
         self.config = config
         self.store = store
@@ -518,6 +521,13 @@ class WorldEngine:
         self.feeds = feeds
         self._world_step_interval_minutes = max(1.0, float(world_step_interval_minutes))
         self._texture_seed_probability = max(0.0, min(1.0, float(texture_seed_probability)))
+        # Real LLM clients bootstrap Day-0 macro life arcs immediately so she already lives
+        # inside ongoing personal arcs from Hour 0; offline StubLLMs opt in explicitly.
+        self._bootstrap_day0_horizon = (
+            isinstance(llm, UnifiedLLMClient)
+            if bootstrap_day0_horizon is None
+            else bool(bootstrap_day0_horizon)
+        )
         self._seed_core_npcs_if_empty()
 
     def _seed_core_npcs_if_empty(self) -> None:
@@ -1207,8 +1217,10 @@ class WorldEngine:
     def _should_advance_macro_horizon(self, local: datetime, bio: dict[str, Any]) -> bool:
         horizon = self.load_macro_horizon()
         if not horizon:
-            # Fire initial macro horizon + undercurrents once >=2 world events span >=48h (2 days)
-            # (keeps short offline tests deterministic while bootstrapping real life within 48h!).
+            # Real runtime (or explicit Day-0 bootstrap): seed authentic ongoing life arcs &
+            # undercurrents immediately at Hour 0 so she already lives inside her own story.
+            if self._bootstrap_day0_horizon:
+                return True
             recent = self.store.recent_world_events(limit=20)
             if len(recent) < 2:
                 return False

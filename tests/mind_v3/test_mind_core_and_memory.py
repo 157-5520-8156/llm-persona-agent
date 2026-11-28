@@ -1931,6 +1931,152 @@ async def test_sensory_prompt_cross_section_semantic_dedup_and_recent_memory_ded
         store.close()
 
 
+@pytest.mark.asyncio
+async def test_entropy_observer_exemptions_day0_horizon_and_solitary_reflection() -> None:
+    """Verify restrained entropy observer, Day-0 macro horizon, and dynamic QQ-free solitary reflection."""
+    from companion_daemon.mind_v3.entropy_observer import observe_message_entropy
+    from companion_daemon.mind_v3.models import WorldEvent
+    from companion_daemon.mind_v3.runtime import MindV3Runtime
+    from companion_daemon.mind_v3.world_engine import WorldEngine
+
+    # 1. Entropy observer: catches dead-end low-entropy closures WITHOUT prescribing action or numbers
+    for dead in ("哦", "行吧", "嗯嗯", "这样啊", "听不懂", "行吧，听着挺绕"):
+        obs = observe_message_entropy(
+            current_text=dead,
+            prior_turn_texts=["我写得有点绕，自己还没捋顺"],
+        )
+        assert obs.is_low_entropy is True, f"expected low-entropy on {dead!r}"
+        assert obs.note and "建议" not in obs.note and "不回" not in obs.note
+
+    # Emotional / relational / playful short phrases & questions are STRICTLY exempted
+    for loaded in ("算了", "没事", "想你了", "有点难受", "你忙吧", "晚安", "绕死了", "不想不想", "吃啥了", "刚下班去买了碗面"):
+        obs = observe_message_entropy(
+            current_text=loaded,
+            prior_turn_texts=["刚才聊论文呢"],
+        )
+        assert obs.is_low_entropy is False, f"must NOT flag {loaded!r} as low-entropy"
+
+    # Active dominant_tide or recent vulnerability suppresses entropy cue completely
+    assert observe_message_entropy(current_text="哦", has_dominant_tide=True).is_low_entropy is False
+    assert (
+        observe_message_entropy(
+            current_text="行吧",
+            prior_turn_texts=["我爸搬书又闪了腰，心里有点难受"],
+        ).is_low_entropy
+        is False
+    )
+
+    # 2. Day-0 Macro Horizon seeds ongoing life arcs & undercurrents at Hour 0 when enabled
+    cfg = _make_config()
+    store = MindV3Store(":memory:")
+    now = _cst(2026, 11, 28, 10, 0)
+    horizon_llm = FakeLLMClient(
+        [
+            {
+                "current_base_note": "华东师大闵行校区宿舍",
+                "life_arcs": [
+                    {
+                        "arc": "嘉兴老街父母书店",
+                        "stage": "入冬生意偏淡，爸爸前两天搬书又闪了腰",
+                        "next_inflection": "周末打电话问问复查情况",
+                    }
+                ],
+                "settled_milestones": [],
+                "undercurrents": ["嘴上总说家里书店挺好，其实一直暗暗担心爸妈年纪大了撑着累"],
+            }
+        ]
+    )
+    we = WorldEngine(cfg, store, llm=horizon_llm, bootstrap_day0_horizon=True)
+    h = await we.advance_macro_horizon(now=now)
+    assert len(h.get("life_arcs") or []) == 1
+    assert any("书店" in u for u in store.load_notebook().undercurrents)
+
+    # 3. Pure solitary reflection: ZERO QQ output even if model emits <说>, dynamic state cooldown & 24h cap
+    class _FakePlainSolitaryLLM:
+        provider = "tokenhub"
+        model = "hy4"
+
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+
+        async def complete_text(
+            self,
+            *,
+            system_prompt: str,
+            user_prompt: str,
+            purpose: str,
+            temperature: float = 0.75,
+            max_tokens: int = 1100,
+            reasoning_override: str | None = None,
+            **kwargs: Any,
+        ) -> tuple[str, str, CallTelemetry]:
+            self.calls.append(
+                {
+                    "system_prompt": system_prompt,
+                    "user_prompt": user_prompt,
+                    "purpose": purpose,
+                    "reasoning_override": reasoning_override,
+                }
+            )
+            tel = CallTelemetry(
+                recorded_at=now,
+                provider="tokenhub",
+                model="hy4",
+                purpose=purpose,
+                latency_ms=120,
+                prompt_tokens=2800,
+                cache_hit_tokens=2500,
+                completion_tokens=90,
+                cost_cny=0.001,
+            )
+            return (
+                "<想>刚才又想起家里书店那点事，其实还是放不下，但我不太习惯把这种沉重的事随便往外说。</想>\n"
+                "<说>\n这条绝对不能发到QQ！\n</说>\n"
+                "[心境] 有点安静，略微发沉\n"
+                "[暗流] 嘴上不说，其实很怕自己毕业后还是帮不上家里书店的忙\n",
+                "",
+                tel,
+            )
+
+        async def aclose(self) -> None:
+            return None
+
+    from dataclasses import replace as dc_replace
+
+    sol_llm = _FakePlainSolitaryLLM()
+    plain_cfg = dc_replace(cfg, mind_output_mode="plain_tags")
+    river = MemoryRiver(plain_cfg, store)
+    mind = MindCore(plain_cfg, store, river, sol_llm)  # type: ignore[arg-type]
+    rt = MindV3Runtime(plain_cfg, store=store, memory=river, llm=sol_llm, world=we, mind=mind, pacing_enabled=False)
+
+    # Cooldown scales dynamically with inner weight (undercurrents -> 14h, causal -> 5.5h, dominant_tide -> 5h)
+    cd_mod, _ = rt.compute_solitary_reflection_cooldown_hours(now=now)
+    assert cd_mod == 14.0
+    store.add_world_event(
+        WorldEvent(
+            event_id="we:causal-1",
+            occurred_at=now - timedelta(hours=1),
+            causal_weight="causal",
+            summary="和挚友因为未来选择理念不合冷战了。",
+            unknown_boundary="不确定她过两天会不会先联系我。",
+        )
+    )
+    cd_high, _ = rt.compute_solitary_reflection_cooldown_hours(now=now)
+    assert cd_high == 5.5
+
+    ref = await rt.run_solitary_reflection(now=now, force=True)
+    assert ref is not None
+    assert "书店" in ref["thought"]
+    assert sol_llm.calls[0]["reasoning_override"] == "on"
+    assert sol_llm.calls[0]["system_prompt"] == mind.static_prefix  # 100% shared KV prefix!
+    assert store.recent_messages(limit=10) == []  # Hard invariant: ZERO QQ messages!
+    assert any("帮不上" in u for u in store.load_notebook().undercurrents)
+    # Cooldown blocks immediate back-to-back reflection
+    assert await rt.run_solitary_reflection(now=now + timedelta(hours=1)) is None
+    store.close()
+
+
+
 
 
 

@@ -1063,7 +1063,115 @@ class MindV3Runtime:
                     )
                     return "quiet_rumination"
 
+        # 6. State-driven pure private solitary reflection (100% FOR HERSELF — ZERO QQ messages!)
+        if hasattr(self.mind, "solitary_reflect"):
+            ref = await self.run_solitary_reflection(now=turn_now)
+            if ref is not None:
+                return "solitary_reflection"
+
         return None
+
+    def compute_solitary_reflection_cooldown_hours(self, *, now: datetime) -> tuple[float, str]:
+        """Compute state-driven dynamic cooldown (hours) & natural trigger hint for private thinking.
+
+        - High tension (active dominant_tide, recent causal life blow <=24h, or >=2 lingering thoughts):
+          ~5h cooldown (allows deeper repeated chewing when something genuinely weighs on her).
+        - Moderate weight (active undercurrents / 1 lingering thought / recent interaction <=24h):
+          ~12h cooldown (~1-2 quiet reflections/day).
+        - Calm flat stretch (nothing heavy sitting on her mind):
+          ~22h cooldown (0-1 brief self-check/day, preserving low cost expectation ~¥1-3/month).
+        """
+        turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        nb = self.store.load_notebook()
+        recent_evs = self.store.recent_world_events(limit=6)
+        recent_causal = [
+            ev
+            for ev in recent_evs
+            if ev.causal_weight == "causal"
+            and 0.0 <= (turn_now - ev.occurred_at.astimezone(SHANGHAI_TZ)).total_seconds() <= 24.0 * 3600.0
+        ]
+        if (nb.dominant_tide or "").strip():
+            return 5.0, str(nb.dominant_tide).strip()
+        if recent_causal:
+            return 5.5, recent_causal[-1].summary[:120]
+        if len(nb.lingering_thoughts) >= 2:
+            return 6.0, nb.lingering_thoughts[-1]
+        if nb.lingering_thoughts:
+            return 11.0, nb.lingering_thoughts[-1]
+        if nb.undercurrents:
+            return 14.0, nb.undercurrents[-1]
+        return 22.0, ""
+
+    async def run_solitary_reflection(
+        self,
+        *,
+        now: datetime | None = None,
+        force: bool = False,
+        reason_hint: str = "",
+    ) -> dict[str, Any] | None:
+        """Run one state-driven purely private solitary reflection (guaranteed 0 QQ messages)."""
+        if not hasattr(self.mind, "solitary_reflect"):
+            return None
+        turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        embodied = self.world.load_embodied()
+        if embodied.asleep and not force:
+            return None
+
+        meta_raw = self.store.load_kv("solitary_reflection_meta")
+        meta = dict(meta_raw) if isinstance(meta_raw, dict) else {}
+        recent_ts_raw = meta.get("recent_at")
+        recent_ts = [
+            dt
+            for raw_t in (recent_ts_raw if isinstance(recent_ts_raw, list) else [])
+            if (dt := to_shanghai(raw_t)) is not None
+            and (turn_now - dt).total_seconds() < 24.0 * 3600.0
+        ]
+        cooldown_h, auto_hint = self.compute_solitary_reflection_cooldown_hours(now=turn_now)
+        if not force:
+            # Mathematical cost-expectation cap: at most 3 private reflections per rolling 24h
+            if len(recent_ts) >= 3:
+                return None
+            # Do not interrupt active chatting (wait at least 45m after the latest chat message)
+            recent_chat = self.store.recent_messages(limit=1)
+            if recent_chat:
+                chat_gap_s = (turn_now - recent_chat[-1].at.astimezone(SHANGHAI_TZ)).total_seconds()
+                if 0.0 <= chat_gap_s < 45.0 * 60.0:
+                    return None
+            last_at = to_shanghai(meta.get("last_at"))
+            if last_at is None:
+                # Never fire immediately at t=0 on a brand-new boot with zero lived world events;
+                # anchor against earliest lived world event so she lives before reflecting.
+                evs = self.store.recent_world_events(limit=6)
+                if not evs:
+                    return None
+                anchor_at = evs[0].occurred_at.astimezone(SHANGHAI_TZ)
+                if (turn_now - anchor_at).total_seconds() < cooldown_h * 3600.0:
+                    return None
+            elif (turn_now - last_at).total_seconds() < cooldown_h * 3600.0:
+                return None
+
+        world_block = self.world.render_present_world(turn_now)
+        hint = (reason_hint or "").strip() or auto_hint
+        async with self._turn_lock:
+            result = await self.mind.solitary_reflect(
+                now=turn_now,
+                world_block=world_block,
+                reason_hint=hint,
+            )
+            if result.get("life_intention") and hasattr(self.world, "apply_self_intention"):
+                self.world.apply_self_intention(str(result["life_intention"]), now=turn_now)
+
+        recent_ts.append(turn_now)
+        self.store.save_kv(
+            "solitary_reflection_meta",
+            {
+                "last_at": turn_now.isoformat(),
+                "recent_at": [dt.isoformat() for dt in recent_ts[-6:]],
+                "last_cooldown_hours": cooldown_h,
+            },
+            at=turn_now,
+        )
+        return result
 
     async def process_due_wakes(self, *, now: datetime | None = None) -> int:
         """Fire due micro_followup and come_back wakes deterministically."""

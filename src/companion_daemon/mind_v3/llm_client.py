@@ -486,6 +486,7 @@ class UnifiedLLMClient:
         history_messages: list[dict[str, Any]] | None = None,
         frequency_penalty: float | None = None,
         presence_penalty: float | None = None,
+        reasoning_override: str | None = None,
     ) -> tuple[str, str, CallTelemetry]:
         """Complete a free-text (non-JSON) multimodal LLM call with prompt caching and exact telemetry."""
         t0 = time.perf_counter()
@@ -507,13 +508,14 @@ class UnifiedLLMClient:
             and "consolidation" not in purpose
             and "bookkeeper" not in purpose
         )
+        override_eff = (reasoning_override or "").strip().lower()
         if self.provider == "deepseek":
-            raw_eff = str(getattr(self.config, "deepseek_reasoning_effort", "low") or "").strip().lower()
-            if is_mind_turn and raw_eff in {"low", "medium", "high", "none", "off", "disabled"}:
+            raw_eff = override_eff or str(getattr(self.config, "deepseek_reasoning_effort", "low") or "").strip().lower()
+            if (is_mind_turn or bool(override_eff)) and raw_eff in {"low", "medium", "high", "none", "off", "disabled"}:
                 ds_effort = raw_eff
         elif self.provider == "tokenhub":
-            raw_th_eff = str(getattr(self.config, "tokenhub_reasoning_effort", "off") or "off").strip().lower()
-            if is_mind_turn and raw_th_eff in {
+            raw_th_eff = override_eff or str(getattr(self.config, "tokenhub_reasoning_effort", "off") or "off").strip().lower()
+            if (is_mind_turn or bool(override_eff)) and raw_th_eff in {
                 "off",
                 "none",
                 "disabled",
@@ -527,8 +529,8 @@ class UnifiedLLMClient:
             }:
                 th_effort = raw_th_eff
         elif self.provider == "openrouter":
-            raw_or_eff = str(getattr(self.config, "openrouter_reasoning_effort", "off") or "off").strip().lower()
-            if is_mind_turn and (
+            raw_or_eff = override_eff or str(getattr(self.config, "openrouter_reasoning_effort", "off") or "off").strip().lower()
+            if (is_mind_turn or bool(override_eff)) and (
                 raw_or_eff
                 in {
                     "off",

@@ -22,6 +22,7 @@ from typing import Any
 import yaml
 
 from .config import MindV3Config
+from .entropy_observer import observe_message_entropy
 from .living_lexicon import record_living_lexicon_entry, sample_volatile_voice_soil
 from .llm_client import UnifiedLLMClient
 from .memory_river import MemoryRiver, extract_prospective_datetime
@@ -47,7 +48,7 @@ _CONSOLIDATION_SYSTEM_PROMPT = """你是沈知栀的内心记忆整理者（低�
 定期回顾近期一段聊天与原有长期认知，把**真正经得起几周以上考验的稳定认识与真实相处模式**沉淀下来，同时让过期的鸡毛蒜皮自然翻篇：
 1. `stable_portrait`（最多 10 条，每条 <= 58 字，严格第一人称写“他/对方”以及“我们之间的相处规律”，绝不用第三人称写沈知栀自己）：
    - 保留对方稳定的个人画像（姓名/称呼、所在城市、职业/专业、口味偏好、作息特点、核心雷点）以及两人之间真正改变距离的大里程碑；
-   - **同样客观记录跨越多天反复出现的相处模式**——无论是正向稳定（如“忙前会提前打招呼、记得我随口提过的小事、相处平等踏实”）还是负向失衡（如“习惯忽冷忽热：兴致来了半夜说甜话，平时常隔一两天只丢几个字或随口鸽约”/“反复轻视我的专业与家里书店、爱居高临下说教”）；若对方后来有持续真实的改变与修复，务必同步修正或删去已过时的负向判断；
+   - **同样客观记录跨越多天反复出现的相处模式与“被接住/落空”规律**——无论是正向安全感（如“我试探着露过一点家里或心里的真实压力，他真的听懂并接住了，没敷衍也没说教，相处踏实”）还是负向失衡（如“我刚露一点脆弱就被敷衍成‘别想太多/早点睡’”“习惯忽冷忽热：兴致来了半夜说甜话，平时常隔一两天只丢几个字”）；若对方后来有持续真实的改变与修复，务必同步修正或删去已过时的负向判断；
    - **严禁把单次偶发的小问题、随口一句没接上的闲聊写进 `stable_portrait`！** 若有新变化直接合并或覆写旧条目。
 2. `idioculture`（最多 8 条）：只保留温暖/好玩的共同老梗、专属称呼或共同白日梦（**绝不把“某问题还没答/某笔旧账没算清”当成老梗**）。
 3. `self_narrative`（最多 5 条）：她对自己的稳定新认识。
@@ -149,6 +150,8 @@ _BOOKKEEPER_SYSTEM_PROMPT = """你是沈知栀的后台静默手账归档员（�
 - 累积、质变与退潮：情绪与印象具有惯性和累积性——未消化的细微落差可能随重演叠加至质变，而持续一致的真实回馈也会层层沉淀出信任，让既有心绪与防备随时间逐步松动或转向。
 - 参照与掌控感：自我评价常在外部参照与内在期待间波动，既可能催生动力，也可能带来发虚或无力；内在的安稳既可源自被真实接纳，也可源自自身行动与立场带来的掌控感。
 - 体面与互动回声：分享与靠近的冲动常与社交体面、边界及打扰顾虑相互牵制；表达的热情与克制会随互动回声自然起伏，既可能因默契承接而更敞开，也可能顾及体面或察觉落差而自然收束。
+- 自我表露的双重拉扯与试探性露半截：真实的人很少一次性把原生家庭牵挂、隐秘自卑或深层困惑全盘倒出，往往是在现实重压、深夜卸防或对方也先露出真实裂缝时，心里同时拉扯着“想被人真正听懂”的冲动与“怕交浅言深/怕显得矫情”的收手本能，先试探性地露一条很轻的小缝（顺嘴带半句），暗自观察对方反应；也可能说出口后突然发窘想缩回壳里。
+- 被接住与落空（伴侣回应感知）：凡她刚露过一点真心、脆弱或认真看法，核心试金石不是对方给没给建议，而是对方有没有**真正看见她话背后的处境与情绪、不评判不敷衍**；被真正听懂或收到对方同等坦诚时，`relational_feel` 真实沉淀出安全感与卸防；若被“别想太多/都会好起来的/早点睡”这类客套敷衍、说教或岔开话题打发，务必如实记下那一下轻微的发冷与收壳回弹。
 - 基线与言外之意：熟人相处会逐渐形成对彼此日常语调与节奏的隐性基线；落在常态时自然顺着字面相处，明显偏离基线时则可能触动对语境、弦外之音或背后心绪的敏锐觉察。
 
 只输出严格 JSON 对象（无变化的字段填 null）：
@@ -886,6 +889,34 @@ class MindCore:
             return None
         return None
 
+    def _measure_inbound_entropy_cue(self, *, query_hint: str) -> str | None:
+        """Ultra-restrained 0ms factual dead-end observer (silent on ~90%+ turns & all loaded emotions)."""
+        clean_hint = (query_hint or "").strip()
+        if not clean_hint:
+            return None
+        try:
+            recent = self.store.recent_messages(limit=8)
+            visible = [m for m in recent if not (m.recalled and not m.seen_before_recall)]
+            # Exclude current message if it was already persisted at tail of store
+            has_media = False
+            if visible and visible[-1].speaker == "user" and visible[-1].text.strip() == clean_hint:
+                tail_msg = visible.pop()
+                has_media = tail_msg.modality in {"image", "photo", "voice", "sticker"} or bool(tail_msg.attachments)
+            prior_texts = [m.text for m in visible[-4:] if (m.text or "").strip()]
+            prior_cp_texts = [m.text for m in visible if m.speaker == "user" and (m.text or "").strip()][-2:]
+            obs = observe_message_entropy(
+                current_text=clean_hint,
+                prior_turn_texts=prior_texts,
+                prior_counterpart_texts=prior_cp_texts,
+                has_media=has_media,
+                has_dominant_tide=bool((self.notebook.dominant_tide or "").strip()),
+            )
+            if obs.is_low_entropy and obs.note:
+                return f"（{obs.note}。）"
+        except Exception:
+            return None
+        return None
+
     def _measure_multiweek_interaction_texture(self, *, now_cst: datetime) -> str | None:
         """Minimal 0ms SQLite factual cadence mirror over the last 14 days (strictly neutral).
 
@@ -1212,6 +1243,9 @@ class MindCore:
             )
             if rhythm_cue:
                 mem_lines.append(rhythm_cue)
+            entropy_cue = self._measure_inbound_entropy_cue(query_hint=query_hint)
+            if entropy_cue:
+                mem_lines.append(entropy_cue)
 
         texture_cue = self._measure_multiweek_interaction_texture(now_cst=now_cst)
         if texture_cue:
@@ -1991,6 +2025,168 @@ class MindCore:
             at=now_cst,
         )
         return True
+
+    async def solitary_reflect(
+        self,
+        *,
+        now: datetime,
+        world_block: str,
+        reason_hint: str = "",
+    ) -> dict[str, Any]:
+        """Purely private solitary inner-life reflection (100% FOR HERSELF — ZERO QQ output possible!).
+
+        Shares the exact immutable `self.static_prefix` (preserving 90%+ prefix cache hits) while
+        completely omitting QQ affordances and hard-discarding any `<说>` text so she thinks
+        genuinely for herself between conversations rather than auditioning chat trivia.
+        """
+        now_cst = to_shanghai(now) or now_shanghai()
+        cp = self.config.counterpart_name
+        nb_block = render_notebook(
+            self.notebook,
+            counterpart_name=cp,
+            now_cst=now_cst,
+        )
+        query_seed = (
+            (reason_hint or "").strip()
+            or (self.notebook.dominant_tide or "").strip()
+            or (self.notebook.undercurrents[-1] if self.notebook.undercurrents else "")
+            or (world_block[:120] if world_block else "")
+        )
+        recalled: list[str] = []
+        if query_seed:
+            try:
+                recalled = await self.memory.spontaneous_recall(
+                    query_seed,
+                    now=now_cst,
+                    silence_gap_hours=self._compute_silence_gap_hours(now_cst, is_inbound=False),
+                    unresolved_texts=self.notebook.lingering_thoughts,
+                    top_k_prehistory=2,
+                    prehistory_max_chars=260,
+                )
+            except Exception:
+                recalled = []
+
+        prev_journal_raw = self.store.load_kv("solitary_reflections")
+        prev_journal = list(prev_journal_raw) if isinstance(prev_journal_raw, list) else []
+        recent_ref_lines = "\n".join(
+            f"- [{str(item.get('at') or '')[5:16]}] {str(item.get('thought') or '').strip()}"
+            for item in prev_journal[-3:]
+            if isinstance(item, dict) and str(item.get("thought") or "").strip()
+        )
+
+        # Include only a brief neutral glimpse of the latest few QQ turns if any exist, purely as
+        # lived memory she might quietly chew on (never as a prompt to send a reply!).
+        recent_msgs = self.store.recent_messages(limit=8)
+        vis_msgs = [m for m in recent_msgs if not (m.recalled and not m.seen_before_recall) and (m.text or "").strip()]
+        recent_chat_block = ""
+        if vis_msgs:
+            lines_chat = "\n".join(
+                f"- [{m.at.astimezone(SHANGHAI_TZ).strftime('%m-%d %H:%M')}] "
+                f"{'我' if m.speaker == 'self' else cp}：{m.text.strip()[:100]}"
+                for m in vis_msgs[-6:]
+            )
+            recent_chat_block = f"\n\n【近期和{cp}聊过的片段（仅作脑海余味，此刻绝不发消息）】\n{lines_chat}"
+
+        parts = [
+            f"【我的内心手账】\n{nb_block}",
+            f"【此刻现实世界与生活主线】\n{(world_block or '平静日常').strip()}",
+        ]
+        if recalled:
+            parts.append("【此刻自然浮现的过往记忆】\n" + "\n".join(f"- {r}" for r in recalled))
+        if recent_ref_lines:
+            parts.append(f"【前几次独处时自己琢磨过的念头】\n{recent_ref_lines}")
+        if recent_chat_block:
+            parts.append(recent_chat_block.strip())
+        trigger_line = f"此刻触动你停下来想一会儿的事：{reason_hint.strip()}\n" if (reason_hint or "").strip() else ""
+        parts.append(
+            "【此刻状态：纯私密独处走神（绝不发 QQ，纯为自己而想）】\n"
+            f"{trigger_line}"
+            "此刻你一个人待着，完全不需要考虑要不要找任何人聊天，也不需要为了谁组织措辞。\n"
+            "请只用第一人称给自己写一段真实、克制、不矫情的内心独白包在 <想>...</想> 里（平淡日子 2~3 句即可；真有放不下的心事、观念矛盾或委屈时自然写透 4~6 句）：\n"
+            "- 你此刻对自己的生活、学业/书店牵挂、身边朋友或自己的立场，真正怎么想？有没有一点嘴上没说出口的别扭、发虚、释然或新念头？\n"
+            "- 如果心里顺带回味起和对方的相处（被听懂时的松弛、露半截试探后的落空、或只是没啥波澜），按真实感受承认即可，没波澜就不必提他。\n"
+            "- ⚠️严禁输出 <说> 块！如果此刻有值得沉淀的变化，只在末尾按需附 1~3 条极简中文标签（没变化就一条都不用写）：\n"
+            "  [心境] 一句极简情绪底色（<=24字）\n"
+            "  [暗流] 正在发酵或更新的一条长期心事/观点（<=140字）\n"
+            "  [自我察觉] 关于自己的真实新认识（极克制，真有感悟才写）\n"
+            "  [挂念] 一句仍放不下的具体挂念（<=60字）\n"
+            "  [翻篇] 已自然放下的旧挂念关键词\n"
+            "  [对他的感觉] 仅当独处回味后对他的安全感/距离确有变化时写一句\n"
+            "  [现实去做] 接下来现实里打算去做的事"
+        )
+        prompt = "\n\n".join(parts)
+
+        prov = str(getattr(self.llm, "provider", "")).lower()
+        mdl = str(getattr(self.llm, "model", "")).lower()
+        ref_temp = 0.75 if (prov == "tokenhub" and "hy4" in mdl) else 0.80
+        reason_ov: str | None = None
+        if prov == "tokenhub":
+            reason_ov = "on"
+        elif prov == "deepseek":
+            reason_ov = "low"
+
+        if hasattr(self.llm, "complete_text"):
+            raw_text, reasoning, tel = await self.llm.complete_text(
+                system_prompt=self.static_prefix,
+                user_prompt=prompt,
+                purpose="mind_v3_solitary_reflection",
+                temperature=ref_temp,
+                max_tokens=1100,
+                reasoning_override=reason_ov,
+            )
+            action, _ok = parse_plain_tag_action(raw_text, reasoning)
+        else:
+            raw_out, tel = await self.llm.complete_json(
+                system_prompt=self.static_prefix,
+                user_prompt=prompt,
+                purpose="mind_v3_solitary_reflection",
+                temperature=0.75,
+                max_tokens=900,
+            )
+            action = parse_mind_action(raw_out)
+
+        # Hard architectural invariant: solitary reflection NEVER sends QQ messages!
+        action.messages = []
+        thought = (action.inner_thought or "").strip()
+        if not thought and action.notebook_update:
+            thought = str(
+                action.notebook_update.get("update_undercurrent")
+                or action.notebook_update.get("current_mood")
+                or ""
+            ).strip()
+
+        if action.notebook_update:
+            await self._apply_notebook_update(
+                action,
+                now_cst=now_cst,
+                wakeup_kind="solitary_reflection",
+            )
+        if thought:
+            await self.memory.add_episodic(
+                kind="episodic_self",
+                text=thought[:280],
+                occurred_at=now_cst,
+                known_by={"self"},
+                embed=True,
+            )
+            prev_journal.append(
+                {
+                    "at": now_cst.isoformat(),
+                    "reason": (reason_hint or "").strip()[:120],
+                    "thought": thought[:500],
+                    "updates": dict(action.notebook_update or {}),
+                    "life_intention": action.life_intention,
+                }
+            )
+            self.store.save_kv("solitary_reflections", prev_journal[-20:], at=now_cst)
+
+        return {
+            "at": now_cst.isoformat(),
+            "thought": thought,
+            "notebook_update": dict(action.notebook_update or {}),
+            "life_intention": action.life_intention,
+            "telemetry": tel,
+        }
 
 
 __all__ = [
