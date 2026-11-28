@@ -2121,7 +2121,10 @@ class MindCore:
         ref_temp = 0.75 if (prov == "tokenhub" and "hy4" in mdl) else 0.80
         reason_ov: str | None = None
         if prov == "tokenhub":
-            reason_ov = "on"
+            # Empirically verified: TokenHub `hy4` with thinking=enabled on the 13k-token atlas
+            # loops >3,900 CoT tokens (~50s, truncated empty content), whereas `off` finishes in
+            # ~3s with ~90% implicit prefix cache and high literary restraint.
+            reason_ov = "off" if "hy4" in mdl else "on"
         elif prov == "deepseek":
             reason_ov = "low"
 

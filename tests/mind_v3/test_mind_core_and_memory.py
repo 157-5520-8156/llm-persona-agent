@@ -2067,7 +2067,7 @@ async def test_entropy_observer_exemptions_day0_horizon_and_solitary_reflection(
     ref = await rt.run_solitary_reflection(now=now, force=True)
     assert ref is not None
     assert "书店" in ref["thought"]
-    assert sol_llm.calls[0]["reasoning_override"] == "on"
+    assert sol_llm.calls[0]["reasoning_override"] == "off"
     assert sol_llm.calls[0]["system_prompt"] == mind.static_prefix  # 100% shared KV prefix!
     assert store.recent_messages(limit=10) == []  # Hard invariant: ZERO QQ messages!
     assert any("帮不上" in u for u in store.load_notebook().undercurrents)
