@@ -134,6 +134,7 @@ class LivingNotebook:
     self_narrative: list[str] = field(default_factory=list)
     stable_portrait: list[str] = field(default_factory=list)
     undercurrents: list[str] = field(default_factory=list)
+    counterpart_threads: list[str] = field(default_factory=list)
     dominant_tide: str = ""
     updated_at: datetime | None = None
 
@@ -147,6 +148,7 @@ class LivingNotebook:
             "self_narrative": list(self.self_narrative),
             "stable_portrait": list(self.stable_portrait),
             "undercurrents": list(self.undercurrents),
+            "counterpart_threads": list(self.counterpart_threads),
             "dominant_tide": self.dominant_tide,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
         }
@@ -165,6 +167,7 @@ class LivingNotebook:
             self_narrative=[str(x) for x in (data.get("self_narrative") or [])],
             stable_portrait=[str(x) for x in (data.get("stable_portrait") or [])],
             undercurrents=[str(x) for x in (data.get("undercurrents") or [])],
+            counterpart_threads=[str(x) for x in (data.get("counterpart_threads") or [])],
             dominant_tide=str(data.get("dominant_tide") or "").strip(),
             updated_at=to_shanghai(data.get("updated_at")),
         )

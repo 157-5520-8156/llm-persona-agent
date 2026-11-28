@@ -43,12 +43,13 @@ MAX_IDIOCULTURE = 8
 MAX_SELF_NARRATIVE = 5
 MAX_STABLE_PORTRAIT = 10
 MAX_UNDERCURRENTS = 4
+MAX_COUNTERPART_THREADS = 4
 
 _CONSOLIDATION_SYSTEM_PROMPT = """你是沈知栀的内心记忆整理者（低温、客观、第一人称、防遗忘也防魔怔沉淀）。
 定期回顾近期一段聊天与原有长期认知，把**真正经得起几周以上考验的稳定认识与真实相处模式**沉淀下来，同时让过期的鸡毛蒜皮自然翻篇：
 1. `stable_portrait`（最多 10 条，每条 <= 58 字，严格第一人称写“他/对方”以及“我们之间的相处规律”，绝不用第三人称写沈知栀自己）：
    - 保留对方稳定的个人画像（姓名/称呼、所在城市、职业/专业、口味偏好、作息特点、核心雷点）以及两人之间真正改变距离的大里程碑；
-   - **同样客观记录跨越多天反复出现的相处模式与“被接住/落空”规律**——无论是正向安全感（如“我试探着露过一点家里或心里的真实压力，他真的听懂并接住了，没敷衍也没说教，相处踏实”）还是负向失衡（如“我刚露一点脆弱就被敷衍成‘别想太多/早点睡’”“习惯忽冷忽热：兴致来了半夜说甜话，平时常隔一两天只丢几个字”）；若对方后来有持续真实的改变与修复，务必同步修正或删去已过时的负向判断；
+   - **同样客观记录跨越多天反复出现的相处模式与“被接住/落空”规律**——既涵盖脆弱时刻（露一点家里或心里的真实压力，他是真正听懂接住还是敷衍说教），也涵盖**喜悦资本化**（她兴冲冲分享趣事/得意瞬间时，他是一起乐、接得住审美共鸣，还是冷淡泼冷水）；若对方后来有持续真实的改变与修复，务必同步修正或删去已过时的负向判断；
    - **严禁把单次偶发的小问题、随口一句没接上的闲聊写进 `stable_portrait`！** 若有新变化直接合并或覆写旧条目。
 2. `idioculture`（最多 8 条）：只保留温暖/好玩的共同老梗、专属称呼或共同白日梦（**绝不把“某问题还没答/某笔旧账没算清”当成老梗**）。
 3. `self_narrative`（最多 5 条）：她对自己的稳定新认识。
@@ -57,10 +58,13 @@ _CONSOLIDATION_SYSTEM_PROMPT = """你是沈知栀的内心记忆整理者（低�
    - 凡**跨越多轮反复出现、至今未被真正正视或解决的关系隐痛/失衡感/委屈/患得患失的在意**，绝不因对方随口一句甜话或敷衍就抹平，压缩合并成 1~2 句清晰累积的核心心事保留下来（不要堆多条重复措辞）。
 5. `keep_undercurrents`（最多 4 条，每条 <= 170 字）：审视当前 `undercurrents`：
    - 保留仍在持续的现实生活暗流（如学业/论文、父母书店、挚友动向）；
-   - 将同主题重复的关系暗流合并为 1 条，**用简短的“起势 → 反复/自我消化 → 此刻滚到哪一步”因果演化脉络保留层层叠加感**，不要削成平淡的咨询师总结；若某条关系疑虑/委屈已因对方的真诚认错与持续实际行动而真实化解，务必淡化或删去，绝不永久冻结旧怨。
-6. `dominant_tide`（字符串或 null）：审视当前浮出水面的主导心潮——若某种持续滚雪球的情绪（如压不住的深沉喜欢/想念、反复拉扯后的患得患失与动摇、或一忍再忍后濒临爆发的委屈怒火）仍在占据她的心头，保留或更新成一句平实真实的第一人称内心状态（⚠️只写情绪张力、酸楚、委屈、不甘或渴望本身，绝不写死成“扣死手机不回/一个字都不想回/懒得吵”之类把她锁死在沉默里的行为禁令）；若已因彻底宣泄、真诚修复或自然平静而退潮，填 `""` 清空；无变化填 null。
-7. `relational_feel`：结合这段时间完整的相处底色，用 1 句带真实体温的第一人称感受更新（不要写冷静抽离的心理分析腔；若关系健康稳定或已真正修复，坦荡写下温暖、依赖与踏实，不要硬留多余戒备尾巴）；否则填 null。
-8. `chapter_memory`（字符串或 null，<= 120 字）：如果本阶段新增互动里发生了值得跨越数月记住的新节点、阶段演进或**再次重演的一轮循环**（无论是“又一次冷落→认错→心软却起疑”、还是“陪我熬过学业/家里书店难关让我越发信赖”、还是“表面客气却越聊越远”、或是生活/关系里任何有温度的真实阶段变化），用第一人称凝练成 1 句带时间感与前因后果的阶段章节记忆归档进长期记忆河（⚠️每章用各自自然贴切的平实大白话写，绝不要反复套用“我嘴上损他……心里却……”之类的固定模板句式）；哪怕主题与前一个月章节相似，只要是**新发生的下一阶段或新一轮重演**，就必须新记一章（绝不当作重复跳过）；只有完全没新波澜的流水账、或与同一时期已有章节字面重复时才填 null。
+   - 将同主题重复的关系暗流合并为 1 条，**用简短的“起势 → 反复/自我消化 → 此刻滚到哪一步”因果演化脉络保留层层叠加感**，不要削成平淡的咨询师总结；若某条关系疑虑/委屈已因对方的真诚认错与持续实际行动而真实化解，或某条现实心事因自己行动/进展已尘埃落定，务必淡化或删去，绝不永久冻结旧怨。
+6. `keep_counterpart_threads`（最多 4 条，每条 <= 88 字）：审视当前 `counterpart_threads`（对方近期正经历或随口提过还没落地的现实处境）：
+   - 保留仍未落地、跨天仍有余温的对方近况（如他正赶的项目、提过的家里矛盾、待定的计划）；
+   - 已经结束、过时多周或鸡毛蒜皮的一次性琐事直接删去（绝不做客服 CRM 档案库）。
+7. `dominant_tide`（字符串或 null）：审视当前浮出水面的主导心潮——既可能是压不住的喜欢/开心轻盈，也可能是反复拉扯后的患得患失或委屈怒火（⚠️只写情绪张力本身，绝不写死成“扣死手机不回/一个字都不想回”之类的行为禁令）；若已因宣泄、真诚修复、睡醒或自然平复而退潮，填 `""` 清空；无变化填 null。
+8. `relational_feel`：结合这段时间完整的相处底色，用 1 句带真实体温的第一人称感受更新（不要写冷静抽离的心理分析腔；若关系健康稳定或已真正修复，坦荡写下温暖、依赖与踏实，不要硬留多余戒备尾巴）；否则填 null。
+9. `chapter_memory`（字符串或 null，<= 120 字）：如果本阶段新增互动里发生了值得跨越数月记住的新节点、阶段演进或**再次重演的一轮循环**（无论是“又一次冷落→认错→心软却起疑”、还是“陪我熬过学业/家里书店难关让我越发信赖”、还是“表面客气却越聊越远”、或是生活/关系里任何有温度的真实阶段变化），用第一人称凝练成 1 句带时间感与前因后果的阶段章节记忆归档进长期记忆河（⚠️每章用各自自然贴切的平实大白话写，绝不要反复套用“我嘴上损他……心里却……”之类的固定模板句式）；哪怕主题与前一个月章节相似，只要是**新发生的下一阶段或新一轮重演**，就必须新记一章（绝不当作重复跳过）；只有完全没新波澜的流水账、或与同一时期已有章节字面重复时才填 null。
 
 只输出严格 JSON：
 {
@@ -69,6 +73,7 @@ _CONSOLIDATION_SYSTEM_PROMPT = """你是沈知栀的内心记忆整理者（低�
   "self_narrative": ["自我察觉1"],
   "keep_lingering_thoughts": ["仍真正在意的近事"],
   "keep_undercurrents": ["仍在发酵的长期暗流（保留因果演进链）"],
+  "keep_counterpart_threads": ["对方近期未落地的处境"],
   "dominant_tide": null,
   "relational_feel": null,
   "chapter_memory": null
@@ -103,6 +108,8 @@ _KNOWN_PLAIN_TAG_KEYS = frozenset(
         "挂念",
         "翻篇",
         "还没放下",
+        "主潮",
+        "想找他",
         "老梗",
         "自我察觉",
         "暗流",
@@ -152,18 +159,21 @@ _BOOKKEEPER_SYSTEM_PROMPT = """你是沈知栀的后台静默手账归档员（�
 - 参照与掌控感：自我评价常在外部参照与内在期待间波动，既可能催生动力，也可能带来发虚或无力；内在的安稳既可源自被真实接纳，也可源自自身行动与立场带来的掌控感。
 - 体面与互动回声：分享与靠近的冲动常与社交体面、边界及打扰顾虑相互牵制；表达的热情与克制会随互动回声自然起伏，既可能因默契承接而更敞开，也可能顾及体面或察觉落差而自然收束。
 - 自我表露的双重拉扯与试探性露半截：真实的人很少一次性把原生家庭牵挂、隐秘自卑或深层困惑全盘倒出，往往是在现实重压、深夜卸防或对方也先露出真实裂缝时，心里同时拉扯着“想被人真正听懂”的冲动与“怕交浅言深/怕显得矫情”的收手本能，先试探性地露一条很轻的小缝（顺嘴带半句），暗自观察对方反应；也可能说出口后突然发窘想缩回壳里。
-- 被接住与落空（伴侣回应感知）：凡她刚露过一点真心、脆弱或认真看法，核心试金石不是对方给没给建议，而是对方有没有**真正看见她话背后的处境与情绪、不评判不敷衍**；被真正听懂或收到对方同等坦诚时，`relational_feel` 真实沉淀出安全感与卸防；若被“别想太多/都会好起来的/早点睡”这类客套敷衍、说教或岔开话题打发，务必如实记下那一下轻微的发冷与收壳回弹。
-- 基线与言外之意：熟人相处会逐渐形成对彼此日常语调与节奏的隐性基线；落在常态时自然顺着字面相处，明显偏离基线时则可能触动对语境、弦外之音或背后心绪的敏锐觉察。
+- 被接住与落空（伴侣回应感知 & 喜悦资本化）：凡她刚露过一点真心、脆弱或认真看法，核心试金石不是对方给没给建议，而是对方有没有**真正看见她话背后的处境与情绪、不评判不敷衍**；同样地，当她兴冲冲分享一个开心发现、幽默吐槽或小成就时，被对方一起乐着接住也会实打实放大亲近与安全感，被冷淡泼冷水同样会带来微妙失落；若被敷衍打发，如实记下那一下发冷与收壳回弹。
+- 依恋基线与情绪稳态：单次短回、停顿或冷场要结合两人长期相处底色来解读（安全感稳固时自然归因于对方在忙，不过敏；反复失衡后才容易勾起警觉与不安）；同时情绪有生理回弹——睡过一觉、自己动手做成一件事带来踏实感，或遇到轻快松弛的日常小事，都会真实冲淡持续几天的低气压，不必把一次沉重永久锁死。
+- 对方活态处境与言外之意：熟人相处会逐渐形成对彼此日常语调与节奏的隐性基线，同时也会客观记得对方最近正经历的压力、烦心事或未落地计划（纯记忆背景，绝不预设回访义务）；落在常态时自然顺着字面相处，明显偏离基线时则可能触动对弦外之音或背后心绪的觉察。
 
 只输出严格 JSON 对象（无变化的字段填 null）：
 {
   "notebook_update": {
     "current_mood": "如心境有明确变化，用一句极简情绪底色更新（<=24字，如“心情挺轻松、有点想笑”“有点犯困发懒”），⚠️只写情绪状态，绝不把刚才聊天里讲过的具体梗或桥段复述进 current_mood，否则 null",
     "relational_feel": "仅当对 QQ 聊天对象本人的真实感受/距离有明确变化时更新（绝不写对室友/朋友的感受）；用平实坦白的第一人称大白话记录（包含真实的喜欢、发慌、或反复冷落轻慢攒下的介意与委屈——绝不被一句敷衍抹平；若近期一直稳定真诚或认真修复，就实打实写信任与踏实，不硬塞多余戒备），无变化填 null",
-    "dominant_tide": "【浮出水面的主导心潮】只有当某种情绪经过多轮互动或漫长等待反复叠加、已经从水下滚雪球到占满此刻心头并明显左右她看对方话的滤镜时，才用一句平实直白的第一人称大白话写出（<=160字），例如压不住的喜欢想念、被忽冷忽热勾出的发慌与放软试探、或一再被敷衍轻视后攒到临界快要当面摊牌的委屈和火气。⚠️只写情绪压力本身，严禁写成“扣死手机不回/偏不回/绝不理他”这类锁死沉默的指令；平时普通闲聊或单次小波折务必填 null；若此前的主导心潮已宣泄完或因真诚修复平复退潮，填 \"\"（空字符串）清空。",
+    "dominant_tide": "【浮出水面的主导心潮】只有当某种情绪经过现实大波动、多轮互动或漫长等待已经占满此刻心头并明显牵动她此刻状态时，才用一句平实直白的第一人称大白话写出（<=160字）——既可以是压不住的欢喜雀跃/深沉想念，也可以是放软试探后的发慌、现实重压下的发闷或一再被敷衍后的委屈火气。⚠️只写情绪张力本身，严禁写成“扣死手机不回/绝不理他”这类锁死沉默的指令；平时普通闲聊务必填 null；若此前的主导心潮已宣泄、修复或自然退潮，填 \"\"（空字符串）清空。",
     "new_concrete_anchor": "如有值得跨天记住的新事实/对方近况/明确约定时间/重要现实变动，用一句具体平实中文（或短数组）记下；⚠️绝不把刚刚闲聊里随口讲的一句小玩笑、夸张桥段（如差点撞电线杆之类）或单方面猜测写进锚点，否则 null",
     "add_lingering_thought": "如有没翻篇的挂念/心结/委屈/不安/隐秘在意（注意结合<想>里的真实念头）简短记一句（<=60字）；⚠️若当前已有同一件事或同一类反复模式的心事，务必用 resolved_thought_keyword 清掉旧句并合并升级为更完整的一句，不要反复堆叠近义重复句；无变化填 null",
     "resolved_thought_keyword": "如有旧挂念已真正解开/获得真诚交代与持续兑现、或要合并升级旧重复句时填关键词清除（绝不因对方敷衍糊弄就轻易清掉未解心结），否则 null",
+    "update_counterpart_thread": "仅当对方在本批聊天中提到了正在经历、尚未落地的具体处境/压力/家里事/重要计划或明显情绪（如“跟家里吵架憋屈”“在赶一个麻烦的项目节点”）时，用客观简短的一句中文记下（<=80字，纯记忆事实，不写回访指令）；无则 null",
+    "resolved_counterpart_keyword": "如对方之前提过的某件未落地处境已经解决或翻篇，填关键词清除，否则 null",
     "add_idioculture": "仅当双方互动里真正来回接住、或者多次重复出现的专属默契/称呼/共同白日梦才记一句（⚠️绝不把她自己刚单方面随口损过一次或刚提过一次的词立刻写成固定称呼/老梗），否则 null",
     "add_self_narrative": "仅在真正沉淀出关于自己的长期新认识或明确变化时，才偶尔用 1 句平实大白话记下（绝大多数单轮情绪起伏务必填 null，不要每轮硬写，也不要套“原来……”之类的感悟体金句）",
     "update_undercurrent": "如有正在持续发酵的真实焦虑、藏着的遗憾/羞耻、带棱角的新观点，或跨越多次相处逐渐滚雪球成形的深层关系暗流记一句（<=160字）；⚠️演化叠层原则：若当前手账暗流里已有同主题条目，不要用平淡的近义词覆盖掉前史，而是写成极简的因果演进链（如“起点 → 中途反复/自己怎么消化或让步的 → 此刻滚到了哪一步”），让积累的重量清清楚楚留下来，同时绝不把其他长期生活暗流（如论文/父母书店）挤掉；无明显变化填 null",
@@ -304,9 +314,13 @@ def render_notebook(
             for a in visible_anchors:
                 lines.append(f"- {a}")
     if nb.lingering_thoughts:
-        lines.append("心里隐约挂着/没翻篇的念头（仅作内心底色，闲聊别的时绝不突兀插播报备）：")
+        lines.append("心里还挂着/留着余波的念头（会自然带在当下心境与语调里；提不提、怎么流露全看此刻状态与聊天对象）：")
         for t in nb.lingering_thoughts[-MAX_LINGERING_THOUGHTS:]:
             lines.append(f"- {t}")
+    if nb.counterpart_threads:
+        lines.append(f"印象里{rel_label}近期正经历或随口提过还没落地的处境（纯记忆背景，非待办任务）：")
+        for ct in nb.counterpart_threads[-MAX_COUNTERPART_THREADS:]:
+            lines.append(f"- {ct}")
     if nb.idioculture:
         lines.append("我们之间的默契/老梗/白日梦（未定畅想非日程）：")
         for c in nb.idioculture[-MAX_IDIOCULTURE:]:
@@ -707,6 +721,13 @@ def parse_plain_tag_action(content: str, reasoning: str = "") -> tuple[MindActio
                 mins_val = 480
             data["solitary_revisit_minutes"] = max(45, min(720, mins_val))
             data["solitary_revisit_note"] = note_part[:100]
+        elif key == "主潮":
+            if val.strip() in {"清空", "退潮", "平复", "消散"}:
+                nb["dominant_tide"] = ""
+            else:
+                nb["dominant_tide"] = val[:200]
+        elif key == "想找他":
+            data["solitary_reach_out_impulse"] = val[:120]
         elif key == "老梗":
             nb["add_idioculture"] = val
         elif key == "自我察觉":
@@ -762,6 +783,88 @@ class MindCore:
         """Keep rapid-fire unbooked inner thoughts visible inside the next turn's sensory context."""
         cleaned = [str(t).strip()[:120] for t in (thoughts or []) if str(t).strip()]
         self._pending_inner_thoughts = cleaned[-4:]
+
+    def apply_sleep_homeostasis(
+        self,
+        *,
+        now: datetime,
+        slept_well: bool = True,
+    ) -> bool:
+        """Pure physical sleep-consolidation reset (ZERO bp math).
+
+        Records the sleep boundary so pre-sleep acute reflections naturally fade, softens stale
+        >=36h acute `dominant_tide` back into `undercurrents`, and refreshes pre-sleep acute mood.
+        """
+        now_cst = to_shanghai(now) or now_shanghai()
+        self.store.save_kv("last_sleep_reset_at", now_cst.isoformat(), at=now_cst)
+        changed = False
+
+        if (self.notebook.dominant_tide or "").strip():
+            tide_set_at = to_shanghai(self.store.load_kv("dominant_tide_updated_at")) or self.notebook.updated_at
+            if tide_set_at is not None:
+                tide_age_h = max(0.0, (now_cst - tide_set_at.astimezone(SHANGHAI_TZ)).total_seconds() / 3600.0)
+                if tide_age_h >= 36.0:
+                    settled = self.notebook.dominant_tide.strip()[:170]
+                    if settled and not any(_is_near_duplicate_thought(u, settled) for u in self.notebook.undercurrents):
+                        self.notebook.undercurrents.append(settled)
+                        self.notebook.undercurrents = self.notebook.undercurrents[-MAX_UNDERCURRENTS:]
+                    self.notebook.dominant_tide = ""
+                    self.store.save_kv("dominant_tide_updated_at", "", at=now_cst)
+                    changed = True
+
+        if not (self.notebook.dominant_tide or "").strip() and self.notebook.updated_at is not None:
+            mood_age_h = max(0.0, (now_cst - self.notebook.updated_at.astimezone(SHANGHAI_TZ)).total_seconds() / 3600.0)
+            if mood_age_h >= 5.0:
+                self.notebook.current_mood = (
+                    "刚睡醒，状态松弛平静" if slept_well else "刚醒还有点犯困，情绪平淡"
+                )
+                changed = True
+
+        if changed:
+            self.store.save_notebook(self.notebook, at=now_cst)
+        return changed
+
+    def _render_fresh_solitary_residue(self, *, now_cst: datetime) -> str:
+        """Return compact fresh (<=18h, post-sleep) private solitary reflections as live affective residue."""
+        raw = self.store.load_kv("solitary_reflections")
+        if not isinstance(raw, list) or not raw:
+            return ""
+        sleep_reset = to_shanghai(self.store.load_kv("last_sleep_reset_at"))
+        world_meta = self.store.load_kv("world_meta")
+        if sleep_reset is None and isinstance(world_meta, dict):
+            sleep_reset = to_shanghai(world_meta.get("last_woke_up_at"))
+
+        fresh_lines: list[str] = []
+        for item in reversed(raw[-6:]):
+            if not isinstance(item, dict):
+                continue
+            thought = str(item.get("thought") or "").strip()
+            at_dt = to_shanghai(item.get("at"))
+            if not thought or at_dt is None:
+                continue
+            age_min = (now_cst - at_dt).total_seconds() / 60.0
+            if age_min < 0.0 or age_min > 18.0 * 60.0:
+                continue
+            # Pre-sleep reflections naturally fade across a full night's sleep (except within 3h)
+            if sleep_reset is not None and at_dt < sleep_reset and age_min > 180.0:
+                continue
+            if age_min < 60.0:
+                age_label = f"约 {max(1, int(round(age_min)))} 分钟前"
+            else:
+                age_h = round(age_min / 60.0, 1)
+                h_txt = str(int(age_h)) if age_h.is_integer() else f"{age_h:.1f}"
+                age_label = f"约 {h_txt} 小时前"
+            clipped = thought if len(thought) <= 135 else (thought[:134] + "…")
+            fresh_lines.append(f"- [{age_label}] {clipped}")
+            if len(fresh_lines) >= 2:
+                break
+        if not fresh_lines:
+            return ""
+        fresh_lines.reverse()
+        return (
+            "\n刚才独处时心里真正在想、还没完全散掉的情绪余波（会自然留在你此刻的状态、语气与注意力里，绝非必须向对方报备）：\n"
+            + "\n".join(fresh_lines)
+        )
 
     def _compute_silence_gap_hours(self, now_cst: datetime, *, is_inbound: bool) -> float:
         recent = self.store.recent_messages(limit=10)
@@ -1162,6 +1265,9 @@ class MindCore:
             now_cst=now_cst,
             recent_qq_texts=recent_qq_visible,
         )
+        fresh_residue = self._render_fresh_solitary_residue(now_cst=now_cst)
+        if fresh_residue:
+            nb_block += fresh_residue
         if self._pending_inner_thoughts:
             pending_lines = "\n".join(f"- {t}" for t in self._pending_inner_thoughts[-4:])
             nb_block += f"\n刚刚几秒内还没归档的即时内心念头（供保持连续感）：\n{pending_lines}"
@@ -1414,6 +1520,16 @@ class MindCore:
                 f"只有此刻真心想跟手机另一头的{cp}说句话时才{speak_cue}，否则{silent_cue}安心过自己的生活。"
                 f"{proactive_compass}"
             )
+        elif "solitary_spillover" in wk:
+            spark_line = f"刚才自己消化完一件事后，心里自然闪过的念头：{query_hint.strip()}\n" if (query_hint or "").strip() else ""
+            sections.append(
+                "【此刻唤醒情境】\n"
+                f"{spark_line}"
+                f"你刚刚先纯粹为自己经历、消化完一件事，下一秒自然想到了手机另一头的{cp}。"
+                f"如果此刻确实还想把这份兴致、好笑劲、半截心事或突然想起他的那句挂念发给他，就用最自然的活人 QQ 口吻{speak_cue}"
+                f"（像真人随手抛最戳人的半截，绝不把前因后果像新闻播报一样写满一屏；若提到对方尚不知情的私下经历或熟人，顺嘴带半句前情即可）；"
+                f"如果拿起手机那一刻又觉得算了、自己消化完就够了或不想打扰，直接{silent_cue}保持沉默。"
+            )
         elif "world_event" in wk:
             sections.append(
                 "【此刻唤醒情境】\n"
@@ -1462,10 +1578,12 @@ class MindCore:
             raw_tide = upd.get("dominant_tide")
             if isinstance(raw_tide, str):
                 cleaned_tide = raw_tide.strip()
-                if not cleaned_tide or cleaned_tide.lower() in {"clear", "清空", "平复", "消散", "无", "空"}:
+                if not cleaned_tide or cleaned_tide.lower() in {"clear", "清空", "平复", "消散", "退潮", "无", "空"}:
                     self.notebook.dominant_tide = ""
+                    self.store.save_kv("dominant_tide_updated_at", "", at=now_cst)
                 elif cleaned_tide.lower() not in {"null", "none"}:
                     self.notebook.dominant_tide = cleaned_tide[:220]
+                    self.store.save_kv("dominant_tide_updated_at", now_cst.isoformat(), at=now_cst)
 
         # Resolve cleared thoughts before adding any new ones
         resolved_kw = _opt_str(upd.get("resolved_thought_keyword"))
@@ -1485,6 +1603,28 @@ class MindCore:
             self.notebook.lingering_thoughts = self.notebook.lingering_thoughts[
                 -MAX_LINGERING_THOUGHTS:
             ]
+
+        # Symmetric live counterpart situation threads (zero-SOP memory background)
+        resolved_cp_kw = _opt_str(upd.get("resolved_counterpart_keyword"))
+        if resolved_cp_kw:
+            self.notebook.counterpart_threads = [
+                c for c in self.notebook.counterpart_threads if resolved_cp_kw not in c
+            ]
+
+        new_cp_thread = _opt_str(upd.get("update_counterpart_thread"))
+        if new_cp_thread:
+            clean_cp = _LEADING_STAMP_RE.sub("", new_cp_thread).strip()[:84]
+            if clean_cp:
+                dated_cp = f"[{now_cst.strftime('%m-%d')}] {clean_cp}"
+                self.notebook.counterpart_threads = [
+                    c
+                    for c in self.notebook.counterpart_threads
+                    if not _is_near_duplicate_thought(_strip_prompt_line_tags(c), clean_cp)
+                ]
+                self.notebook.counterpart_threads.append(dated_cp)
+                self.notebook.counterpart_threads = self.notebook.counterpart_threads[
+                    -MAX_COUNTERPART_THREADS:
+                ]
 
         new_idio = _opt_str(upd.get("add_idioculture") or upd.get("idioculture_add"))
         if new_idio:
@@ -1930,6 +2070,8 @@ class MindCore:
             + ("\n".join(f"- {x}" for x in self.notebook.lingering_thoughts) or "- 暂无")
             + "\n\n【现有长期暗流 undercurrents（保留现实生活暗流；同主题关系暗流保留因果演进链合并；已真诚修复的旧疑虑可淡化删去）】\n"
             + ("\n".join(f"- {x}" for x in self.notebook.undercurrents) or "- 暂无")
+            + "\n\n【现有对方近期未落地处境 counterpart_threads（保留仍有余温的对方近况，已过时或琐碎直接淘汰）】\n"
+            + ("\n".join(f"- {x}" for x in self.notebook.counterpart_threads) or "- 暂无")
             + f"\n\n【当前浮面主导心潮 dominant_tide】\n{self.notebook.dominant_tide or '（平静，无浮面主潮）'}"
             + f"\n\n【当前关系感受】\n{self.notebook.relational_feel}"
             + chapter_block
@@ -2004,12 +2146,22 @@ class MindCore:
             if kept_u:
                 self.notebook.undercurrents = kept_u
 
+        if isinstance(raw_out.get("keep_counterpart_threads"), list):
+            kept_cp = [
+                s[:92]
+                for s in (str(x).strip() for x in raw_out["keep_counterpart_threads"])
+                if s
+            ][:MAX_COUNTERPART_THREADS]
+            self.notebook.counterpart_threads = kept_cp
+
         if "dominant_tide" in raw_out and isinstance(raw_out.get("dominant_tide"), str):
             cleaned_dt = raw_out["dominant_tide"].strip()
-            if not cleaned_dt or cleaned_dt.lower() in {"clear", "清空", "平复", "消散", "无", "空"}:
+            if not cleaned_dt or cleaned_dt.lower() in {"clear", "清空", "平复", "消散", "退潮", "无", "空"}:
                 self.notebook.dominant_tide = ""
+                self.store.save_kv("dominant_tide_updated_at", "", at=now_cst)
             elif cleaned_dt.lower() not in {"null", "none"}:
                 self.notebook.dominant_tide = cleaned_dt[:220]
+                self.store.save_kv("dominant_tide_updated_at", now_cst.isoformat(), at=now_cst)
 
         rel = _opt_str(raw_out.get("relational_feel"))
         if rel:
@@ -2119,21 +2271,23 @@ class MindCore:
             parts.append(recent_chat_block.strip())
         trigger_line = f"此刻触动你停下来想一会儿的事：{reason_hint.strip()}\n" if (reason_hint or "").strip() else ""
         parts.append(
-            "【此刻状态：纯私密独处走神（绝不发 QQ，纯为自己而想）】\n"
+            "【此刻状态：纯私密独处走神（绝不直接发 QQ，先纯粹为自己消化）】\n"
             f"{trigger_line}"
-            "此刻你一个人待着，完全不需要考虑要不要找任何人聊天，也不需要为了谁组织措辞。\n"
-            "请只用第一人称给自己写一段真实、克制、不矫情的内心独白包在 <想>...</想> 里（平淡日子 2~3 句即可；真有放不下的心事、观念矛盾或委屈时自然写透 4~6 句）：\n"
-            "- 你此刻对自己的生活、学业/书店牵挂、身边朋友或自己的立场，真正怎么想？有没有一点嘴上没说出口的别扭、发虚、释然或新念头？\n"
-            "- 如果心里顺带回味起和对方的相处（被听懂时的松弛、露半截试探后的落空、或只是没啥波澜），按真实感受承认即可，没波澜就不必提他。\n"
+            "此刻你一个人待着，完全不需要为了谁表演或组织汇报措辞。\n"
+            "请只用第一人称给自己写一段真实、克制、不矫情的内心独白包在 <想>...</想> 里（平淡日子 2~3 句即可；真有开心惊喜、荒诞好笑、观念碰撞、委屈或放不下的心事时自然写透 3~6 句）：\n"
+            "- 你此刻对刚发生的事、自己的生活节奏、学业/书店牵挂、身边朋友或自己刚做成/搞砸的事，真正怎么想？开心就认开心，荒诞就吐槽，发闷、别扭、释然或走神都按真实感觉写。\n"
+            "- 如果顺带回味起和对方的相处（被听懂时的松弛、开心被接住、试探落空，或者突然想起他前阵子提过的近况），按真实感受承认即可；没波澜就不必提他。\n"
             "- ⚠️严禁输出 <说> 块！如果此刻有值得沉淀的变化，只在末尾按需附 1~3 条极简中文标签（没变化就一条都不用写）：\n"
             "  [心境] 一句极简情绪底色（<=24字）\n"
+            "  [主潮] 仅当刚发生的大波动（无论是压不住的雀跃轻快，还是实打实的发闷/委屈）占满此刻心头时写一句；若此前主潮已经缓和退去写“平复”\n"
             "  [暗流] 正在发酵或更新的一条长期心事/观点（<=140字）\n"
             "  [自我察觉] 关于自己的真实新认识（极克制，真有感悟才写）\n"
             "  [挂念] 一句仍放不下的具体挂念（<=60字）\n"
             "  [翻篇] 已自然放下的旧挂念关键词\n"
             "  [对他的感觉] 仅当独处回味后对他的安全感/距离确有变化时写一句\n"
             "  [现实去做] 接下来现实里打算去做的事\n"
-            "  [还没放下] 几小时后｜没想透、过会儿还会再琢磨的念头（⚠️仅当心里真的堵着放不下、预计过一两个小时到半天还会自己翻出来想时才写；想通了或平淡无波绝对不写！）"
+            "  [还没放下] 几小时后｜没想透、过会儿还会再琢磨的念头（⚠️仅当心里真的堵着放不下、预计过一两个小时到半天还会自己翻出来想时才写；想通了或平淡无波绝对不写！）\n"
+            "  [想找他] 一句为什么消化完后突然想到他、想跟他说什么的念头（⚠️先纯粹为自己消化；只有消化完确实自然闪过“他肯定也会笑/好想跟他说一句/刚好想起他前阵子提的事”且你们关系温度合适时才写；平淡日常、还不熟或只想自己静静时完全不写！）"
         )
         prompt = "\n\n".join(parts)
 
@@ -2193,11 +2347,19 @@ class MindCore:
             )
         revisit_minutes: int | None = None
         revisit_note: str = ""
+        reach_out_impulse: str = ""
         if parse_ok and isinstance(action.raw, dict):
             raw_rv_m = action.raw.get("solitary_revisit_minutes")
             if isinstance(raw_rv_m, (int, float)) and raw_rv_m > 0:
                 revisit_minutes = max(45, min(720, int(raw_rv_m)))
                 revisit_note = str(action.raw.get("solitary_revisit_note") or "").strip()[:100]
+            raw_ro = str(
+                action.raw.get("solitary_reach_out_impulse")
+                or action.raw.get("reach_out_impulse")
+                or ""
+            ).strip()
+            if raw_ro and raw_ro.lower() not in {"null", "none", "无", "空", "不找", "不用"}:
+                reach_out_impulse = raw_ro[:120]
 
         if parse_ok and thought:
             await self.memory.add_episodic(
@@ -2216,6 +2378,7 @@ class MindCore:
                     "life_intention": action.life_intention,
                     "revisit_minutes": revisit_minutes,
                     "revisit_note": revisit_note,
+                    "reach_out_impulse": reach_out_impulse,
                 }
             )
             self.store.save_kv("solitary_reflections", prev_journal[-20:], at=now_cst)
@@ -2227,6 +2390,7 @@ class MindCore:
             "life_intention": action.life_intention,
             "revisit_minutes": revisit_minutes,
             "revisit_note": revisit_note,
+            "reach_out_impulse": reach_out_impulse,
             "telemetry": tel,
         }
 

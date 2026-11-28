@@ -833,6 +833,17 @@ class WorldEngine:
             parts.append("当前处于寒假返乡阶段，日常活动自然围绕嘉兴老街书店、家里、本地街巷或亲友走动展开，勿瞬移回上海。")
         elif campus_hits >= 4 and city_hits == 0:
             parts.append("软提示：近几天大多待在校内，若时间精力合适也可自然出门逛逛上海街巷或换个环境。")
+
+        # 7:3 tonal breathing mirror (soft factual balance so life stays 70% lively everyday vitality + 30% depth)
+        heavy_markers = ("压力", "受挫", "焦虑", "拒信", "打回", "批评", "吵", "矛盾", "发闷", "腰伤", "房租", "发愁", "难受", "熬夜", "失眠", "拖延", "翻车")
+        light_markers = ("好笑", "荒诞", "逗乐", "松了口气", "顺利", "开心", "暖", "好吃", "好看", "惊喜", "舒服", "晒太阳", "散步", "咖啡", "笑")
+        tail_evs = events[-6:]
+        heavy_cnt = sum(1 for ev in tail_evs if any(k in ev.summary for k in heavy_markers))
+        light_cnt = sum(1 for ev in tail_evs if any(k in ev.summary for k in light_markers))
+        if len(tail_evs) >= 4 and heavy_cnt >= 3 and light_cnt <= 1:
+            parts.append(
+                "情绪质感软参考：近几拍现实压力与沉重片段偏密集，她的大学生活同样自然包含轻快烟火、荒诞幽默见闻、做成小事后的踏实感与审美愉悦的呼吸空间（自然交替，绝不滑成单一苦情基调）。"
+            )
         return " ".join(parts)
 
     # -------------------- Independent World Tick --------------------
@@ -1089,7 +1100,7 @@ class WorldEngine:
             )
         if pending_intent:
             sections.append(
-                f"\n【角色自主决定的当前行动意图（务必优先承接并演进现实结果）】\n- {pending_intent}"
+                f"\n【角色自主决定的当前行动意图（务必优先承接并演进现实结果：如顺利做成后的踏实/轻松回馈、亲友回复，或客观遇到的真实小波折）】\n- {pending_intent}"
             )
         elif monotony_pause:
             sections.append(
@@ -1736,17 +1747,18 @@ class WorldEngine:
                         unk = ev.unknown_boundary if len(ev.unknown_boundary) <= 64 else (ev.unknown_boundary[:63] + "…")
                         lines.append(f"  （客观未知边界：{unk}）")
                 else:
-                    cap_ev = 84 if compact_inbound else 100
+                    is_fresh_causal = ev.causal_weight == "causal" and ev_age_m <= 360.0
+                    cap_ev = (145 if is_fresh_causal else 84) if compact_inbound else 100
                     ev_sum = (
                         ev.summary
                         if (not compact_inbound and is_recent_two) or len(ev.summary) <= cap_ev
                         else (ev.summary[: cap_ev - 1] + "…")
                     )
                     lines.append(f"- [{st}]{tag} {ev_sum}")
-                    if ev.unknown_boundary and not compact_inbound:
+                    if ev.unknown_boundary and (not compact_inbound or is_fresh_causal):
                         unk = (
                             ev.unknown_boundary
-                            if is_recent_two or len(ev.unknown_boundary) <= 64
+                            if (not compact_inbound and is_recent_two) or len(ev.unknown_boundary) <= 64
                             else (ev.unknown_boundary[:63] + "…")
                         )
                         lines.append(f"  （客观未知边界：{unk}）")

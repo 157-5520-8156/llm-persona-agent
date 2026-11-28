@@ -2155,6 +2155,213 @@ async def test_entropy_observer_exemptions_day0_horizon_and_solitary_reflection(
     store.close()
 
 
+@pytest.mark.asyncio
+async def test_unified_psychology_spillover_counterpart_threads_and_sleep_homeostasis() -> None:
+    """Verify the 4 unified self-regulating psychological mechanisms end-to-end:
+    1. Fresh <=18h solitary residue spills into inbound sensory context and fades across real sleep.
+    2. Sleep homeostasis settles stale >=36h dominant_tide back into undercurrents (zero bp math).
+    3. Zero-SOP `counterpart_threads` persist cleanly and trigger 0ms associative resonance.
+    4. Inner-first Goldilocks spillover: `[想找他]` -> Tier 2 `solitary_spillover` when clear, deferred on unanswered streak.
+    5. `compact_inbound=True` keeps fresh <=6h causal events clear & 7:3 tonal mirror activates on heavy streaks.
+    """
+    from dataclasses import replace
+
+    from companion_daemon.mind_v3.mind_core import render_notebook
+    from companion_daemon.mind_v3.models import ChatMessage, MindAction, WorldEvent
+    from companion_daemon.mind_v3.outreach_governor import TIER_HIGH_SALIENCE, classify_wakeup_tier
+    from companion_daemon.mind_v3.runtime import MindV3Runtime
+    from companion_daemon.mind_v3.world_engine import WorldEngine
+
+    assert classify_wakeup_tier("solitary_spillover") == TIER_HIGH_SALIENCE
+
+    cfg = replace(_make_config(), mind_output_mode="plain_tags")
+    store = MindV3Store(":memory:")
+    river = MemoryRiver(cfg, store)
+    now = _cst(2026, 11, 28, 19, 30)
+    store.add_message(ChatMessage(id=None, speaker="user", text="这两天赶项目快熬秃了", at=now - timedelta(hours=2)))
+    store.add_message(ChatMessage(id=None, speaker="self", text="别硬扛呀，晚点记得垫口吃的", at=now - timedelta(hours=1, minutes=50)))
+
+    class _SpilloverFakeLLM:
+        provider = "tokenhub"
+        model = "hy4"
+
+        def __init__(self) -> None:
+            self.purposes: list[str] = []
+            self.prompts: list[str] = []
+
+        async def complete_text(self, **kwargs: Any) -> tuple[str, str, CallTelemetry]:
+            purpose = str(kwargs.get("purpose") or "")
+            self.purposes.append(purpose)
+            self.prompts.append(str(kwargs.get("user_prompt") or ""))
+            if purpose == "mind_v3_solitary_reflection":
+                txt = (
+                    "<想>刚在食堂听见旁边一桌把《红楼梦》剧情讲串成商战片，笑死我了，他平时也爱看这种荒诞乐子。</想>\n"
+                    "[心境] 被旁边那桌逗乐了，挺轻松\n"
+                    "[主潮] 刚撞见件离谱又好笑的小事，整个人乐得有点压不住\n"
+                    "[想找他] 刚撞见这出离谱段子，觉得他听完肯定也会笑"
+                )
+            else:
+                txt = "<想>顺手把刚听见的离谱段子抛给他乐一下</想>\n<说>\n刚在食堂听见隔壁桌把红楼梦聊成豪门商战，差点把汤呛出来\n</说>"
+            return (
+                txt,
+                "",
+                CallTelemetry(
+                    recorded_at=now,
+                    provider="tokenhub",
+                    model="hy4",
+                    purpose=purpose,
+                    latency_ms=12,
+                    prompt_tokens=100,
+                    cache_hit_tokens=80,
+                    completion_tokens=40,
+                    cost_cny=0.0,
+                ),
+            )
+
+        async def complete_json(self, **kwargs: Any) -> tuple[dict[str, Any], CallTelemetry]:
+            return (
+                {},
+                CallTelemetry(
+                    recorded_at=now,
+                    provider="deepseek",
+                    model="deepseek-chat",
+                    purpose=str(kwargs.get("purpose") or ""),
+                    latency_ms=10,
+                    prompt_tokens=100,
+                    cache_hit_tokens=80,
+                    completion_tokens=20,
+                    cost_cny=0.0,
+                ),
+            )
+
+    class _LocalReplyTarget:
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+
+        async def reply(self, *, content: str, **kwargs: Any) -> dict[str, Any]:
+            self.sent.append(content)
+            return {"status": "ok", "retcode": 0, "data": {"message_id": f"m_{len(self.sent)}"}}
+
+    llm = _SpilloverFakeLLM()
+    mind = MindCore(cfg, store, river, llm)  # type: ignore[arg-type]
+    we = WorldEngine(cfg, store)
+    local_target = _LocalReplyTarget()
+    rt = MindV3Runtime(
+        cfg,
+        store=store,
+        memory=river,
+        llm=llm,
+        world=we,
+        mind=mind,
+        reply_target_factory=lambda: local_target,
+        pacing_enabled=False,
+    )
+
+    # 1. Counterpart thread updates + neutral rendering + 0ms associative resonance ("触景生情")
+    await mind._apply_notebook_update(
+        MindAction(
+            notebook_update={
+                "update_counterpart_thread": "最近在赶一个麻烦的项目节点，连着熬夜睡眠不太够",
+            }
+        ),
+        now_cst=now,
+        wakeup_kind="inbound_qq",
+    )
+    assert len(mind.notebook.counterpart_threads) == 1
+    rendered_nb = render_notebook(mind.notebook, counterpart_name="对方", now_cst=now)
+    assert "印象里聊天对象近期正经历或随口提过还没落地的处境" in rendered_nb
+    assert "赶一个麻烦的项目节点" in rendered_nb
+
+    spark_cp = river.detect_organic_resonance(
+        "刷到一条程序员连着熬夜赶项目节点喝三杯冰美式的吐槽",
+        now=now + timedelta(hours=3),
+        counterpart_threads=mind.notebook.counterpart_threads,
+    )
+    assert spark_cp is not None and spark_cp["source"] == "counterpart_thread"
+
+    # 2. Inner-first Goldilocks spillover: solitary_reflect emits [想找他] -> Tier 2 solitary_spillover fires!
+    res = await rt.run_solitary_reflection(now=now, force=True, reason_hint="食堂听见荒诞对话")
+    assert res is not None
+    assert "离谱段子" in res["reach_out_impulse"]
+    assert res["spillover_triggered"] is True
+    assert "mind_v3_solitary_reflection" in llm.purposes
+    assert "mind_v3_solitary_spillover" in llm.purposes
+    assert "红楼梦" in " ".join(m.text for m in store.recent_messages(limit=5))
+
+    # Fresh <=18h solitary residue appears inside inbound sensory prompt (A1 carryover!)
+    inbound_prompt = await mind._build_sensory_prompt(
+        now_cst=now + timedelta(minutes=40),
+        wakeup_kind="inbound_qq",
+        world_block="",
+        qq_feed_block="",
+        query_hint="在干嘛呢",
+    )
+    assert "刚才独处时心里真正在想、还没完全散掉的情绪余波" in inbound_prompt
+    assert "红楼梦" in inbound_prompt
+
+    # Second spillover while previous proactive message is still unanswered MUST defer (unless dominant_tide overrides)
+    mind.notebook.dominant_tide = ""
+    store.save_notebook(mind.notebook, at=now + timedelta(minutes=50))
+    res_deferred = await rt.run_solitary_reflection(
+        now=now + timedelta(hours=1),
+        force=True,
+        reason_hint="又想到一件事",
+    )
+    # Note: fake LLM emits [主潮], so clear tide check via Governor directly on unanswered streak
+    dec_block = rt.governor.evaluate_wakeup(
+        wakeup_kind="solitary_spillover",
+        now=now + timedelta(hours=1, minutes=5),
+        has_dominant_tide=False,
+    )
+    assert res_deferred is not None
+    assert dec_block.allowed is False and "unanswered_wait" in dec_block.reason
+
+    # 3. Sleep homeostasis: >=36h stale dominant_tide settles into undercurrents & pre-sleep residue fades!
+    mind.notebook.dominant_tide = "前天那通家里电话带来的发闷还没散"
+    store.save_notebook(mind.notebook, at=now)
+    store.save_kv("dominant_tide_updated_at", now.isoformat(), at=now)
+    wake_t = now + timedelta(hours=40)
+    settled = mind.apply_sleep_homeostasis(now=wake_t, slept_well=True)
+    assert settled is True
+    assert mind.notebook.dominant_tide == ""
+    assert any("家里电话" in u for u in mind.notebook.undercurrents)
+    assert mind._render_fresh_solitary_residue(now_cst=wake_t) == ""
+
+    # 4. WorldEngine compact_inbound keeps fresh <=6h causal events clear & 7:3 tonal mirror works
+    fresh_t = wake_t + timedelta(hours=2)
+    long_summary = (
+        "刚才妈妈沈岚打来电话，说嘉兴老街书店旁边的临街铺子突然涨租，爸爸搬新书时又不小心闪了腰，"
+        "但电话里两口子都轻描淡写地说没事，让她安心在上海写论文别操心家里。"
+    )
+    store.add_world_event(
+        WorldEvent(
+            event_id="we:fresh-causal-1",
+            occurred_at=fresh_t - timedelta(minutes=30),
+            causal_weight="causal",
+            summary=long_summary,
+            unknown_boundary="爸爸腰伤到底严不严重、要不要去医院拍片还不清楚。",
+        )
+    )
+    compact_world = we.render_present_world(fresh_t, compact_inbound=True)
+    assert "安心在上海写论文" in compact_world  # Not clipped at 84 chars!
+    assert "客观未知边界" in compact_world
+
+    for i in range(4):
+        store.add_world_event(
+            WorldEvent(
+                event_id=f"we:heavy-{i}",
+                occurred_at=fresh_t - timedelta(hours=6 + i),
+                causal_weight="ambient",
+                summary=f"论文初稿再次被打回修改，压力很大有点发愁和焦虑（#{i}）",
+            )
+        )
+    variety_txt = we.recent_7d_variety_summary(fresh_t)
+    assert "情绪质感软参考" in variety_txt
+
+    store.close()
+
+
+
 
 
 

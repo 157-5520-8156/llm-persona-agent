@@ -700,9 +700,29 @@ class MindV3Runtime:
     async def run_world_tick(self, *, now: datetime | None = None) -> WorldEvent | None:
         """Run one independent WorldEngine tick and close the World -> MemoryRiver -> Mind loop."""
         turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        meta_before = self.store.load_kv("world_meta")
+        prev_woke_at = (
+            str(meta_before.get("last_woke_up_at") or "")
+            if isinstance(meta_before, dict)
+            else ""
+        )
         ev = await self.world.tick(now=turn_now)
         self._last_world_tick_at = turn_now
         self._sync_macro_undercurrents_to_mind()
+        meta_after = self.store.load_kv("world_meta")
+        new_woke_at = (
+            str(meta_after.get("last_woke_up_at") or "")
+            if isinstance(meta_after, dict)
+            else ""
+        )
+        if new_woke_at and new_woke_at != prev_woke_at and hasattr(self.mind, "apply_sleep_homeostasis"):
+            try:
+                self.mind.apply_sleep_homeostasis(
+                    now=turn_now,
+                    slept_well=bool(self.world.load_embodied().slept_well),
+                )
+            except Exception as exc:
+                logger.warning("Sleep homeostasis reset skipped: %s", exc)
         if ev is None:
             return None
 
@@ -753,28 +773,40 @@ class MindV3Runtime:
             except Exception as exc:
                 logger.warning("BGE prehistory resonance check failed (non-blocking): %s", exc)
 
-        # Wire #4a: Wake MindCore to digest causal external events while awake (gated by Ring 3 OutreachGovernor)
+        # Wire #4a: Inner-first digestion for causal external events (prevents raw "news broadcaster" QQ feel!).
+        # She experiences & digests the event privately via `solitary_reflect` first; ONLY if her own inner mind
+        # organically emits `[想找他]` does `run_solitary_reflection` bridge into Tier 2 `solitary_spillover` QQ outreach.
         if ev.causal_weight == "causal":
-            wk_kind = "spontaneous_resonance" if bge_spark else "world_event"
-            dec = self.governor.evaluate_wakeup(
-                wakeup_kind=wk_kind,
-                now=turn_now,
-                is_irreversible_major=bool(ev.irreversible),
-                is_bge_20y_echo=bool(bge_spark),
-                has_dominant_tide=bool((nb_now.dominant_tide or "").strip()),
-            )
-            if dec.allowed:
+            if hasattr(self.mind, "solitary_reflect"):
                 try:
-                    await self.run_living_checkin(
+                    await self.run_solitary_reflection(
                         now=turn_now,
-                        hint=str(bge_spark["spark"]) if bge_spark else ev.summary,
-                        wakeup_kind=wk_kind,
-                        governor_tier=dec.tier,
+                        force=True,
+                        reason_hint=str(bge_spark["spark"]) if bge_spark else ev.summary,
                     )
                 except Exception as exc:
-                    logger.warning("Immediate world_event digest failed: %s", exc)
+                    logger.warning("Inner-first causal solitary reflection failed: %s", exc)
             else:
-                logger.info("OutreachGovernor deferred %s (%s)", wk_kind, dec.reason)
+                wk_kind = "spontaneous_resonance" if bge_spark else "world_event"
+                dec = self.governor.evaluate_wakeup(
+                    wakeup_kind=wk_kind,
+                    now=turn_now,
+                    is_irreversible_major=bool(ev.irreversible),
+                    is_bge_20y_echo=bool(bge_spark),
+                    has_dominant_tide=bool((nb_now.dominant_tide or "").strip()),
+                )
+                if dec.allowed:
+                    try:
+                        await self.run_living_checkin(
+                            now=turn_now,
+                            hint=str(bge_spark["spark"]) if bge_spark else ev.summary,
+                            wakeup_kind=wk_kind,
+                            governor_tier=dec.tier,
+                        )
+                    except Exception as exc:
+                        logger.warning("Immediate world_event digest failed: %s", exc)
+                else:
+                    logger.info("OutreachGovernor deferred %s (%s)", wk_kind, dec.reason)
             return ev
 
         # Skip low-priority ambient resonance spam if she already sent >=2 unanswered messages in a row
@@ -800,32 +832,46 @@ class MindV3Runtime:
                     logger.warning("Ambient BGE 20y resonance wakeup failed: %s", exc)
             return ev
 
-        # Wire #4c: 0ms 6D CCRT / idioculture / lingering-thought resonance check on ambient events!
+        # Wire #4c: 0ms 6D CCRT / idioculture / counterpart_threads / lingering-thought resonance check!
         if hasattr(self.memory, "detect_organic_resonance"):
             nb = self.store.load_notebook()
-            spark = self.memory.detect_organic_resonance(
-                ev.summary,
-                now=turn_now,
-                silence_gap_hours=self._silence_gap_hours(turn_now),
-                lingering_thoughts=nb.lingering_thoughts,
-                idioculture=nb.idioculture,
-            )
+            res_sig = inspect.signature(self.memory.detect_organic_resonance)
+            res_kw: dict[str, Any] = {
+                "now": turn_now,
+                "silence_gap_hours": self._silence_gap_hours(turn_now),
+                "lingering_thoughts": nb.lingering_thoughts,
+                "idioculture": nb.idioculture,
+            }
+            if "counterpart_threads" in res_sig.parameters:
+                res_kw["counterpart_threads"] = nb.counterpart_threads
+            spark = self.memory.detect_organic_resonance(ev.summary, **res_kw)
             if spark:
-                dec_amb = self.governor.evaluate_wakeup(
-                    wakeup_kind="spontaneous_resonance",
-                    now=turn_now,
-                    has_dominant_tide=bool((nb.dominant_tide or "").strip()),
-                )
-                if dec_amb.allowed and self._claim_organic_dedupe(str(spark["dedupe_key"]), now=turn_now, ttl_hours=12.0):
-                    try:
-                        await self.run_living_checkin(
-                            now=turn_now,
-                            hint=str(spark["spark"]),
-                            wakeup_kind="spontaneous_resonance",
-                            governor_tier=dec_amb.tier,
-                        )
-                    except Exception as exc:
-                        logger.warning("Ambient organic resonance wakeup failed: %s", exc)
+                if spark.get("source") == "counterpart_thread" and hasattr(self.mind, "solitary_reflect"):
+                    if self._claim_organic_dedupe(str(spark["dedupe_key"]), now=turn_now, ttl_hours=18.0):
+                        try:
+                            await self.run_solitary_reflection(
+                                now=turn_now,
+                                force=True,
+                                reason_hint=str(spark["spark"]),
+                            )
+                        except Exception as exc:
+                            logger.warning("Counterpart-thread resonance reflection failed: %s", exc)
+                else:
+                    dec_amb = self.governor.evaluate_wakeup(
+                        wakeup_kind="spontaneous_resonance",
+                        now=turn_now,
+                        has_dominant_tide=bool((nb.dominant_tide or "").strip()),
+                    )
+                    if dec_amb.allowed and self._claim_organic_dedupe(str(spark["dedupe_key"]), now=turn_now, ttl_hours=12.0):
+                        try:
+                            await self.run_living_checkin(
+                                now=turn_now,
+                                hint=str(spark["spark"]),
+                                wakeup_kind="spontaneous_resonance",
+                                governor_tier=dec_amb.tier,
+                            )
+                        except Exception as exc:
+                            logger.warning("Ambient organic resonance wakeup failed: %s", exc)
 
         return ev
 
@@ -924,24 +970,35 @@ class MindV3Runtime:
                 scanned_set = set(scanned)
                 best_spark: dict[str, Any] | None = None
                 newly_scanned: list[str] = []
+                res_feed_sig = inspect.signature(self.memory.detect_organic_resonance)
                 for item in feed_items[:12]:
                     h = hashlib.sha1(item.encode("utf-8")).hexdigest()[:12]
                     if h in scanned_set:
                         continue
                     newly_scanned.append(h)
-                    spark = self.memory.detect_organic_resonance(
-                        item,
-                        now=turn_now,
-                        silence_gap_hours=silence_h,
-                        lingering_thoughts=nb.lingering_thoughts,
-                        idioculture=nb.idioculture,
-                        allow_6d_ccrt=False,
-                    )
+                    feed_res_kw: dict[str, Any] = {
+                        "now": turn_now,
+                        "silence_gap_hours": silence_h,
+                        "lingering_thoughts": nb.lingering_thoughts,
+                        "idioculture": nb.idioculture,
+                        "allow_6d_ccrt": False,
+                    }
+                    if "counterpart_threads" in res_feed_sig.parameters:
+                        feed_res_kw["counterpart_threads"] = nb.counterpart_threads
+                    spark = self.memory.detect_organic_resonance(item, **feed_res_kw)
                     if spark and (best_spark is None or int(spark["score"]) > int(best_spark["score"])):
                         best_spark = spark
                 if newly_scanned:
                     self.store.save_kv("scanned_passive_feed", (scanned + newly_scanned)[-80:], at=turn_now)
                 if best_spark:
+                    if best_spark.get("source") == "counterpart_thread" and hasattr(self.mind, "solitary_reflect"):
+                        if self._claim_organic_dedupe(str(best_spark["dedupe_key"]), now=turn_now, ttl_hours=18.0):
+                            await self.run_solitary_reflection(
+                                now=turn_now,
+                                force=True,
+                                reason_hint=str(best_spark["spark"]),
+                            )
+                            return "solitary_reflection"
                     dec_feed = self.governor.evaluate_wakeup(
                         wakeup_kind="spontaneous_resonance",
                         now=turn_now,
@@ -1253,6 +1310,40 @@ class MindV3Runtime:
                 note=str(result.get("revisit_note") or hint or "心里还有点放不下"),
                 now=turn_now,
             )
+
+        # Goldilocks inner-first spillover: ONLY when her own private digestion naturally sparks
+        # `[想找他]` (and cold-start privacy is cleared + awake), bridge into Tier 2 `solitary_spillover`!
+        reach_impulse = str(result.get("reach_out_impulse") or "").strip()
+        result["spillover_triggered"] = False
+        result["spillover_reason"] = ""
+        if reach_impulse and not self.world.load_embodied().asleep:
+            nb_post = self.store.load_notebook()
+            has_user_chat = (
+                self.store.has_user_message()
+                if hasattr(self.store, "has_user_message")
+                else True
+            )
+            if has_user_chat or nb_post.idioculture or (nb_post.dominant_tide or "").strip():
+                dec_sp = self.governor.evaluate_wakeup(
+                    wakeup_kind="solitary_spillover",
+                    now=turn_now,
+                    has_dominant_tide=bool((nb_post.dominant_tide or "").strip()),
+                )
+                result["spillover_reason"] = dec_sp.reason
+                if dec_sp.allowed:
+                    try:
+                        sp_act = await self.run_living_checkin(
+                            now=turn_now,
+                            hint=reach_impulse,
+                            wakeup_kind="solitary_spillover",
+                            governor_tier=dec_sp.tier,
+                        )
+                        result["spillover_triggered"] = True
+                        result["spillover_action"] = sp_act
+                    except Exception as exc:
+                        logger.warning("Solitary spillover wakeup failed: %s", exc)
+            else:
+                result["spillover_reason"] = "cold_start_private"
 
         return result
 
@@ -1639,7 +1730,7 @@ class MindV3Runtime:
                 self.store.mark_world_event_shared(ev.event_id)
 
         for mem in self.store.all_active_memories(limit=60):
-            if mem.kind != "episodic_world" or "user" in mem.known_by:
+            if mem.kind not in {"episodic_world", "episodic_self"} or "user" in mem.known_by:
                 continue
             m_bi = _cjk_bigrams(mem.text)
             if len(spoken_bi & m_bi) >= 4:
@@ -1920,6 +2011,7 @@ class MindV3Runtime:
                 or nb_upd_bk.get("relational_feel")
                 or nb_upd_bk.get("add_lingering_thought")
                 or nb_upd_bk.get("update_undercurrent")
+                or nb_upd_bk.get("update_counterpart_thread")
                 or ""
             ).strip()
             if had_inbound_in_batch and weight_note:

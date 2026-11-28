@@ -762,13 +762,15 @@ class MemoryRiver:
         silence_gap_hours: float = 0.0,
         lingering_thoughts: list[str] | tuple[str, ...] = (),
         idioculture: list[str] | tuple[str, ...] = (),
+        counterpart_threads: list[str] | tuple[str, ...] = (),
         allow_6d_ccrt: bool = True,
     ) -> dict[str, Any] | None:
-        """0ms zero-LLM-cost '触景生情' detector using 6D CCRT resonance + idioculture/thought/chat echo.
+        """0ms zero-LLM-cost '触景生情' detector using 6D CCRT resonance + idioculture/thought/counterpart/chat echo.
 
         Replaces blind hourly polling: returns a structured resonance spark ONLY when an external
         world snippet, fresh passive feed item, or prolonged unresolved silence genuinely collides
-        with her 20-year 6D psychological arcs, shared inside jokes, lingering thoughts, or shared chat.
+        with her 20-year 6D psychological arcs, shared inside jokes, lingering thoughts,
+        counterpart's live unresolved threads, or shared chat.
         """
         raw = (stimulus or "").strip()
         is_silence_only = not raw
@@ -777,7 +779,7 @@ class MemoryRiver:
 
         best: dict[str, Any] | None = None
 
-        # 1. Shared idioculture / lingering_thoughts / recent shared episodic chat collision
+        # 1. Shared idioculture / counterpart_threads / lingering_thoughts / recent shared episodic chat collision
         if raw:
             s_bi = _cjk_bigrams(raw)
             if len(s_bi) >= 2:
@@ -794,6 +796,23 @@ class MemoryRiver:
                                 "source": "idioculture",
                                 "dedupe_key": f"res:idio:{idx}:{hashlib.sha1(raw[:40].encode('utf-8')).hexdigest()[:8]}",
                                 "spark": f"刚看到/经历「{raw[:72]}」，突然想到你们之间的老梗/默契「{item[:64]}」",
+                                "score": score,
+                            }
+
+                for idx, cp_thread in enumerate(counterpart_threads):
+                    clean_cp = re.sub(r"^\[\d{2}-\d{2}\]\s*", "", str(cp_thread or "")).strip()
+                    t_bi = _cjk_bigrams(clean_cp)
+                    if not t_bi:
+                        continue
+                    ov = len(s_bi & t_bi)
+                    ratio = ov / max(1, min(len(s_bi), len(t_bi)))
+                    if ov >= 3 or (ov >= 2 and ratio >= 0.26):
+                        score = 2100 + ov * 250
+                        if best is None or score > best["score"]:
+                            best = {
+                                "source": "counterpart_thread",
+                                "dedupe_key": f"res:cp:{idx}:{hashlib.sha1(raw[:40].encode('utf-8')).hexdigest()[:8]}",
+                                "spark": f"刚看到/经历「{raw[:72]}」，突然想起他前阵子提过的事「{clean_cp[:68]}」",
                                 "score": score,
                             }
 

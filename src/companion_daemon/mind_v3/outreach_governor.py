@@ -76,7 +76,7 @@ def classify_wakeup_tier(
         "quiet_rumination",
     }:
         return TIER_AFTERGLOW
-    if is_bge_20y_echo or is_irreversible_major or has_dominant_tide:
+    if wk == "solitary_spillover" or is_bge_20y_echo or is_irreversible_major or has_dominant_tide:
         return TIER_HIGH_SALIENCE
     return TIER_AMBIENT_RIPPLE
 

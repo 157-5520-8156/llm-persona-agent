@@ -425,13 +425,13 @@ async def test_closed_living_loop_agency_world_memory_digest_and_shared_tom(
         assert any("周日下午" in t for t in active_texts)
 
         # Step 2: run_world_tick() passes pending_life_intention to WorldEngine, persists causal event to MemoryRiver,
-        # and IMMEDIATELY wakes MindCore with wakeup_kind="world_event"!
+        # and digests it inner-first via `solitary_reflect` (zero raw broadcaster QQ wakeup)!
         t1 = datetime(2026, 11, 26, 15, 30, tzinfo=SHANGHAI_TZ)
         ev = await rt.run_world_tick(now=t1)
         assert ev is not None and ev.causal_weight == "causal"
         assert "角色自主决定的当前行动意图" in fake_llm.calls[1]["user_prompt"]
         assert "换外套出门去愚园路逛旧书店喝热美式" in fake_llm.calls[1]["user_prompt"]
-        assert fake_llm.calls[2]["purpose"] == "mind_v3_world_event"
+        assert fake_llm.calls[2]["purpose"] == "mind_v3_solitary_reflection"
         assert "苏汀" in rt.mind.notebook.current_mood
         # Before she tells user, MemoryRiver has episodic_world with known_by={"self"} -> ToM detects leak!
         assert rt.memory.detect_prior_knowledge_mismatch("听说你在愚园路书店偶遇苏汀学姐聊北京复试了？") is not None
