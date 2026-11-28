@@ -52,6 +52,7 @@ class MindV3Config:
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     openrouter_model: str = "google/gemini-3.5-flash-lite"
+    openrouter_reasoning_effort: str = "off"
     mind_output_mode: str = "json"
     bookkeeper_debounce_seconds: float = 45.0
     bookkeeper_max_pending_turns: int = 4
@@ -152,6 +153,9 @@ def load_mind_v3_config(
         openrouter_api_key=openrouter_key,
         openrouter_base_url=openrouter_base,
         openrouter_model=openrouter_model,
+        openrouter_reasoning_effort=(
+            os.getenv("MIND_V3_OPENROUTER_REASONING_EFFORT") or "off"
+        ).strip().lower(),
         mind_output_mode=output_mode,
         bookkeeper_debounce_seconds=debounce_s,
     )

@@ -23,18 +23,18 @@ LEXICON_TTL_DAYS = 21.0
 _ALLOWED_SOURCES = frozenset({"feed", "user"})
 _STRIP_BRACKETS_RE = re.compile(r"^[「」『』“”\"'‘’【】\[\]()（）\s]+|[「」『』“”\"'‘’【】\[\]()（）\s]+$")
 
-# Curated multi-register everyday 21yo Shanghai student QQ rhythm fragments (varied ultra-short, single, & 2-bubble).
+# Curated multi-register everyday 21yo Shanghai student QQ rhythm fragments (varied ultra-short, single, & occasional 2-bubble with natural light punctuation).
 VOICE_RHYTHM_POOL: tuple[tuple[str, str], ...] = (
-    ("vent", "排二十分钟队红烧肉没了 / 默默点了番茄炒蛋"),
-    ("vent", "改一下午格式闪退了 真的想原地关机"),
-    ("vent", "这破课件看得头大 先下楼买杯热的"),
-    ("banter", "哈哈真的假的"),
-    ("banter", "笑死 居然还有这种操作"),
-    ("banter", "被你抓包了 刚才脑子确实浆糊"),
-    ("sleepy", "困死 差点对着PPT睡着"),
-    ("warm", "听着还不错诶 回头顺路看看"),
-    ("daily", "外面风好大 拿个快递手都吹木了"),
-    ("soft", "刚才发完看了一眼好像有点冲 其实没那个意思"),
+    ("vent", "排二十分钟队红烧肉没了，最后默默点了番茄炒蛋"),
+    ("vent", "改一下午格式闪退了 / 我真的想原地关机"),
+    ("vent", "这课件看得头大，先下楼买杯热的"),
+    ("banter", "真的假的？"),
+    ("banter", "笑死，居然还有这种操作"),
+    ("banter", "行吧行吧，算你说得对"),
+    ("sleepy", "好困，差点对着PPT直接睡过去"),
+    ("warm", "听着不错诶，回头我也去看看"),
+    ("daily", "外面风好大，拿个快递手都吹木了"),
+    ("soft", "刚才发完看了一眼感觉语气有点冲，其实没那个意思"),
 )
 
 

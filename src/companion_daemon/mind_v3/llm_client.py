@@ -67,6 +67,16 @@ def estimate_cost_cny(
         return (hit * 0.06 + miss * 0.30 + ct * 1.20) * _USD_TO_CNY / 1_000_000.0
     if "qwen3.7-plus" in m:
         return (hit * 0.064 + miss * 0.32 + ct * 1.28) * _USD_TO_CNY / 1_000_000.0
+    if "glm-5.3" in m:
+        return (hit * 0.0689 + miss * 0.0699 + ct * 1.40) * _USD_TO_CNY / 1_000_000.0
+    if "hy4-flash" in m:
+        return (hit * 0.0015 + miss * 0.035 + ct * 0.1405) * _USD_TO_CNY / 1_000_000.0
+    if "tencent/hy4" in m or m == "hy4":
+        return (hit * 0.021 + miss * 0.417 + ct * 1.2505) * _USD_TO_CNY / 1_000_000.0
+    if "gpt-6-luna-pro" in m:
+        return (hit * 0.010 + miss * 0.100 + ct * 0.500) * _USD_TO_CNY / 1_000_000.0
+    if "mimo-v2.6" in m:
+        return (hit * 0.050 + miss * 0.500 + ct * 1.000) * _USD_TO_CNY / 1_000_000.0
     if "gemma-4" in m:
         return (hit * 0.05 + miss * 0.14 + ct * 0.36) * _USD_TO_CNY / 1_000_000.0
     # Gemini Flash estimate (~$0.15/M input, ~$0.0375/M cached, ~$0.60/M output @ 7.2 CNY/USD)
@@ -107,11 +117,12 @@ def build_openrouter_payload(
     json_mode: bool = False,
     enable_prompt_cache: bool = True,
     disable_reasoning: bool = False,
+    reasoning_effort: str = "",
     history_messages: list[dict[str, Any]] | None = None,
     frequency_penalty: float | None = None,
     presence_penalty: float | None = None,
 ) -> dict[str, Any]:
-    """Build OpenRouter OpenAI-compatible payload with explicit ephemeral prompt caching & multimodal support."""
+    """Build OpenRouter OpenAI-compatible payload with dual-breakpoint ephemeral caching & reasoning control."""
     eff_temp = max(0.0, float(temperature))
     sys_content: str | list[dict[str, Any]] = (
         [{"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}]
@@ -120,19 +131,54 @@ def build_openrouter_payload(
     )
     msgs: list[dict[str, Any]] = [{"role": "system", "content": sys_content}]
     if history_messages:
-        msgs.extend(history_messages)
+        # Copy history messages and attach a second ephemeral cache breakpoint on the latest
+        # historical `user` message (OpenAI-spec compliant across all providers) so growing
+        # multi-turn chat history hits prompt cache instead of paying uncached input every turn.
+        hist_copies = [dict(m) for m in history_messages]
+        if enable_prompt_cache:
+            for idx in range(len(hist_copies) - 1, -1, -1):
+                if hist_copies[idx].get("role") == "user" and isinstance(hist_copies[idx].get("content"), str):
+                    txt = hist_copies[idx]["content"]
+                    if txt:
+                        hist_copies[idx]["content"] = [
+                            {"type": "text", "text": txt, "cache_control": {"type": "ephemeral"}}
+                        ]
+                    break
+        msgs.extend(hist_copies)
     msgs.append(
         {
             "role": "user",
             "content": build_openai_user_content(user_prompt, image_data_urls),
         }
     )
+
+    eff = (reasoning_effort or "").strip().lower()
+    if not eff and disable_reasoning:
+        eff = "off"
+
+    reasoning_cfg: dict[str, Any] | None = None
+    think_headroom = 0
+    if eff in {"minimal", "low", "medium", "high"}:
+        reasoning_cfg = {"effort": eff}
+        think_headroom = 600 if eff in {"minimal", "low"} else 1200
+    elif eff.startswith("budget:") and eff[7:].isdigit():
+        budget_tok = max(64, min(4096, int(eff[7:])))
+        reasoning_cfg = {"max_tokens": budget_tok}
+        think_headroom = budget_tok + 400
+    elif eff in {"on", "enabled", "true"}:
+        reasoning_cfg = {"enabled": True}
+        think_headroom = 1000
+    elif eff in {"off", "none", "disabled", "false"}:
+        reasoning_cfg = {"enabled": False}
+    elif eff in {"default", "auto"}:
+        think_headroom = 1000
+
     payload: dict[str, Any] = {
         "model": model,
         "messages": msgs,
         "temperature": eff_temp,
         "top_p": _resolve_top_p(eff_temp),
-        "max_tokens": max(64, int(max_tokens)),
+        "max_tokens": max(64, int(max_tokens)) + think_headroom,
     }
     if frequency_penalty is not None:
         payload["frequency_penalty"] = float(frequency_penalty)
@@ -140,13 +186,8 @@ def build_openrouter_payload(
         payload["presence_penalty"] = float(presence_penalty)
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
-    if disable_reasoning:
-        if "glm-5.3" in (model or "").lower():
-            # OpenRouter Z.ai GLM-5.3 rejects reasoning.enabled=false (400 mandatory),
-            # while reasoning.effort="low" succeeds on request #1 (~55 reasoning tokens, 1.5s latency).
-            payload["reasoning"] = {"effort": "low"}
-        else:
-            payload["reasoning"] = {"enabled": False}
+    if reasoning_cfg is not None:
+        payload["reasoning"] = reasoning_cfg
     return payload
 
 
@@ -381,15 +422,36 @@ class UnifiedLLMClient:
         reasoning = ""
 
         ds_effort = ""
+        or_effort = "off"
+        is_mind_turn = (
+            purpose.startswith("mind_v3_")
+            and "consolidation" not in purpose
+            and "bookkeeper" not in purpose
+        )
         if self.provider == "deepseek":
             raw_eff = str(getattr(self.config, "deepseek_reasoning_effort", "low") or "").strip().lower()
-            is_mind_turn = (
-                purpose.startswith("mind_v3_")
-                and "consolidation" not in purpose
-                and "bookkeeper" not in purpose
-            )
             if is_mind_turn and raw_eff in {"low", "medium", "high", "none", "off", "disabled"}:
                 ds_effort = raw_eff
+        elif self.provider == "openrouter":
+            raw_or_eff = str(getattr(self.config, "openrouter_reasoning_effort", "off") or "off").strip().lower()
+            if is_mind_turn and (
+                raw_or_eff
+                in {
+                    "off",
+                    "none",
+                    "disabled",
+                    "minimal",
+                    "low",
+                    "medium",
+                    "high",
+                    "on",
+                    "enabled",
+                    "default",
+                    "auto",
+                }
+                or (raw_or_eff.startswith("budget:") and raw_or_eff[7:].isdigit())
+            ):
+                or_effort = raw_or_eff
 
         try:
             if self.provider == "openrouter":
@@ -403,15 +465,19 @@ class UnifiedLLMClient:
                     max_tokens=max_tokens,
                     json_mode=False,
                     enable_prompt_cache=True,
-                    disable_reasoning=True,
+                    reasoning_effort=or_effort,
                     history_messages=history_messages,
                     frequency_penalty=frequency_penalty,
                     presence_penalty=presence_penalty,
                 )
                 resp = await self._post_http(self._openrouter_endpoint, payload)
                 if resp.status_code == 400 and "reasoning" in (resp.text or "").lower():
-                    if payload.get("reasoning") == {"enabled": False} and "mandatory" in (resp.text or "").lower():
+                    cur_r = payload.get("reasoning")
+                    if cur_r == {"enabled": False} and "mandatory" in (resp.text or "").lower():
                         payload["reasoning"] = {"effort": "low"}
+                        resp = await self._post_http(self._openrouter_endpoint, payload)
+                    elif isinstance(cur_r, dict) and "effort" in cur_r:
+                        payload["reasoning"] = {"enabled": True}
                         resp = await self._post_http(self._openrouter_endpoint, payload)
                     if resp.status_code == 400 and "reasoning" in (resp.text or "").lower():
                         payload.pop("reasoning", None)
@@ -605,8 +671,12 @@ class UnifiedLLMClient:
                     max_tokens=max_tokens,
                     json_mode=True,
                     enable_prompt_cache=True,
+                    reasoning_effort="off",
                 )
                 resp = await self._post_http(self._openrouter_endpoint, payload)
+                if resp.status_code == 400 and "reasoning" in (resp.text or "").lower():
+                    payload.pop("reasoning", None)
+                    resp = await self._post_http(self._openrouter_endpoint, payload)
                 resp.raise_for_status()
                 data = resp.json()
                 raw = str(data["choices"][0]["message"]["content"] or "")

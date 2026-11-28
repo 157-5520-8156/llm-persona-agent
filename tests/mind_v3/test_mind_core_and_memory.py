@@ -966,17 +966,31 @@ def test_plain_tag_parser_strict_isolation_and_tolerance() -> None:
     assert "<说>" not in act_leak.inner_thought
     assert "先简单回一句" in act_leak.inner_thought
 
-    # 3. build_openrouter_payload & build_deepseek_payload multi-turn + disabled-thinking + penalties
+    # 2c. Never rescue meta-CoT discussion mentioning <说> from a truncated reasoning trace!
+    act_cot, ok_cot = parse_plain_tag_action(
+        "",
+        "输出格式：第二行 <说> 包裹，不能输出 JSON，气泡一行，后面继续分析一大堆</说> 这里还有超长后续分析" + "x" * 150,
+    )
+    assert ok_cot is False
+    assert act_cot.messages == []
+
+    # 3. build_openrouter_payload & build_deepseek_payload multi-turn + reasoning control + dual cache breakpoints
+    hist = [{"role": "user", "content": "[15:10] 哈喽"}, {"role": "assistant", "content": "<说>\n哈喽\n</说>"}]
     p_plain = build_openrouter_payload(model="google/gemini-3.5-flash-lite", system_prompt="s", user_prompt="u", temperature=0.85, json_mode=False)
     p_json = build_openrouter_payload(model="google/gemini-3.5-flash-lite", system_prompt="s", user_prompt="u", temperature=0.3, json_mode=True)
     p_no_think = build_openrouter_payload(model="qwen/qwen3.7-plus", system_prompt="s", user_prompt="u", temperature=0.85, json_mode=False, disable_reasoning=True)
-    p_glm53 = build_openrouter_payload(model="z-ai/glm-5.3", system_prompt="s", user_prompt="u", temperature=0.85, json_mode=False, disable_reasoning=True)
+    p_glm53_med = build_openrouter_payload(model="z-ai/glm-5.3", system_prompt="s", user_prompt="u", temperature=0.85, json_mode=False, reasoning_effort="medium", history_messages=hist)
+    p_hy4_on = build_openrouter_payload(model="tencent/hy4-flash", system_prompt="s", user_prompt="u", temperature=0.85, json_mode=False, reasoning_effort="on", history_messages=hist)
     assert "response_format" not in p_plain
     assert p_json["response_format"] == {"type": "json_object"}
     assert p_no_think["reasoning"] == {"enabled": False}
-    assert p_glm53["reasoning"] == {"effort": "low"}
+    assert p_glm53_med["reasoning"] == {"effort": "medium"}
+    assert p_glm53_med["max_tokens"] > 1200
+    assert p_glm53_med["messages"][1]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    assert hist[0]["content"] == "[15:10] 哈喽"  # caller history list must not be mutated
+    assert p_hy4_on["reasoning"] == {"enabled": True}
+    assert p_hy4_on["max_tokens"] > 1200
 
-    hist = [{"role": "user", "content": "[15:10] 哈喽"}, {"role": "assistant", "content": "<说>\n哈喽\n</说>"}]
     p_ds_off = build_deepseek_payload(
         model="deepseek-flash",
         system_prompt="sys",
