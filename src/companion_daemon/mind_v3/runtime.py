@@ -1071,36 +1071,109 @@ class MindV3Runtime:
 
         return None
 
-    def compute_solitary_reflection_cooldown_hours(self, *, now: datetime) -> tuple[float, str]:
-        """Compute state-driven dynamic cooldown (hours) & natural trigger hint for private thinking.
+    # Minimum physical anti-loop debounce between two private reflections (NO fixed daily count cap!).
+    SOLITARY_ANTI_LOOP_DEBOUNCE_MINUTES: float = 40.0
 
-        - High tension (active dominant_tide, recent causal life blow <=24h, or >=2 lingering thoughts):
-          ~5h cooldown (allows deeper repeated chewing when something genuinely weighs on her).
-        - Moderate weight (active undercurrents / 1 lingering thought / recent interaction <=24h):
-          ~12h cooldown (~1-2 quiet reflections/day).
-        - Calm flat stretch (nothing heavy sitting on her mind):
-          ~22h cooldown (0-1 brief self-check/day, preserving low cost expectation ~¥1-3/month).
+    def evaluate_organic_solitary_trigger(self, *, now: datetime) -> tuple[str, str, str] | None:
+        """Organically decide whether a private solitary reflection is naturally due right now.
+
+        Zero hardcoded daily caps and zero rigid timer ladders! Driven purely by:
+        1. `self_echo`: she herself left a `[还没放下]` mental return point when last reflecting;
+        2. `chat_aftermath`: a recent emotionally/relationally weighted chat ended and went quiet;
+        3. `event_salience`: an undigested `causal` real-world life event occurred >=20m ago;
+        4. `quiet_evening`: optional gentle end-of-day wind-down drift (21:30-23:30) ONLY if she
+           lived through real events today and hasn't paused to think privately yet today.
+
+        Returns `(source, reason_hint, dedupe_token)` or `None`.
         """
         turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
-        nb = self.store.load_notebook()
-        recent_evs = self.store.recent_world_events(limit=6)
-        recent_causal = [
-            ev
-            for ev in recent_evs
-            if ev.causal_weight == "causal"
-            and 0.0 <= (turn_now - ev.occurred_at.astimezone(SHANGHAI_TZ)).total_seconds() <= 24.0 * 3600.0
-        ]
-        if (nb.dominant_tide or "").strip():
-            return 5.0, str(nb.dominant_tide).strip()
-        if recent_causal:
-            return 5.5, recent_causal[-1].summary[:120]
-        if len(nb.lingering_thoughts) >= 2:
-            return 6.0, nb.lingering_thoughts[-1]
-        if nb.lingering_thoughts:
-            return 11.0, nb.lingering_thoughts[-1]
-        if nb.undercurrents:
-            return 14.0, nb.undercurrents[-1]
-        return 22.0, ""
+        meta_raw = self.store.load_kv("solitary_reflection_meta")
+        meta = dict(meta_raw) if isinstance(meta_raw, dict) else {}
+
+        # Physical anti-loop debounce only (prevents runaway loops without capping turbulent days!)
+        last_at = to_shanghai(meta.get("last_at"))
+        if last_at is not None:
+            gap_min = (turn_now - last_at).total_seconds() / 60.0
+            if 0.0 <= gap_min < self.SOLITARY_ANTI_LOOP_DEBOUNCE_MINUTES:
+                return None
+
+        # Never interrupt active live chatting (wait at least 18m after latest message)
+        recent_chat = self.store.recent_messages(limit=1)
+        chat_quiet_min = 9999.0
+        if recent_chat:
+            chat_quiet_min = (turn_now - recent_chat[-1].at.astimezone(SHANGHAI_TZ)).total_seconds() / 60.0
+            if 0.0 <= chat_quiet_min < 18.0:
+                return None
+
+        # Pathway 1 & 2: Pending self-scheduled `[还没放下]` echo OR post-chat emotional aftermath
+        pending_raw = self.store.load_kv("solitary_pending_echo")
+        if isinstance(pending_raw, dict) and pending_raw.get("due_at"):
+            due_dt = to_shanghai(pending_raw.get("due_at"))
+            if due_dt is not None and turn_now >= due_dt:
+                src = str(pending_raw.get("source") or "self_echo")
+                note = str(pending_raw.get("note") or "").strip()
+                token = str(pending_raw.get("token") or f"{src}:{due_dt.isoformat()}")
+                return src, note, token
+
+        # Pathway 3: Undigested real-world `causal` event (>=20m old, <=36h old)
+        digested_ids = set(str(x) for x in (meta.get("digested_event_ids") or []) if x)
+        recent_evs = self.store.recent_world_events(limit=8)
+        for ev in reversed(recent_evs):
+            if ev.causal_weight != "causal" or ev.event_id in digested_ids:
+                continue
+            age_min = (turn_now - ev.occurred_at.astimezone(SHANGHAI_TZ)).total_seconds() / 60.0
+            if 20.0 <= age_min <= 36.0 * 60.0:
+                return "event_salience", ev.summary[:140], f"event:{ev.event_id}"
+
+        # Pathway 4: Gentle quiet-evening natural drift (21:30-23:30) ONLY if she had real events
+        # today, chat has been quiet >=45m, and she hasn't reflected privately yet today.
+        if (
+            ((turn_now.hour == 21 and turn_now.minute >= 30) or turn_now.hour in {22, 23})
+            and chat_quiet_min >= 45.0
+            and recent_evs
+        ):
+            today_str = turn_now.date().isoformat()
+            has_today_event = any(
+                ev.occurred_at.astimezone(SHANGHAI_TZ).date().isoformat() == today_str
+                for ev in recent_evs
+            )
+            already_today = (
+                last_at is not None
+                and last_at.astimezone(SHANGHAI_TZ).date().isoformat() == today_str
+            )
+            if has_today_event and not already_today:
+                nb = self.store.load_notebook()
+                hint = (
+                    (nb.dominant_tide or "").strip()
+                    or (nb.lingering_thoughts[-1] if nb.lingering_thoughts else "")
+                    or (nb.undercurrents[-1] if nb.undercurrents else "夜深安静下来，随手回味一下今天")
+                )
+                return "quiet_evening", hint, f"evening:{today_str}"
+
+        return None
+
+    def schedule_solitary_echo(
+        self,
+        *,
+        source: str,
+        due_at: datetime,
+        note: str,
+        token: str = "",
+        now: datetime | None = None,
+    ) -> None:
+        """Persist a single-slot organic solitary reflection trigger (chat aftermath or self `[还没放下]`)."""
+        turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        self.store.save_kv(
+            "solitary_pending_echo",
+            {
+                "source": source,
+                "due_at": due_at.astimezone(SHANGHAI_TZ).isoformat(),
+                "note": (note or "").strip()[:140],
+                "token": token or f"{source}:{due_at.astimezone(SHANGHAI_TZ).isoformat()}",
+                "scheduled_at": turn_now.isoformat(),
+            },
+            at=turn_now,
+        )
 
     async def run_solitary_reflection(
         self,
@@ -1109,7 +1182,7 @@ class MindV3Runtime:
         force: bool = False,
         reason_hint: str = "",
     ) -> dict[str, Any] | None:
-        """Run one state-driven purely private solitary reflection (guaranteed 0 QQ messages)."""
+        """Run one organic purely private solitary reflection (guaranteed 0 QQ messages)."""
         if not hasattr(self.mind, "solitary_reflect"):
             return None
         turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
@@ -1117,38 +1190,14 @@ class MindV3Runtime:
         if embodied.asleep and not force:
             return None
 
-        meta_raw = self.store.load_kv("solitary_reflection_meta")
-        meta = dict(meta_raw) if isinstance(meta_raw, dict) else {}
-        recent_ts_raw = meta.get("recent_at")
-        recent_ts = [
-            dt
-            for raw_t in (recent_ts_raw if isinstance(recent_ts_raw, list) else [])
-            if (dt := to_shanghai(raw_t)) is not None
-            and (turn_now - dt).total_seconds() < 24.0 * 3600.0
-        ]
-        cooldown_h, auto_hint = self.compute_solitary_reflection_cooldown_hours(now=turn_now)
+        source = "forced"
+        auto_hint = ""
+        dedupe_token = ""
         if not force:
-            # Mathematical cost-expectation cap: at most 3 private reflections per rolling 24h
-            if len(recent_ts) >= 3:
+            trig = self.evaluate_organic_solitary_trigger(now=turn_now)
+            if trig is None:
                 return None
-            # Do not interrupt active chatting (wait at least 45m after the latest chat message)
-            recent_chat = self.store.recent_messages(limit=1)
-            if recent_chat:
-                chat_gap_s = (turn_now - recent_chat[-1].at.astimezone(SHANGHAI_TZ)).total_seconds()
-                if 0.0 <= chat_gap_s < 45.0 * 60.0:
-                    return None
-            last_at = to_shanghai(meta.get("last_at"))
-            if last_at is None:
-                # Never fire immediately at t=0 on a brand-new boot with zero lived world events;
-                # anchor against earliest lived world event so she lives before reflecting.
-                evs = self.store.recent_world_events(limit=6)
-                if not evs:
-                    return None
-                anchor_at = evs[0].occurred_at.astimezone(SHANGHAI_TZ)
-                if (turn_now - anchor_at).total_seconds() < cooldown_h * 3600.0:
-                    return None
-            elif (turn_now - last_at).total_seconds() < cooldown_h * 3600.0:
-                return None
+            source, auto_hint, dedupe_token = trig
 
         world_block = self.world.render_present_world(turn_now)
         hint = (reason_hint or "").strip() or auto_hint
@@ -1161,16 +1210,50 @@ class MindV3Runtime:
             if result.get("life_intention") and hasattr(self.world, "apply_self_intention"):
                 self.world.apply_self_intention(str(result["life_intention"]), now=turn_now)
 
-        recent_ts.append(turn_now)
+        # Clear consumed pending echo BEFORE storing any newly self-scheduled `[还没放下]` revisit
+        if source in {"self_echo", "chat_aftermath"} or force:
+            pending_now = self.store.load_kv("solitary_pending_echo")
+            if isinstance(pending_now, dict) and (
+                not dedupe_token or str(pending_now.get("token") or "") == dedupe_token or force
+            ):
+                self.store.save_kv("solitary_pending_echo", {}, at=turn_now)
+
+        meta_raw = self.store.load_kv("solitary_reflection_meta")
+        meta = dict(meta_raw) if isinstance(meta_raw, dict) else {}
+        digested_ids = [str(x) for x in (meta.get("digested_event_ids") or []) if x]
+        if dedupe_token.startswith("event:"):
+            ev_id = dedupe_token.split(":", 1)[1]
+            if ev_id and ev_id not in digested_ids:
+                digested_ids.append(ev_id)
+        # Also mark recent causal events seen in this reflection as digested so they don't re-fire
+        for ev in self.store.recent_world_events(limit=4):
+            if (
+                ev.causal_weight == "causal"
+                and (turn_now - ev.occurred_at.astimezone(SHANGHAI_TZ)).total_seconds() >= 0
+                and ev.event_id not in digested_ids
+            ):
+                digested_ids.append(ev.event_id)
+
         self.store.save_kv(
             "solitary_reflection_meta",
             {
                 "last_at": turn_now.isoformat(),
-                "recent_at": [dt.isoformat() for dt in recent_ts[-6:]],
-                "last_cooldown_hours": cooldown_h,
+                "last_source": source,
+                "digested_event_ids": digested_ids[-40:],
             },
             at=turn_now,
         )
+
+        # Pathway 1: If HER OWN MIND felt `[还没放下]`, schedule her self-chosen revisit point!
+        rv_mins = result.get("revisit_minutes")
+        if isinstance(rv_mins, int) and rv_mins >= 45:
+            self.schedule_solitary_echo(
+                source="self_echo",
+                due_at=turn_now + timedelta(minutes=rv_mins),
+                note=str(result.get("revisit_note") or hint or "心里还有点放不下"),
+                now=turn_now,
+            )
+
         return result
 
     async def process_due_wakes(self, *, now: datetime | None = None) -> int:
@@ -1824,6 +1907,31 @@ class MindV3Runtime:
                                 status="pending",
                             )
                         )
+
+            # Pathway 2 (Organic Post-Chat Private Reflection): when a real inbound chat stirred
+            # emotional/relational weight (relational_feel, dominant_tide, lingering thought, or
+            # undercurrent), schedule a purely private reflection ~25m after the phone goes quiet.
+            nb_upd_bk = res.get("notebook_update") if isinstance(res.get("notebook_update"), dict) else {}
+            had_inbound_in_batch = any(
+                "inbound" in str(t.get("wakeup_kind") or "").lower() for t in batch
+            )
+            weight_note = str(
+                nb_upd_bk.get("dominant_tide")
+                or nb_upd_bk.get("relational_feel")
+                or nb_upd_bk.get("add_lingering_thought")
+                or nb_upd_bk.get("update_undercurrent")
+                or ""
+            ).strip()
+            if had_inbound_in_batch and weight_note:
+                base_chat_at = to_shanghai(last_t.get("at")) or now_cst
+                self.schedule_solitary_echo(
+                    source="chat_aftermath",
+                    due_at=base_chat_at + timedelta(minutes=25),
+                    note=f"刚才那段聊天放下手机后的余味：{weight_note[:90]}",
+                    token=f"chat_aftermath:{delivered_id or base_chat_at.isoformat()}",
+                    now=now_cst,
+                )
+
             self._last_bookkeep_at = now_shanghai()
             return True
 

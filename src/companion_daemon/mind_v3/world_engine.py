@@ -1605,7 +1605,19 @@ class WorldEngine:
             if e.updated_at is not None
             else 0.0
         )
-        is_stale_scene = (not e.asleep) and (e.updated_at is not None) and (stale_min >= 75.0)
+        _MEAL_VENUE_MARKERS = ("食堂", "面馆", "餐馆", "饭店", "打饭", "打菜", "热菜", "吃晚饭", "吃午饭")
+        is_late_night_meal_mismatch = (
+            (not e.asleep)
+            and (local.hour >= 22 or local.hour < 6)
+            and any(k in f"{e.location} {e.current_activity}" for k in _MEAL_VENUE_MARKERS)
+        )
+        is_stale_scene = (
+            (not e.asleep)
+            and (
+                (e.updated_at is not None and stale_min >= 75.0)
+                or is_late_night_meal_mismatch
+            )
+        )
         live_awake_hours = e.awake_hours + (stale_min / 60.0 if (not e.asleep and e.updated_at is not None) else 0.0)
 
         if e.asleep:

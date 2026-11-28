@@ -2033,7 +2033,8 @@ async def test_entropy_observer_exemptions_day0_horizon_and_solitary_reflection(
                 "<想>刚才又想起家里书店那点事，其实还是放不下，但我不太习惯把这种沉重的事随便往外说。</想>\n"
                 "<说>\n这条绝对不能发到QQ！\n</说>\n"
                 "[心境] 有点安静，略微发沉\n"
-                "[暗流] 嘴上不说，其实很怕自己毕业后还是帮不上家里书店的忙\n",
+                "[暗流] 嘴上不说，其实很怕自己毕业后还是帮不上家里书店的忙\n"
+                "[还没放下] 2小时｜过会儿还是想再想想书店和毕业怎么选\n",
                 "",
                 tel,
             )
@@ -2049,30 +2050,81 @@ async def test_entropy_observer_exemptions_day0_horizon_and_solitary_reflection(
     mind = MindCore(plain_cfg, store, river, sol_llm)  # type: ignore[arg-type]
     rt = MindV3Runtime(plain_cfg, store=store, memory=river, llm=sol_llm, world=we, mind=mind, pacing_enabled=False)
 
-    # Cooldown scales dynamically with inner weight (undercurrents -> 14h, causal -> 5.5h, dominant_tide -> 5h)
-    cd_mod, _ = rt.compute_solitary_reflection_cooldown_hours(now=now)
-    assert cd_mod == 14.0
+    # Organic pathways (ZERO fixed timer ladder & ZERO 3/day cap!):
+    # A) Quiet morning with 0 causal events -> no trigger
+    assert rt.evaluate_organic_solitary_trigger(now=now) is None
+    # B) New causal event >=20m old -> triggers `event_salience` naturally!
     store.add_world_event(
         WorldEvent(
             event_id="we:causal-1",
-            occurred_at=now - timedelta(hours=1),
+            occurred_at=now - timedelta(minutes=30),
             causal_weight="causal",
             summary="和挚友因为未来选择理念不合冷战了。",
             unknown_boundary="不确定她过两天会不会先联系我。",
         )
     )
-    cd_high, _ = rt.compute_solitary_reflection_cooldown_hours(now=now)
-    assert cd_high == 5.5
+    trig_ev = rt.evaluate_organic_solitary_trigger(now=now)
+    assert trig_ev is not None and trig_ev[0] == "event_salience"
 
-    ref = await rt.run_solitary_reflection(now=now, force=True)
+    # Run reflection -> ZERO QQ messages, persists updates, marks event digested, AND schedules her `[还没放下]` echo!
+    ref = await rt.run_solitary_reflection(now=now)
     assert ref is not None
     assert "书店" in ref["thought"]
+    assert ref["revisit_minutes"] == 120
     assert sol_llm.calls[0]["reasoning_override"] == "off"
     assert sol_llm.calls[0]["system_prompt"] == mind.static_prefix  # 100% shared KV prefix!
     assert store.recent_messages(limit=10) == []  # Hard invariant: ZERO QQ messages!
     assert any("帮不上" in u for u in store.load_notebook().undercurrents)
-    # Cooldown blocks immediate back-to-back reflection
-    assert await rt.run_solitary_reflection(now=now + timedelta(hours=1)) is None
+
+    # Physical 40m anti-loop debounce blocks immediate re-trigger (10m later), and digested event doesn't re-fire
+    assert await rt.run_solitary_reflection(now=now + timedelta(minutes=10)) is None
+    # After her own self-chosen 2h `[还没放下]` revisit time -> triggers `self_echo` naturally!
+    trig_self = rt.evaluate_organic_solitary_trigger(now=now + timedelta(hours=2, minutes=5))
+    assert trig_self is not None and trig_self[0] == "self_echo"
+    assert "毕业" in trig_self[1]
+
+    # Even 4+ turbulent reflections in one day are allowed as long as each has real organic cause & >=40m gap!
+    for k in range(1, 5):
+        t_k = now + timedelta(hours=2 * k + 1)
+        store.add_world_event(
+            WorldEvent(
+                event_id=f"we:causal-burst-{k}",
+                occurred_at=t_k - timedelta(minutes=25),
+                causal_weight="causal",
+                summary=f"又冒出一件让人心里堵的事#{k}",
+                unknown_boundary="还没着落",
+            )
+        )
+        r_k = await rt.run_solitary_reflection(now=t_k)
+        assert r_k is not None
+
+    # Pathway C: chat_aftermath echo fires after phone goes quiet (>=25m)
+    t_chat = now + timedelta(hours=12)
+    rt.schedule_solitary_echo(
+        source="chat_aftermath",
+        due_at=t_chat + timedelta(minutes=25),
+        note="刚才露了半句家里的事被他接住了",
+        now=t_chat,
+    )
+    assert rt.evaluate_organic_solitary_trigger(now=t_chat + timedelta(minutes=10)) is None
+    trig_chat = rt.evaluate_organic_solitary_trigger(now=t_chat + timedelta(minutes=30))
+    assert trig_chat is not None and trig_chat[0] == "chat_aftermath"
+
+    # Late-night meal-venue staleness guard: 23:45 must NEVER render a canteen snapshot as happening now!
+    from companion_daemon.mind_v3.models import EmbodiedState
+
+    we.save_embodied(
+        EmbodiedState(
+            location="华东师大闵行校区·河西食堂",
+            current_activity="吃晚饭打了两样热菜",
+            asleep=False,
+            awake_hours=14.0,
+            updated_at=_cst(2026, 11, 28, 23, 30),
+        )
+    )
+    rendered_late = we.render_present_world(_cst(2026, 11, 28, 23, 45))
+    assert "河西食堂" not in rendered_late
+    assert "早已自然结束" in rendered_late
 
     # Truncated reasoning-only solitary reflection (empty content) MUST NEVER leak raw CoT into memory/journal!
     class _TruncatedCoTLLM:

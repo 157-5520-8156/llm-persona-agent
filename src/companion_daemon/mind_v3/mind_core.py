@@ -102,6 +102,7 @@ _KNOWN_PLAIN_TAG_KEYS = frozenset(
         "记住事实",
         "挂念",
         "翻篇",
+        "还没放下",
         "老梗",
         "自我察觉",
         "暗流",
@@ -687,6 +688,25 @@ def parse_plain_tag_action(content: str, reasoning: str = "") -> tuple[MindActio
             nb["add_lingering_thought"] = val
         elif key == "翻篇":
             nb["resolved_thought_keyword"] = val
+        elif key == "还没放下":
+            # Self-scheduled solitary mental return (e.g. "2小时｜还在琢磨林夏的话" or "90分钟｜放不下家里")
+            parts = re.split(r"[｜|]", val, maxsplit=1)
+            time_part = parts[0].strip()
+            note_part = parts[1].strip() if len(parts) > 1 else val.strip()
+            nums = re.findall(r"\d+(?:\.\d+)?", time_part)
+            mins_val = 150
+            if nums:
+                raw_n = float(nums[0])
+                if any(u in time_part for u in ("小时", "钟头", "h", "H")):
+                    mins_val = int(round(raw_n * 60.0))
+                else:
+                    mins_val = int(round(raw_n))
+            elif any(k in time_part for k in ("睡前", "晚上", "夜里")):
+                mins_val = 180
+            elif any(k in time_part for k in ("明天", "明早")):
+                mins_val = 480
+            data["solitary_revisit_minutes"] = max(45, min(720, mins_val))
+            data["solitary_revisit_note"] = note_part[:100]
         elif key == "老梗":
             nb["add_idioculture"] = val
         elif key == "自我察觉":
@@ -2112,7 +2132,8 @@ class MindCore:
             "  [挂念] 一句仍放不下的具体挂念（<=60字）\n"
             "  [翻篇] 已自然放下的旧挂念关键词\n"
             "  [对他的感觉] 仅当独处回味后对他的安全感/距离确有变化时写一句\n"
-            "  [现实去做] 接下来现实里打算去做的事"
+            "  [现实去做] 接下来现实里打算去做的事\n"
+            "  [还没放下] 几小时后｜没想透、过会儿还会再琢磨的念头（⚠️仅当心里真的堵着放不下、预计过一两个小时到半天还会自己翻出来想时才写；想通了或平淡无波绝对不写！）"
         )
         prompt = "\n\n".join(parts)
 
@@ -2170,6 +2191,14 @@ class MindCore:
                 now_cst=now_cst,
                 wakeup_kind="solitary_reflection",
             )
+        revisit_minutes: int | None = None
+        revisit_note: str = ""
+        if parse_ok and isinstance(action.raw, dict):
+            raw_rv_m = action.raw.get("solitary_revisit_minutes")
+            if isinstance(raw_rv_m, (int, float)) and raw_rv_m > 0:
+                revisit_minutes = max(45, min(720, int(raw_rv_m)))
+                revisit_note = str(action.raw.get("solitary_revisit_note") or "").strip()[:100]
+
         if parse_ok and thought:
             await self.memory.add_episodic(
                 kind="episodic_self",
@@ -2185,6 +2214,8 @@ class MindCore:
                     "thought": thought[:500],
                     "updates": dict(action.notebook_update or {}),
                     "life_intention": action.life_intention,
+                    "revisit_minutes": revisit_minutes,
+                    "revisit_note": revisit_note,
                 }
             )
             self.store.save_kv("solitary_reflections", prev_journal[-20:], at=now_cst)
@@ -2194,6 +2225,8 @@ class MindCore:
             "thought": thought,
             "notebook_update": dict(action.notebook_update or {}),
             "life_intention": action.life_intention,
+            "revisit_minutes": revisit_minutes,
+            "revisit_note": revisit_note,
             "telemetry": tel,
         }
 
