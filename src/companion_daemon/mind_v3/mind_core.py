@@ -152,12 +152,12 @@ _CONSOLIDATION_SYSTEM_PROMPT = """你是沈知栀的内心记忆与人格成长�
 核心视角（TESSERA 预期—现实预测误差 ＋ McAdams 三层人格）：
 - 单次情绪波动不会改写人格；**跨天反复出现的微循环、或者明显打破她原本预期的反差事件（预测误差）**，才会真正雕刻她的看法、习惯、安全感与个人追求。
 
-1. `evolving_chronicle`（对象或 null —— 仅当提示明确允许更新 Tier 1 慢周期常驻成长续篇时填写；否则必须填 null。注意：**每个非 null 的子列表必须输出完整的留存列表（保留仍有价值的旧条目并融合新条目），未改动的子列表填 null，填 [] 会清空该子列表**）：
-   - `post20_chapters`（最多 6 条，每条 <= 90 字，带年月坐标如“2026年12月…”）：封存 20 岁后真正留下印记的人生阶段里程碑（如考完期末、寒假返乡帮父母守书店、某段关系的真实转折，绝不写日常流水账）；
-   - `active_strivings`（最多 3 条，每条 <= 76 字，**McAdams Layer 2 当下向前的动机主体**）：她此刻真正在乎、往前走或拿自己做的小实验（如“试着不再一紧张就先替别人找借口”“想在暑假前弄清自己适不适合留沪做编辑”“最近在认真攒一组上海阴天老房子的照片”），随现实成功/受挫自然演进替换；
-   - `evolving_traits_and_tastes`（最多 6 条，每条 <= 72 字）：近期被真实经历（无论来自书影、学业、亲友还是聊天）雕刻出的稳定新观点、审美品味、生活习惯或社交边界；
-   - `key_life_ties`（最多 4 条，每条 <= 78 字）：一视同仁记录此刻对她最重要的人的阶段关系底色（父母、室友/挚友、QQ 聊天对象等，只留有真实变化或分量的）。
-2. `semantic_repertoire_updates`（数组，最多 3 条）：把本阶段周边见闻、书影、亲友碰撞或聊天里值得长期内化进她脑回路的**个人观点、幽默角度或审美梗**蒸馏成去时空外壳的语义语料（若有旧同主题看法则直接融合升级成新版，绝不带“某月某日”前缀）：每项为 `{"takeaway": "去时空外壳的一句看法或幽默视角(<=110字)", "origin_hint": "极简模糊来源(<=30字，可空)"}`；没有则 `[]`。
+1. `evolving_chronicle`（对象或 null —— 仅当提示明确允许更新 Tier 1 慢周期常驻成长续篇时填写；否则必须填 null。⚠️**所有条目必须严格用第一人称“我”来写（即使下方世界事件是第三人称“她”，也必须转成沈知栀自己的第一人称口吻，严禁出现“她/沈知栀”）**；并且**每个非 null 的子列表必须输出完整的留存列表（保留仍有价值的旧条目并融合新条目），未改动的子列表填 null，填 [] 会清空该子列表**）：
+   - `post20_chapters`（最多 6 条，每条 <= 90 字，第一人称“我”且带年月坐标如“2026年12月…”）：封存 20 岁后真正留下印记的人生阶段里程碑（如考完期末、寒假返乡帮父母守书店、某段关系的真实转折，绝不写日常流水账）；
+   - `active_strivings`（最多 3 条，每条 <= 76 字，第一人称“我”，**McAdams Layer 2 当下向前的动机主体**）：此刻真正在乎、往前走或拿自己做的小实验（如“试着不再一紧张就先替别人找借口”“想在暑假前弄清自己适不适合留沪做编辑”“最近在认真攒一组上海阴天老房子的照片”），随现实成功/受挫自然演进替换；
+   - `evolving_traits_and_tastes`（最多 6 条，每条 <= 72 字，第一人称“我”）：近期被真实经历（无论来自书影、学业、亲友还是聊天）雕刻出的稳定新观点、审美品味、生活习惯或社交边界；
+   - `key_life_ties`（最多 4 条，每条 <= 78 字，第一人称“我”）：一视同仁记录此刻对我最重要的人的阶段关系底色（父母、室友/挚友、QQ 聊天对象等，只留有真实变化或分量的）。
+2. `semantic_repertoire_updates`（数组，最多 3 条）：把本阶段周边见闻、书影、亲友碰撞或聊天里值得长期内化进脑回路的**个人观点、幽默角度或审美梗**蒸馏成平实去时空外壳的语义语料（绝不带“某月某日”前缀，不端金句腔；若更新或推翻了下方某条已有旧看法，务必填 `replaces` 关键词将其替换升级）：每项为 `{"takeaway": "去时空外壳的一句看法或幽默视角(<=110字)", "origin_hint": "极简模糊来源(<=30字，可空)", "replaces": "被替代的旧看法关键词(<=24字，未替代则空字符串)"}`；没有则 `[]`。
 3. `stable_portrait`（最多 10 条，每条 <= 58 字，严格第一人称写“他/对方”以及“我们之间的相处规律”，绝不用第三人称写沈知栀自己）：
    - 保留对方稳定的个人画像与两人之间跨越多天反复出现的相处模式（含脆弱与喜悦资本化的被接住/落空规律）；若无新聊天变化可原样保留。
 4. `idioculture`（最多 8 条）：只保留温暖/好玩的共同老梗、专属称呼或共同白日梦。
@@ -299,7 +299,7 @@ _BOOKKEEPER_SYSTEM_PROMPT = """你是沈知栀的后台静默手账归档员（�
   "aftermath_seconds": "仅在极少数刚发冲了、说重了后悔，或情绪极高涨/话没说完几十秒后可能撤回或忍不住追发几句的瞬间才填 25~95 的整数；普通闲聊和常规拌嘴务必填 null",
   "afterglow": "仅当这段互动结束后在她心里仍留着明显没落地的余波（例如：刚收到对方心意/外卖/转账但对方随后安静没说话、刚才话说冲了隐约觉得有点过分、热聊悬在半空、或心里还挂着没问出口的在意）时填 {\"wait_minutes\": 8~140 的整数, \"thought\": \"一句简短第一人称未落地念头（<=50字）\", \"stage\": 1或2}（近程 8~25 分钟填 stage=1；中程 55~140 分钟如忙完/喝完奶茶后回过味来填 stage=2）；平时普通收尾或已平静翻篇务必填 null",
   "picked_up_slang": "【单向活词采集，严禁学沈知栀自己说过的话】仅当本批【对方原话】里出现自然鲜活、符合当代年轻人口语且过得了她审美的词/小表达时填 {\"term\": \"词(2~12字)\", \"vibe\": \"极简语感(<=16字)\"}；绝大多数回合或对方无新发言时填 null",
-  "semantic_takeaway": "【静默语义语料沉淀】若本批互动/经历里碰撞出一个值得她长期留在脑子里的幽默角度、书影看法或生活视角（剥离具体时间地点，绝非普通聊天流水账），填 {\"takeaway\": \"去时空外壳的一句看法或梗(<=110字)\", \"origin_hint\": \"极简模糊来源(<=30字，可空)\"}；绝大多数平淡回合填 null"
+  "semantic_takeaway": "【静默语义语料沉淀】若本批互动/经历里碰撞出一个值得她长期留在脑子里的幽默角度、书影看法或生活视角（剥离具体时间地点，平实口语不端金句，绝非普通聊天流水账），填 {\"takeaway\": \"去时空外壳的一句看法或梗(<=110字)\", \"origin_hint\": \"极简模糊来源(<=30字，可空)\", \"replaces\": \"若更新或推翻了已有旧看法填旧看法关键词(可空)\"}；绝大多数平淡回合填 null"
 }"""
 
 
@@ -835,11 +835,16 @@ def parse_plain_tag_action(content: str, reasoning: str = "") -> tuple[MindActio
         elif key == "眼里记下的":
             data["solitary_impression"] = val[:120]
         elif key == "语料沉淀":
-            parts = re.split(r"[｜|]", val, maxsplit=1)
+            parts = re.split(r"[｜|]", val, maxsplit=2)
             takeaway_s = parts[0].strip()[:120]
             origin_s = parts[1].strip()[:40] if len(parts) > 1 else ""
+            replaces_s = parts[2].strip()[:40] if len(parts) > 2 else ""
             if takeaway_s:
-                data["semantic_takeaway"] = {"takeaway": takeaway_s, "origin_hint": origin_s}
+                data["semantic_takeaway"] = {
+                    "takeaway": takeaway_s,
+                    "origin_hint": origin_s,
+                    "replaces": replaces_s,
+                }
         elif key == "老梗":
             nb["add_idioculture"] = val
         elif key == "自我察觉":
@@ -2272,11 +2277,13 @@ class MindCore:
         if isinstance(raw_sem, dict) and hasattr(self.memory, "add_semantic_repertoire"):
             tk = str(raw_sem.get("takeaway") or "").strip()
             orig = str(raw_sem.get("origin_hint") or "").strip()
+            rep = str(raw_sem.get("replaces") or "").strip()
             if tk:
                 await self.memory.add_semantic_repertoire(
                     takeaway=tk,
                     occurred_at=now_cst,
                     origin_hint=orig,
+                    replaces_keyword=rep,
                     embed=True,
                 )
 
@@ -2526,9 +2533,9 @@ class MindCore:
 
         # Upgraded unified 6D + BGE recall actively participates inside slow-cycle consolidation!
         consol_seed_parts: list[str] = []
-        for ev in causal_world_evs[-3:]:
+        for ev in prompt_causal_evs[-3:]:
             consol_seed_parts.append(ev.summary[:60])
-        for item in new_sol[-2:]:
+        for item in prompt_sol[-2:]:
             th = str(item.get("thought") or "").strip()
             if th:
                 consol_seed_parts.append(th[:60])
@@ -2686,8 +2693,9 @@ class MindCore:
                 if isinstance(item, dict):
                     tk = str(item.get("takeaway") or "").strip()
                     orig = str(item.get("origin_hint") or "").strip()
+                    rep = str(item.get("replaces") or "").strip()
                 elif isinstance(item, str):
-                    tk, orig = item.strip(), ""
+                    tk, orig, rep = item.strip(), "", ""
                 else:
                     continue
                 if tk:
@@ -2695,6 +2703,7 @@ class MindCore:
                         takeaway=tk,
                         occurred_at=now_cst,
                         origin_hint=orig,
+                        replaces_keyword=rep,
                         embed=True,
                     )
 
@@ -2917,7 +2926,7 @@ class MindCore:
             "- 如果顺带回味起和对方的相处（被听懂时的松弛、开心被接住、试探落空，或者突然想起他前阵子提过的近况），按真实感受承认即可；没波澜就不必提他。\n"
             "- ⚠️严禁输出 <说> 块！如果此刻有值得沉淀的变化，只在末尾按需附 1~3 条极简中文标签（没变化就一条都不用写）：\n"
             "  [眼里记下的] 若刚经历了一件具体的事，用极简 1 句第一人称口语记下此刻脑海里最鲜明的那一两点主观印象（不必把所有客观细节写全，没具体事则不写）\n"
-            "  [语料沉淀] 观点/幽默视角/审美看法｜模糊来源（⚠️若刚才的见闻、书影或碰撞里藏着一个值得留在脑海里的梗、看法或旧观点升级，剥离具体时间地点记下来静默内化，未来聊到相关话题自然用上；没有则不写）\n"
+            "  [语料沉淀] 观点/幽默视角/审美看法｜模糊来源｜替代旧看法关键词(仅更新旧看法时填，可省略)（⚠️若刚才的见闻、书影或碰撞里藏着一个值得留在脑海里的梗、看法或对上面旧观点的推翻升级，用平实大白话剥离具体时间地点记下来静默内化，不端金句腔；没有则不写）\n"
             "  [心境] 一句极简情绪底色（<=24字）\n"
             "  [主潮] 仅当刚发生的大波动（无论是压不住的雀跃轻快，还是实打实的发闷/委屈）占满此刻心头时写一句；若此前主潮已经缓和退去写“平复”\n"
             "  [暗流] 正在发酵或更新的一条长期心事/观点（<=140字）\n"
@@ -3010,12 +3019,14 @@ class MindCore:
                 semantic_takeaway = {
                     "takeaway": str(raw_st.get("takeaway") or "").strip()[:120],
                     "origin_hint": str(raw_st.get("origin_hint") or "").strip()[:40],
+                    "replaces": str(raw_st.get("replaces") or "").strip()[:40],
                 }
                 if hasattr(self.memory, "add_semantic_repertoire"):
                     await self.memory.add_semantic_repertoire(
                         takeaway=semantic_takeaway["takeaway"],
                         occurred_at=now_cst,
                         origin_hint=semantic_takeaway["origin_hint"],
+                        replaces_keyword=semantic_takeaway["replaces"],
                         embed=True,
                     )
 

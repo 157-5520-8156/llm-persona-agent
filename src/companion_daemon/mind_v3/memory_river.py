@@ -505,22 +505,27 @@ class MemoryRiver:
         takeaway: str,
         occurred_at: datetime,
         origin_hint: str = "",
+        replaces_keyword: str = "",
         embed: bool = True,
     ) -> EpisodicMemory | None:
         """Persist a decontextualized personal view/humor angle/taste (TTT Semanticization + Schema Updating).
 
         - Strips timestamped event-card framing so everyday sights become dormant personal assets.
-        - Checks existing active `semantic_repertoire` entries (BGE cosine >= 0.78 or CJK bigram overlap)
-          and supersedes matching old schemas in-place so repeated encounters refine rather than pile up.
+        - Supersedes existing matching schemas via:
+          (a) explicit `replaces_keyword` (for genuine stance flips where old & new beliefs oppose!),
+          (b) BGE-M3 dense cosine >= 0.74 (near-paraphrase same-topic refinement), OR
+          (c) CJK bigram lexical overlap.
         - Preserves an optional faint `origin_hint` dual-track for honest source recall if directly asked.
         """
         clean_body = (takeaway or "").strip()[:140]
         if len(clean_body) < 4:
             return None
         clean_origin = (origin_hint or "").strip()[:48]
+        clean_replace = (replaces_keyword or "").strip()[:48]
         occ_cst = to_shanghai(occurred_at) or now_shanghai()
         emb = await self.embed_text(clean_body) if embed else None
         new_bi = _cjk_bigrams(clean_body)
+        rep_bi = _cjk_bigrams(clean_replace) if len(clean_replace) >= 2 else set()
 
         # TTT Schema Updating: query `semantic_repertoire` independently so high-frequency episodic rows
         # never push older schemas out of LIMIT 500!
@@ -535,15 +540,21 @@ class MemoryRiver:
         for rec in active_sems:
             old_body, old_origin = _split_semantic_repertoire(rec.text)
             old_bi = _cjk_bigrams(old_body)
+            explicit_hit = False
+            if len(clean_replace) >= 2:
+                if clean_replace in old_body:
+                    explicit_hit = True
+                elif len(rep_bi) >= 2 and old_bi and len(rep_bi & old_bi) >= 2:
+                    explicit_hit = True
             dense_hit = bool(
-                emb and rec.embedding and len(emb) == len(rec.embedding) and _cosine(emb, rec.embedding) >= 0.78
+                emb and rec.embedding and len(emb) == len(rec.embedding) and _cosine(emb, rec.embedding) >= 0.74
             )
             lex_hit = False
             if new_bi and old_bi:
                 ov = len(new_bi & old_bi)
                 ratio = ov / max(1, min(len(new_bi), len(old_bi)))
                 lex_hit = (old_body == clean_body) or (ov >= 3 and ratio >= 0.45)
-            if dense_hit or lex_hit:
+            if explicit_hit or dense_hit or lex_hit:
                 matched_olds.append(rec)
                 if not inherited_origin and old_origin:
                     inherited_origin = old_origin

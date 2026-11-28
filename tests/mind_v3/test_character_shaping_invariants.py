@@ -532,7 +532,32 @@ async def test_ttt_semantic_repertoire_bge_dense_merge_starvation_550_and_zero_k
     assert any("桂花拿铁" in t for t in texts)
     assert all("荣国府" not in t for t in texts)
 
-    # 5. Bookkeeper `bookkeep_turns` persists `semantic_takeaway` cleanly
+    # 5. Intentional stance-flip TTT Schema Updating via explicit `replaces_keyword` (even when BGE cosine
+    #    between opposing stances is only ~0.65 < 0.74!) AND `[语料沉淀]` 3-part pipe parsing!
+    await river.add_semantic_repertoire(
+        takeaway="总觉得自己社交电量极低，只要跟不太熟的人凑一块聊天就会莫名紧绷耗电",
+        occurred_at=t_day1 + timedelta(hours=2),
+        origin_hint="大二社团聚餐体感",
+        embed=False,
+    )
+    act_rep, ok_rep = parse_plain_tag_action(
+        "<想>今晚跟不太熟的同学慢慢吃面居然没觉得累。</想>\n"
+        "[语料沉淀] 跟不用端着演戏的人慢慢聊天其实没那么耗电｜夜宵面馆｜社交电量",
+        "",
+    )
+    assert ok_rep and act_rep.raw["semantic_takeaway"]["replaces"] == "社交电量"
+    await river.add_semantic_repertoire(
+        takeaway=act_rep.raw["semantic_takeaway"]["takeaway"],
+        occurred_at=t_day40,
+        origin_hint=act_rep.raw["semantic_takeaway"]["origin_hint"],
+        replaces_keyword=act_rep.raw["semantic_takeaway"]["replaces"],
+        embed=False,
+    )
+    sems_after_flip = [m.text for m in store.all_active_memories_by_kind(("semantic_repertoire",), limit=50)]
+    assert any("不用端着演戏的人" in t for t in sems_after_flip)
+    assert all("社交电量极低" not in t for t in sems_after_flip)
+
+    # 6. Bookkeeper `bookkeep_turns` persists `semantic_takeaway` cleanly
     bk_llm = _ScriptedLLM(
         json_replies=[
             {
