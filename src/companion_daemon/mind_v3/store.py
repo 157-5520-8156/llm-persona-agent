@@ -227,6 +227,15 @@ class MindV3Store:
             ).fetchall()
         return [self._row_to_msg(r) for r in rows]
 
+    def messages_from_id(self, min_id: int, *, limit: int = 48) -> list[ChatMessage]:
+        """Fetch messages with id >= min_id in chronological order for append-only KV-cached history."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM messages WHERE id >= ? ORDER BY id ASC LIMIT ?",
+                (max(0, int(min_id)), max(1, int(limit))),
+            ).fetchall()
+        return [self._row_to_msg(r) for r in rows]
+
     def latest_message_id(self) -> int:
         with self._lock:
             r = self._conn.execute("SELECT MAX(id) FROM messages").fetchone()

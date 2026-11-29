@@ -471,6 +471,60 @@ _QQ_AFFORDANCES_TEMPLATE = """可用手机 QQ 动作（⚠️以下动作全部�
 - life_intention: 可选一句简短中文，写下你此刻现实生活里决定去做的行动或对身边人/微信群的回应（如“答应周祺周五一起去吃黄鱼面”“去食堂吃晚饭”“换件外套出门去愚园路逛书店”“在老友群里回陈嘉禾”“有点困了准备洗漱睡觉”），若继续当前状态填 null"""
 
 
+_REL_DATE_ANCHOR_RE = re.compile(
+    r"("
+    r"大后天"
+    r"|明早|明晚|明日|今早|今晚|后早|后晚"
+    r"|(?<![如古当现])今天(?!气|天气)"
+    r"|(?<!清)明天(?!气|天气)"
+    r"|(?<![大然以之午雨饭课温学完先后])后天(?![气天黑亮暗晴冷热暖色变性然赋]|努力|培养|养成|形成|习得|(?:都|快|已|已经)[黑亮暗冷热])"
+    r")"
+    r"(?!\s*[（(]\s*\d{1,2}[-月/]\d{1,2})"
+)
+
+
+def _safe_clip_zh(text: str, max_len: int) -> str:
+    """Slice to <= max_len without bisecting parenthetical tags like `（11-27）` or leaving unclosed brackets."""
+    s = (text or "").strip()
+    if len(s) <= max_len:
+        return s
+    cut = s[:max_len]
+    for opener, closer in (("（", "）"), ("(", ")"), ("【", "】"), ("「", "」"), ("“", "”")):
+        last_open = cut.rfind(opener)
+        last_close = cut.rfind(closer)
+        if last_open > last_close:
+            cut = cut[:last_open].rstrip(" ，,、；;：:·")
+    return cut
+
+
+def _anchor_relative_dates(text: str, ref_now: datetime) -> str:
+    """Attach concrete calendar `(MM-DD)` right after relative day words on write so tomorrow never rots across days."""
+    s = (text or "").strip()
+    if not s or not _REL_DATE_ANCHOR_RE.search(s):
+        return s
+    base = (to_shanghai(ref_now) or now_shanghai()).date()
+    offsets = {
+        "今天": 0,
+        "今早": 0,
+        "今晚": 0,
+        "明天": 1,
+        "明早": 1,
+        "明晚": 1,
+        "明日": 1,
+        "后天": 2,
+        "后早": 2,
+        "后晚": 2,
+        "大后天": 3,
+    }
+
+    def _repl(m: re.Match[str]) -> str:
+        tok = m.group(1)
+        dt = base + timedelta(days=offsets.get(tok, 0))
+        return f"{tok}（{dt.strftime('%m-%d')}）"
+
+    return _REL_DATE_ANCHOR_RE.sub(_repl, s)
+
+
 def render_notebook(
     nb: LivingNotebook,
     *,
@@ -760,40 +814,65 @@ def parse_mind_action(raw: dict[str, Any]) -> MindAction:
     )
 
 
+_PAIRED_THINK_BLOCK_RE = re.compile(
+    r"<(think|thinking)(:[A-Za-z0-9_-]+|)>.*?</\1\2>",
+    re.I | re.S,
+)
+_NATIVE_THINK_ARTIFACT_RE = re.compile(r"</?(?:think|thinking)(?::[A-Za-z0-9_-]+)?>", re.I)
+_STANDALONE_SPEAK_BLOCK_RE = re.compile(
+    r"(?:^|\n)\s*<[说說]>\s*\n((?:(?!</?[说說]>).)*?)\n\s*</[说說]>(?=\s|$)", re.S
+)
+_META_COT_TOKENS = (
+    "输出格式",
+    "提示词",
+    "不能输出 JSON",
+    "气泡一行",
+    "每条气泡",
+    "各占一行",
+    "块里面",
+    "包在 <说>",
+    "包在<说>",
+    "第一条气泡",
+    "格式骨架",
+    "<说>",
+    "</说>",
+)
+
+
 def parse_plain_tag_action(content: str, reasoning: str = "") -> tuple[MindAction, bool]:
     """Safely parse plain-text `<想>...</想>`, `<说>...</说>`, and sparse Chinese `[标签]` lines.
 
     Strict safety invariant: ONLY lines strictly inside `<说>...</说>` EVER enter `messages`,
-    eliminating any risk of leaking inner thoughts or control lines into QQ!
+    eliminating any risk of leaking inner thoughts, truncated CoT meta-discussion, or control lines into QQ!
     """
-    text = (content or "").strip()
-    eff_reasoning = (reasoning or "").strip()
+    raw_content = _PAIRED_THINK_BLOCK_RE.sub("", (content or ""))
+    text = _NATIVE_THINK_ARTIFACT_RE.sub("", raw_content).strip()
+    raw_reasoning = _PAIRED_THINK_BLOCK_RE.sub("", (reasoning or ""))
+    eff_reasoning = _NATIVE_THINK_ARTIFACT_RE.sub("", raw_reasoning).strip()
     if not text:
-        # Some reasoning endpoints (e.g. DeepSeek-V4-Pro lowthink) occasionally emit
-        # `</thinking>\n<说>...</说>` at the tail of `reasoning_content` while leaving `content` empty.
-        # Safely rescue ONLY a clean trailing `<说>...</说>` block (never mid-CoT meta-discussion
-        # from a truncated reasoning trace!).
-        r_matches = list(_SPEAK_BLOCK_RE.finditer(eff_reasoning))
+        # Some reasoning endpoints occasionally emit a clean standalone `<说>\n...\n</说>` block
+        # at the tail of `reasoning_content` while leaving `content` empty.
+        # STRICTLY require standalone line-delimited tags and ZERO meta-format vocabulary so
+        # truncated CoT quoting `<说>` while debating formatting rules NEVER leaks into QQ!
+        r_matches = list(_STANDALONE_SPEAK_BLOCK_RE.finditer(eff_reasoning))
         if r_matches:
             sm_r = r_matches[-1]
             tail_after = eff_reasoning[sm_r.end() :].strip()
             body_lines = [ln.strip() for ln in sm_r.group(1).splitlines() if ln.strip()]
             looks_like_meta_cot = (
-                len(tail_after) > 120
+                len(tail_after) > 40
                 or not body_lines
                 or any(len(ln) > 160 for ln in body_lines)
-                or any(k in sm_r.group(1) for k in ("输出格式", "提示词", "不能输出 JSON", "气泡一行"))
+                or any(k in sm_r.group(1) for k in _META_COT_TOKENS)
             )
             if not looks_like_meta_cot:
-                pre_thought = re.sub(
-                    r"</?(?:thinking|think)>\s*$", "", eff_reasoning[: sm_r.start()], flags=re.I
-                ).strip()
+                pre_thought = eff_reasoning[: sm_r.start()].strip()
                 text = eff_reasoning[sm_r.start() :].strip()
                 eff_reasoning = pre_thought
             else:
-                return MindAction(inner_thought=eff_reasoning), False
+                return MindAction(inner_thought=""), False
         else:
-            return MindAction(inner_thought=eff_reasoning), False
+            return MindAction(inner_thought=""), False
 
     # 1. Extract <想>...</想> (defensively tolerate a missing closing </想> before <说> or tags)
     inner = eff_reasoning
@@ -1783,13 +1862,54 @@ class MindCore:
         """Build append-only alternating native `user`/`assistant` history messages for KV-cached multi-turn chat.
 
         Returns `(history_messages, latest_burst_block)`:
-        - `history_messages` always begins with `user`, strictly alternates `user`/`assistant`,
-          and ends with `assistant` so the final volatile prompt can safely append as `role: "user"`.
-        - Prior turns remain byte-for-byte stable across consecutive turns, extending prefix caching
-          from `system` into dialogue history while preventing flattened-transcript role confusion.
+        - Uses epoch-anchored chunked truncation (`kv_state["native_history_anchor_id"]`) so `history_messages[0]`
+          stays byte-for-byte frozen across 6–10 consecutive turns instead of shifting every turn past 24 rows.
+        - Preserves ALL trailing unread `speaker == "user"` buckets (even when spaced >3 minutes apart while
+          sleeping or busy) with each bucket's own `[HH:MM]` timestamp — ZERO silent unread-burst loss!
+        - Preserves concise non-text (`[贴表情]`/`[表情包]`) and `[引用回复]` morphology inside assistant history
+          so in-context induction naturally reinforces concise/multimodal/quoted replies instead of 4-bubble lock-in.
         """
-        recent = self.store.recent_messages(limit=24)
         deferred_ids = set() if is_inbound else _deferred_sensory_msg_ids(self.store)
+        if hasattr(self.store, "messages_from_id"):
+            anchor_id = int(self.store.load_kv("native_history_anchor_id", 0) or 0)
+            recent = self.store.messages_from_id(anchor_id, limit=49) if anchor_id > 0 else []
+            if anchor_id <= 0 or not recent or len(recent) > 40:
+                # Cold-start existing DB, >40-row epoch rollover, or >48-msg backlog:
+                # ALWAYS snap to the TRUE LIVE TAIL (never head-capped ASC rows 1..48!).
+                tail = self.store.recent_messages(limit=48)
+                first_protected_idx = len(tail)
+                idx = len(tail) - 1
+                while idx >= 0 and tail[idx].speaker == "user":
+                    first_protected_idx = idx
+                    idx -= 1
+                if deferred_ids:
+                    for i, m in enumerate(tail):
+                        if m.id is not None and m.id in deferred_ids:
+                            first_protected_idx = min(first_protected_idx, i)
+                            break
+                slice_start = max(0, min(len(tail) - 20, first_protected_idx))
+                # Never split an adjacent <=3m same-speaker user burst at slice_start
+                while (
+                    slice_start > 0
+                    and tail[slice_start].speaker == "user"
+                    and tail[slice_start - 1].speaker == "user"
+                    and abs((tail[slice_start].at - tail[slice_start - 1].at).total_seconds()) <= 180.0
+                ):
+                    slice_start -= 1
+                # Snap forward to a clean `user` turn boundary when strictly before protected messages
+                if slice_start < first_protected_idx and tail[slice_start].speaker != "user":
+                    cand = slice_start
+                    while cand < first_protected_idx and tail[cand].speaker != "user":
+                        cand += 1
+                    if cand < first_protected_idx:
+                        slice_start = cand
+                recent = tail[slice_start:]
+                if recent and recent[0].id is not None:
+                    new_anchor = int(recent[0].id)
+                    if new_anchor != anchor_id:
+                        self.store.save_kv("native_history_anchor_id", new_anchor, at=now_cst)
+        else:
+            recent = self.store.recent_messages(limit=24)
         visible = [
             m
             for m in recent
@@ -1806,66 +1926,103 @@ class MindCore:
         for m in visible:
             at_cst = m.at.astimezone(SHANGHAI_TZ)
             txt = m.text.strip()
-            if m.reply_to_msg_id and not m.recalled:
+            mod = str(getattr(m, "modality", "text") or "text").lower()
+            is_meta_tag = False
+            if m.speaker == "self" and mod == "react":
+                if txt.startswith("[贴表情:") and txt.endswith("]"):
+                    em = txt[len("[贴表情:") : -1].strip() or txt
+                else:
+                    em = txt
+                txt = f"[贴表情] {em}"
+                is_meta_tag = True
+            elif m.speaker == "self" and mod == "sticker":
+                if txt.startswith("[表情包:") and txt.endswith("]"):
+                    st = txt[len("[表情包:") : -1].strip() or txt
+                elif txt.startswith("[QQ表情:") and txt.endswith("]"):
+                    st = txt[len("[QQ表情:") : -1].strip() or txt
+                else:
+                    st = txt
+                txt = f"[表情包] {st}"
+                is_meta_tag = True
+            elif m.reply_to_msg_id and not m.recalled:
                 ref = msg_by_pid.get(m.reply_to_msg_id)
                 if ref is not None and (not ref.recalled or ref.seen_before_recall):
                     snip = ref.text.strip()[:28] + ("…" if len(ref.text.strip()) > 28 else "")
-                    txt = f"(回复「{snip}」) {txt}"
+                    if m.speaker == "self":
+                        txt = f"[引用回复] {snip}｜{txt}"
+                        is_meta_tag = True
+                    else:
+                        txt = f"(回复「{snip}」) {txt}"
             if (
                 buckets
                 and buckets[-1]["speaker"] == m.speaker
                 and abs((at_cst - buckets[-1]["last_at"]).total_seconds()) <= 180.0
             ):
                 buckets[-1]["last_at"] = at_cst
-                buckets[-1]["lines"].append(txt)
+                if is_meta_tag:
+                    buckets[-1]["tags"].append(txt)
+                else:
+                    buckets[-1]["lines"].append(txt)
             else:
                 buckets.append(
                     {
                         "speaker": m.speaker,
                         "first_at": at_cst,
                         "last_at": at_cst,
-                        "lines": [txt],
+                        "lines": [] if is_meta_tag else [txt],
+                        "tags": [txt] if is_meta_tag else [],
                     }
                 )
 
-        current_user_bucket: dict[str, Any] | None = None
-        if is_inbound and buckets and buckets[-1]["speaker"] == "user":
-            current_user_bucket = buckets.pop()
-        elif not is_inbound and buckets and buckets[-1]["speaker"] == "user":
-            # Keep trailing unanswered user message inside the final user prompt so roles strictly alternate
-            current_user_bucket = buckets.pop()
+        # Pop ALL trailing unread `speaker == "user"` buckets (preserving every bucket >3m apart!)
+        trailing_user_buckets: list[dict[str, Any]] = []
+        while buckets and buckets[-1]["speaker"] == "user":
+            trailing_user_buckets.append(buckets.pop())
+        trailing_user_buckets.reverse()
 
         # Drop any leading assistant turns so native message history always starts with `user`
         while buckets and buckets[0]["speaker"] != "user":
             buckets.pop(0)
+
+        def _render_self_bucket(b: dict[str, Any]) -> str:
+            parts_s: list[str] = []
+            if b["lines"]:
+                parts_s.append("<说>\n" + "\n".join(b["lines"]) + "\n</说>")
+            if b["tags"]:
+                parts_s.extend(b["tags"])
+            return "\n".join(parts_s)
 
         # Merge adjacent same-role buckets (e.g. proactive self messages) for strict alternation
         merged: list[dict[str, Any]] = []
         for b in buckets:
             role = "user" if b["speaker"] == "user" else "assistant"
             stamp = b["first_at"].strftime("%H:%M")
-            body = "\n".join(b["lines"])
-            content = f"[{stamp}] {body}" if role == "user" else f"<说>\n{body}\n</说>"
+            if role == "user":
+                body = "\n".join([*b["lines"], *b["tags"]])
+                content = f"[{stamp}] {body}"
+            else:
+                content = _render_self_bucket(b)
+            if not content:
+                continue
             if merged and merged[-1]["role"] == role:
-                if role == "assistant":
-                    prev_inner = merged[-1]["content"].removeprefix("<说>\n").removesuffix("\n</说>")
-                    merged[-1]["content"] = f"<说>\n{prev_inner}\n{body}\n</说>"
+                if role == "assistant" and merged[-1]["content"].endswith("</说>") and content.startswith("<说>\n"):
+                    prev_inner = merged[-1]["content"].removesuffix("\n</说>")
+                    add_inner = content.removeprefix("<说>\n")
+                    merged[-1]["content"] = f"{prev_inner}\n{add_inner}"
                 else:
                     merged[-1]["content"] = f"{merged[-1]['content']}\n{content}"
                 merged[-1]["last_at"] = b["last_at"]
             else:
-                merged.append({"role": role, "content": content, "last_at": b["last_at"]})
+                merged.append(
+                    {"role": role, "content": content, "first_at": b["first_at"], "last_at": b["last_at"]}
+                )
 
-        # Ensure history ends on `assistant` before the final volatile `user` message
+        # Ensure history ends on `assistant` before the final volatile `user` message (safety net: prepend, never discard!)
+        extra_trailing_texts: list[tuple[datetime, str]] = []
         while merged and merged[-1]["role"] != "assistant":
             popped = merged.pop()
-            if current_user_bucket is None:
-                current_user_bucket = {
-                    "speaker": "user",
-                    "first_at": popped["last_at"],
-                    "last_at": popped["last_at"],
-                    "lines": [popped["content"]],
-                }
+            extra_trailing_texts.append((popped["first_at"], popped["content"]))
+        extra_trailing_texts.reverse()
 
         prev_last_at: datetime | None = merged[-1]["last_at"] if merged else None
         history_messages = [{"role": m["role"], "content": m["content"]} for m in merged]
@@ -1887,13 +2044,22 @@ class MindCore:
                 "前面聊过的旧状态和随手小事早已过去，按此刻真实时间自然接续）\n"
             )
 
-        if current_user_bucket is not None:
-            gap_note = _fmt_gap(prev_last_at, current_user_bucket["first_at"])
+        if trailing_user_buckets or extra_trailing_texts:
+            first_at = (
+                extra_trailing_texts[0][0]
+                if extra_trailing_texts
+                else trailing_user_buckets[0]["first_at"]
+            )
+            gap_note = _fmt_gap(prev_last_at, first_at)
             arrival_prefix = f"{sensory_arrival_note.strip()}\n" if (sensory_arrival_note or "").strip() else ""
-            stamp = current_user_bucket["first_at"].strftime("%H:%M")
-            body = "\n".join(current_user_bucket["lines"])
+            formatted_blocks: list[str] = [txt for _, txt in extra_trailing_texts]
+            for ub in trailing_user_buckets:
+                ub_stamp = ub["first_at"].strftime("%H:%M")
+                ub_body = "\n".join([*ub["lines"], *ub["tags"]])
+                if ub_body:
+                    formatted_blocks.append(f"[{ub_stamp}] {ub_body}")
             header = "【对方刚刚发来的新消息】" if is_inbound else "【对方上一条尚未回复的消息】"
-            latest_block = f"{header}\n{arrival_prefix}{gap_note}[{stamp}] {body}"
+            latest_block = f"{header}\n{arrival_prefix}{gap_note}" + "\n".join(formatted_blocks)
         elif is_inbound and (sensory_arrival_note or "").strip():
             # Deferred unread user message drained after an intervening self check-in: preserve arrival note!
             latest_user_lines = [
@@ -2463,15 +2629,16 @@ class MindCore:
 
         new_thought = _opt_str(upd.get("add_lingering_thought"))
         if new_thought:
-            clipped = new_thought[:100]
-            # Replace near-duplicate paraphrases in-place instead of snowballing 4 copies of one thought
-            self.notebook.lingering_thoughts = [
-                t for t in self.notebook.lingering_thoughts if not _is_near_duplicate_thought(t, clipped)
-            ]
-            self.notebook.lingering_thoughts.append(clipped)
-            self.notebook.lingering_thoughts = self.notebook.lingering_thoughts[
-                -MAX_LINGERING_THOUGHTS:
-            ]
+            clipped = _safe_clip_zh(_anchor_relative_dates(new_thought, now_cst), 108)
+            if clipped:
+                # Replace near-duplicate paraphrases in-place instead of snowballing 4 copies of one thought
+                self.notebook.lingering_thoughts = [
+                    t for t in self.notebook.lingering_thoughts if not _is_near_duplicate_thought(t, clipped)
+                ]
+                self.notebook.lingering_thoughts.append(clipped)
+                self.notebook.lingering_thoughts = self.notebook.lingering_thoughts[
+                    -MAX_LINGERING_THOUGHTS:
+                ]
 
         # Symmetric live counterpart situation threads (zero-SOP memory background)
         resolved_cp_kw = _opt_str(upd.get("resolved_counterpart_keyword"))
@@ -2557,13 +2724,13 @@ class MindCore:
         known_by = {"self", "user"} if is_shared else {"self"}
 
         for anchor in anchor_texts:
-            clean_anchor = _LEADING_STAMP_RE.sub("", anchor).strip()
+            clean_anchor = _anchor_relative_dates(_LEADING_STAMP_RE.sub("", anchor).strip(), now_cst)
             if not clean_anchor:
                 continue
             dated_entry = (
-                f"[{stamp}] {clean_anchor[:110]}"
+                f"[{stamp}] {_safe_clip_zh(clean_anchor, 116)}"
                 if is_shared
-                else f"[{stamp}·私下未提] {clean_anchor[:104]}"
+                else f"[{stamp}·私下未提] {_safe_clip_zh(clean_anchor, 110)}"
             )
             # Deduplicate near-identical concrete anchors in-place (prevents bookkeeper repeating
             # the same fact across consecutive turns with slightly different wording/timestamps).

@@ -1019,6 +1019,7 @@ class QQChannelPlugin:
                 logger.warning("Failed collecting user sticker: %s", exc)
 
         # 2. Emoji reaction (non-blocking; retcode==0 / status=="ok" counts as delivered)
+        delivered_react_emoji = ""
         if action.react_emoji and reply_to_platform_id:
             emoji_id = _resolve_reaction_emoji_id(action.react_emoji)
             if emoji_id:
@@ -1026,6 +1027,7 @@ class QQChannelPlugin:
                     resp = await target.react_with_emoji(reply_to_platform_id, emoji_id)
                     if _onebot_resp_ok(resp):
                         delivered.append(f"react:{emoji_id}")
+                        delivered_react_emoji = str(action.react_emoji).strip()
                 except Exception as exc:
                     logger.warning("Emoji reaction failed (non-blocking): %s", exc)
 
@@ -1075,7 +1077,10 @@ class QQChannelPlugin:
                 logger.warning("send_poke failed: %s", exc)
 
         # 5. Text bubbles with factual BV-URL grounding guard, realistic pacing, & 90s exact-duplicate guard
-        emit_at = max(now_local, now_shanghai()) if self.pacing_enabled else now_local
+        # Only anchor emit_at to live wall-clock when `now_local` is within 120s of wall-clock
+        # (prevents simulated/backfilled clocks from time-traveling outbound timestamps into the future!).
+        is_live_clock = self.pacing_enabled and abs((now_shanghai() - now_local).total_seconds()) <= 120.0
+        emit_at = max(now_local, now_shanghai()) if is_live_clock else now_local
         raw_clean = [str(m).strip() for m in (action.messages or []) if str(m).strip()]
         # Factual transport guard: prevent sending fabricated placeholder Bilibili BV URLs
         # (e.g. classic LLM hallucination BV1xx411c7mR) that never appeared in any grounded source.
@@ -1140,199 +1145,226 @@ class QQChannelPlugin:
                 int(getattr(action, "reply_to_bubble_index", 0) or 0),
             ),
         )
-        if clean_messages:
-            if len(clean_messages) > 1:
-                eff_energy = (
-                    float(energy_level_override)
-                    if energy_level_override is not None
-                    else (float(getattr(embodied, "energy_level", 0.78)) if embodied is not None else 0.78)
-                )
-                cadence_profile, raw_delays = _compute_bubble_cadence_delays(
-                    clean_messages,
-                    plan_id=f"{now_local.isoformat()}:{len(clean_messages)}",
-                    energy_level=eff_energy,
-                )
-                self.last_bubble_cadence = cadence_profile
-                delays = raw_delays if self.pacing_enabled else [0.0] * len(clean_messages)
-            else:
-                delays = [0.0] * len(clean_messages)
+        outbound_row_persisted = False
+        try:
+            if clean_messages:
+                if len(clean_messages) > 1:
+                    eff_energy = (
+                        float(energy_level_override)
+                        if energy_level_override is not None
+                        else (float(getattr(embodied, "energy_level", 0.78)) if embodied is not None else 0.78)
+                    )
+                    cadence_profile, raw_delays = _compute_bubble_cadence_delays(
+                        clean_messages,
+                        plan_id=f"{now_local.isoformat()}:{len(clean_messages)}",
+                        energy_level=eff_energy,
+                    )
+                    self.last_bubble_cadence = cadence_profile
+                    delays = raw_delays if self.pacing_enabled else [0.0] * len(clean_messages)
+                else:
+                    delays = [0.0] * len(clean_messages)
 
-            for idx, bubble in enumerate(clean_messages):
-                if _is_preempted():
-                    preempted = True
-                    logger.info("Mid-burst preemption before bubble #%d; stopping stale bubbles", idx)
-                    break
-                delay = delays[idx]
-                if delay > 0:
-                    await asyncio.sleep(delay)
-                    emit_at = max(emit_at + timedelta(seconds=delay), now_shanghai())
+                for idx, bubble in enumerate(clean_messages):
                     if _is_preempted():
                         preempted = True
-                        logger.info("Mid-burst preemption after pacing wait before bubble #%d", idx)
+                        logger.info("Mid-burst preemption before bubble #%d; stopping stale bubbles", idx)
                         break
-                elif idx > 0:
-                    emit_at = emit_at + timedelta(milliseconds=100)
-                try:
-                    use_quote = quote_pid if (idx == quote_idx and quote_pid) else ""
-                    if use_quote:
-                        try:
-                            resp = await target.reply(content=bubble, reply_to_msg_id=use_quote)
-                            if isinstance(resp, dict) and resp and not _onebot_resp_ok(resp):
-                                logger.warning("Quoted reply rejected for %s; falling back to plain reply", use_quote)
+                    delay = delays[idx]
+                    if delay > 0:
+                        await asyncio.sleep(delay)
+                        emit_at = (
+                            max(emit_at + timedelta(seconds=delay), now_shanghai())
+                            if is_live_clock
+                            else emit_at + timedelta(seconds=delay)
+                        )
+                        if _is_preempted():
+                            preempted = True
+                            logger.info("Mid-burst preemption after pacing wait before bubble #%d", idx)
+                            break
+                    elif idx > 0:
+                        emit_at = emit_at + timedelta(milliseconds=100)
+                    try:
+                        use_quote = quote_pid if (idx == quote_idx and quote_pid) else ""
+                        if use_quote:
+                            try:
+                                resp = await target.reply(content=bubble, reply_to_msg_id=use_quote)
+                                if isinstance(resp, dict) and resp and not _onebot_resp_ok(resp):
+                                    logger.warning("Quoted reply rejected for %s; falling back to plain reply", use_quote)
+                                    use_quote = ""
+                                    resp = await target.reply(content=bubble)
+                            except TypeError:
                                 use_quote = ""
                                 resp = await target.reply(content=bubble)
-                        except TypeError:
-                            use_quote = ""
+                        else:
                             resp = await target.reply(content=bubble)
-                    else:
-                        resp = await target.reply(content=bubble)
-                    platform_id = _extract_platform_msg_id(resp)
+                        platform_id = _extract_platform_msg_id(resp)
+                        if is_live_clock:
+                            emit_at = max(emit_at, now_shanghai())
+                        self.store.add_message(
+                            ChatMessage(
+                                id=None,
+                                speaker="self",
+                                text=bubble,
+                                at=emit_at,
+                                modality="text",
+                                platform_msg_id=platform_id,
+                                reply_to_msg_id=use_quote,
+                            )
+                        )
+                        outbound_row_persisted = True
+                        delivered.append(f"message:{platform_id or idx}:{bubble[:32]}")
+                    except Exception as exc:
+                        logger.warning("Failed sending QQ bubble #%d: %s", idx, exc)
+
+            if preempted or _is_preempted():
+                # Counterpart interjected mid-delivery: drop trailing sticker/voice/photo/followups cleanly
+                return delivered
+
+            # 6. Sticker (meme vault image or qq-face:N; monotonic timestamp strictly AFTER text bubbles)
+            if action.sticker and str(action.sticker).strip():
+                if clean_messages:
                     if self.pacing_enabled:
-                        emit_at = max(emit_at, now_shanghai())
-                    self.store.add_message(
-                        ChatMessage(
-                            id=None,
-                            speaker="self",
-                            text=bubble,
-                            at=emit_at,
-                            modality="text",
-                            platform_msg_id=platform_id,
-                            reply_to_msg_id=use_quote,
-                        )
-                    )
-                    delivered.append(f"message:{platform_id or idx}:{bubble[:32]}")
-                except Exception as exc:
-                    logger.warning("Failed sending QQ bubble #%d: %s", idx, exc)
-
-        if preempted or _is_preempted():
-            # Counterpart interjected mid-delivery: drop trailing sticker/voice/photo/followups cleanly
-            return delivered
-
-        # 6. Sticker (meme vault image or qq-face:N; monotonic timestamp strictly AFTER text bubbles)
-        if action.sticker and str(action.sticker).strip():
-            if clean_messages:
-                if self.pacing_enabled:
-                    await asyncio.sleep(0.55)
-                    if _is_preempted():
-                        return delivered
-                    emit_at = max(emit_at + timedelta(milliseconds=550), now_shanghai())
-                else:
-                    emit_at = emit_at + timedelta(milliseconds=500)
-            raw_sticker = str(action.sticker).strip()
-            if raw_sticker.lower().startswith("qq-face:"):
-                face_id = raw_sticker.split(":", 1)[1].strip()
-                if face_id.isdigit():
-                    try:
-                        resp = await target.send_face(face_id)
-                        if _onebot_resp_ok(resp):
-                            platform_id = _extract_platform_msg_id(resp)
-                            self.store.add_message(
-                                ChatMessage(
-                                    id=None,
-                                    speaker="self",
-                                    text=f"[QQ表情:qq-face:{face_id}]",
-                                    at=emit_at,
-                                    modality="sticker",
-                                    platform_msg_id=platform_id,
-                                )
-                            )
-                            delivered.append(f"sticker:qq-face:{face_id}")
-                    except Exception as exc:
-                        logger.warning("send_face failed for %s: %s", raw_sticker, exc)
-            else:
-                resolved = self.media.resolve_sticker_entry(raw_sticker)
-                if resolved is not None:
-                    option_id, sticker_path = resolved
-                    try:
-                        resp = await target.send_image(sticker_path)
-                        if _onebot_resp_ok(resp):
-                            self.media.mark_sticker_used(option_id)
-                            platform_id = _extract_platform_msg_id(resp)
-                            self.store.add_message(
-                                ChatMessage(
-                                    id=None,
-                                    speaker="self",
-                                    text=f"[表情包:{option_id}]",
-                                    at=emit_at,
-                                    modality="sticker",
-                                    platform_msg_id=platform_id,
-                                )
-                            )
-                            delivered.append(f"sticker:{option_id}")
-                    except Exception as exc:
-                        logger.warning("send_image failed for sticker %s: %s", option_id, exc)
-                else:
-                    logger.warning("Sticker %r could not be resolved in sticker vault", raw_sticker)
-
-        # 7. Voice note (Doubao Seed-ICL 2.0 via MediaPlugin; never silent corruption)
-        if action.voice_text and str(action.voice_text).strip():
-            spoken = str(action.voice_text).strip()
-            audio_bytes = await self.media.synthesize_voice(spoken)
-            if audio_bytes:
-                try:
-                    resp = await target.send_voice(audio_bytes)
-                    if _onebot_resp_ok(resp):
-                        platform_id = _extract_platform_msg_id(resp)
+                        await asyncio.sleep(0.55)
+                        if _is_preempted():
+                            return delivered
                         emit_at = (
-                            max(emit_at + timedelta(milliseconds=200), now_shanghai())
-                            if self.pacing_enabled
-                            else emit_at + timedelta(milliseconds=200)
+                            max(emit_at + timedelta(milliseconds=550), now_shanghai())
+                            if is_live_clock
+                            else emit_at + timedelta(milliseconds=550)
                         )
-                        self.store.add_message(
-                            ChatMessage(
-                                id=None,
-                                speaker="self",
-                                text=f"[语音] {spoken}",
-                                at=emit_at,
-                                modality="voice",
-                                platform_msg_id=platform_id,
-                            )
-                        )
-                        delivered.append(f"voice:{platform_id or 'ok'}")
                     else:
-                        logger.warning("OneBot send_voice returned failure: %s", resp)
-                except Exception as exc:
-                    logger.warning("OneBot send_voice raised error: %s", exc)
-            else:
-                logger.warning("Voice delivery skipped cleanly because Doubao TTS failed for %r", spoken[:40])
+                        emit_at = emit_at + timedelta(milliseconds=500)
+                raw_sticker = str(action.sticker).strip()
+                if raw_sticker.lower().startswith("qq-face:"):
+                    face_id = raw_sticker.split(":", 1)[1].strip()
+                    if face_id.isdigit():
+                        try:
+                            resp = await target.send_face(face_id)
+                            if _onebot_resp_ok(resp):
+                                platform_id = _extract_platform_msg_id(resp)
+                                self.store.add_message(
+                                    ChatMessage(
+                                        id=None,
+                                        speaker="self",
+                                        text=f"[QQ表情:qq-face:{face_id}]",
+                                        at=emit_at,
+                                        modality="sticker",
+                                        platform_msg_id=platform_id,
+                                    )
+                                )
+                                outbound_row_persisted = True
+                                delivered.append(f"sticker:qq-face:{face_id}")
+                        except Exception as exc:
+                            logger.warning("send_face failed for %s: %s", raw_sticker, exc)
+                else:
+                    resolved = self.media.resolve_sticker_entry(raw_sticker)
+                    if resolved is not None:
+                        option_id, sticker_path = resolved
+                        try:
+                            resp = await target.send_image(sticker_path)
+                            if _onebot_resp_ok(resp):
+                                self.media.mark_sticker_used(option_id)
+                                platform_id = _extract_platform_msg_id(resp)
+                                self.store.add_message(
+                                    ChatMessage(
+                                        id=None,
+                                        speaker="self",
+                                        text=f"[表情包:{option_id}]",
+                                        at=emit_at,
+                                        modality="sticker",
+                                        platform_msg_id=platform_id,
+                                    )
+                                )
+                                outbound_row_persisted = True
+                                delivered.append(f"sticker:{option_id}")
+                        except Exception as exc:
+                            logger.warning("send_image failed for sticker %s: %s", option_id, exc)
+                    else:
+                        logger.warning("Sticker %r could not be resolved in sticker vault", raw_sticker)
 
-        # 8. Living photo rendering -> send_image
-        if action.photo_scene and str(action.photo_scene).strip():
-            scene = str(action.photo_scene).strip()
-            emb = embodied
-            if emb is None:
-                raw_emb = self.store.load_kv("embodied_state")
-                emb = EmbodiedState.from_dict(raw_emb) if isinstance(raw_emb, dict) else EmbodiedState()
-            photo_path = await self.media.render_living_photo(
-                scene,
-                appearance=emb.appearance,
-                weather=emb.weather,
-                co_presence=emb.co_presence,
-            )
-            if photo_path is not None and photo_path.is_file():
-                try:
-                    resp = await target.send_image(photo_path)
-                    if _onebot_resp_ok(resp):
-                        platform_id = _extract_platform_msg_id(resp)
-                        emit_at = (
-                            max(emit_at + timedelta(milliseconds=200), now_shanghai())
-                            if self.pacing_enabled
-                            else emit_at + timedelta(milliseconds=200)
-                        )
-                        self.store.add_message(
-                            ChatMessage(
-                                id=None,
-                                speaker="self",
-                                text=f"[发了一张照片：{scene[:60]}]",
-                                at=emit_at,
-                                modality="photo",
-                                platform_msg_id=platform_id,
-                                attachments=[{"kind": "photo", "path": str(photo_path)}],
+            # 7. Voice note (Doubao Seed-ICL 2.0 via MediaPlugin; never silent corruption)
+            if action.voice_text and str(action.voice_text).strip():
+                spoken = str(action.voice_text).strip()
+                audio_bytes = await self.media.synthesize_voice(spoken)
+                if audio_bytes:
+                    try:
+                        resp = await target.send_voice(audio_bytes)
+                        if _onebot_resp_ok(resp):
+                            platform_id = _extract_platform_msg_id(resp)
+                            emit_at = (
+                                max(emit_at + timedelta(milliseconds=200), now_shanghai())
+                                if is_live_clock
+                                else emit_at + timedelta(milliseconds=200)
                             )
-                        )
-                        delivered.append(f"photo:{photo_path.name}")
-                except Exception as exc:
-                    logger.warning("OneBot send_image failed for living photo %s: %s", photo_path, exc)
+                            self.store.add_message(
+                                ChatMessage(
+                                    id=None,
+                                    speaker="self",
+                                    text=f"[语音] {spoken}",
+                                    at=emit_at,
+                                    modality="voice",
+                                    platform_msg_id=platform_id,
+                                )
+                            )
+                            outbound_row_persisted = True
+                            delivered.append(f"voice:{platform_id or 'ok'}")
+                        else:
+                            logger.warning("OneBot send_voice returned failure: %s", resp)
+                    except Exception as exc:
+                        logger.warning("OneBot send_voice raised error: %s", exc)
+                else:
+                    logger.warning("Voice delivery skipped cleanly because Doubao TTS failed for %r", spoken[:40])
+
+            # 8. Living photo rendering -> send_image
+            if action.photo_scene and str(action.photo_scene).strip():
+                scene = str(action.photo_scene).strip()
+                emb = embodied
+                if emb is None:
+                    raw_emb = self.store.load_kv("embodied_state")
+                    emb = EmbodiedState.from_dict(raw_emb) if isinstance(raw_emb, dict) else EmbodiedState()
+                photo_path = await self.media.render_living_photo(
+                    scene,
+                    appearance=emb.appearance,
+                    weather=emb.weather,
+                    co_presence=emb.co_presence,
+                )
+                if photo_path is not None and photo_path.is_file():
+                    try:
+                        resp = await target.send_image(photo_path)
+                        if _onebot_resp_ok(resp):
+                            platform_id = _extract_platform_msg_id(resp)
+                            emit_at = (
+                                max(emit_at + timedelta(milliseconds=200), now_shanghai())
+                                if is_live_clock
+                                else emit_at + timedelta(milliseconds=200)
+                            )
+                            self.store.add_message(
+                                ChatMessage(
+                                    id=None,
+                                    speaker="self",
+                                    text=f"[发了一张照片：{scene[:60]}]",
+                                    at=emit_at,
+                                    modality="photo",
+                                    platform_msg_id=platform_id,
+                                    attachments=[{"kind": "photo", "path": str(photo_path)}],
+                                )
+                            )
+                            outbound_row_persisted = True
+                            delivered.append(f"photo:{photo_path.name}")
+                    except Exception as exc:
+                        logger.warning("OneBot send_image failed for living photo %s: %s", photo_path, exc)
+        finally:
+            if delivered_react_emoji and not outbound_row_persisted:
+                self.store.add_message(
+                    ChatMessage(
+                        id=None,
+                        speaker="self",
+                        text=f"[贴表情:{delivered_react_emoji}]",
+                        at=now_local,
+                        modality="react",
+                        reply_to_msg_id=reply_to_platform_id,
+                    )
+                )
 
         # 9. Deferred come_back wake
         if action.come_back_minutes is not None:

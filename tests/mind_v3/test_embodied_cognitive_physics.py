@@ -21,10 +21,14 @@ from typing import Any
 
 import pytest
 
-from companion_daemon.mind_v3.channel_qq import _compute_bubble_cadence_delays
+from companion_daemon.mind_v3.channel_qq import QQChannelPlugin, _compute_bubble_cadence_delays
 from companion_daemon.mind_v3.config import MindV3Config
+from companion_daemon.mind_v3.media_plugin import MediaPlugin
 from companion_daemon.mind_v3.memory_river import MemoryRiver
 from companion_daemon.mind_v3.mind_core import (
+    MindCore,
+    _anchor_relative_dates,
+    _safe_clip_zh,
     compute_stimulus_salience,
     parse_plain_tag_action,
 )
@@ -993,3 +997,225 @@ async def test_audit_r2_recall_anti_telepathy_negative_napcat_id_and_dual_quote(
         assert tripped_calm is False
     finally:
         await rt.aclose()
+
+
+@pytest.mark.asyncio
+async def test_72h_universal_infra_fixes_unread_burst_clock_date_anchor_cot_and_sleep(tmp_path: Path) -> None:
+    """Locks the 6 pure universal infrastructure/safety/cache fixes + adversarial boundary cases:
+    1) `_build_native_chat_history` preserves ALL trailing unread user buckets spaced >3m apart (even >20 rows!),
+       snaps cold-start existing DBs (>48 rows) & >40-row rollovers to the TRUE LIVE TAIL (never ancient rows 1..48),
+       and renders `[贴表情]`, `[表情包]` (meme + `qq-face:N`), and `[引用回复]` cleanly;
+    2) `deliver_action` with `pacing_enabled=True` on a simulated past clock (multi-bubble!) NEVER time-travels
+       `emit_at` to wall-clock `now_shanghai()`, and pure/whitespace-only `react_emoji` persists `modality='react'`;
+    3) Relative date anchoring (`明天` -> `明天（11-27）`) NEVER corrupts non-date Chinese compounds (`午后天气`,
+       `下课后天都黑了`, `然后天天`, `后天努力`, `清明天气`, `如今天气`), NEVER produces unclosed `（` on truncation,
+       and `prospective_countdown_cues` anchors ONLY cross-day records while treating shared & private cues equally;
+    4) `parse_plain_tag_action` rejects truncated CoT & paired `<think>...<说>...</说>...</think>` leaks,
+       strips stray `</think:HEX>`, and rescues clean trailing `<说>\n...\n</说>` blocks (even with everyday words
+       like `包在我身上` / `第一条地铁` after an earlier unclosed draft);
+    5) Sleep boundary reset clears overnight ephemeral `appearance` back to default & clears `sleep_started_at`.
+    """
+    store = MindV3Store(tmp_path / "audit72h.sqlite")
+    cfg = _make_config(tmp_path)
+    mem = MemoryRiver(cfg, store)
+    mind = MindCore(cfg, store, mem, _StubPlainLLM())
+
+    # 1a) 4 trailing unread user messages spaced 6 minutes apart + react/sticker/quote history rendering
+    t_base = _cst(2026, 11, 27, 13, 0)
+    store.add_message(ChatMessage(id=None, speaker="user", text="早安", at=_cst(2026, 11, 27, 8, 0), platform_msg_id="-1"))
+    store.add_message(ChatMessage(id=None, speaker="self", text="早呀", at=_cst(2026, 11, 27, 8, 5), platform_msg_id="10", reply_to_msg_id="-1"))
+    store.add_message(ChatMessage(id=None, speaker="self", text="[贴表情:笑哭]", at=_cst(2026, 11, 27, 8, 6), modality="react", reply_to_msg_id="-1"))
+    store.add_message(ChatMessage(id=None, speaker="self", text="[QQ表情:qq-face:178]", at=_cst(2026, 11, 27, 8, 7), modality="sticker", platform_msg_id="11"))
+    store.add_message(ChatMessage(id=None, speaker="self", text="[表情包:猫猫探头]", at=_cst(2026, 11, 27, 8, 8), modality="sticker", platform_msg_id="12"))
+    burst_specs = [
+        (_cst(2026, 11, 27, 13, 18), "食堂刷卡余额不足社死", "-2"),
+        (_cst(2026, 11, 27, 13, 24), "东门难喝冰美式叫啥", "-3"),
+        (_cst(2026, 11, 27, 13, 30), "刷到离谱猫视频", "-4"),
+        (_cst(2026, 11, 27, 13, 36), "我平时不吃葱还是不吃香菜", "-5"),
+    ]
+    for ts, txt, pid in burst_specs:
+        store.add_message(ChatMessage(id=None, speaker="user", text=txt, at=ts, platform_msg_id=pid))
+    hist, latest = mind._build_native_chat_history(now_cst=_cst(2026, 11, 27, 13, 45), is_inbound=True)
+    assert len(hist) == 2
+    assert "[引用回复] 早安｜早呀" in hist[1]["content"]
+    assert "[贴表情] 笑哭" in hist[1]["content"]
+    assert "[表情包] qq-face:178" in hist[1]["content"]
+    assert "[QQ表情:" not in hist[1]["content"]  # No broken unclosed bracket!
+    assert "[表情包] 猫猫探头" in hist[1]["content"]
+    for ts, txt, _ in burst_specs:
+        assert txt in latest, f"Silently dropped unread bucket: {txt}"
+        assert f"[{ts.strftime('%H:%M')}]" in latest
+
+    # 1b) Epoch-anchored chunking keeps history_messages[0] frozen across turns until >40 rows
+    first_turn_before = hist[0]["content"]
+    for i in range(10):
+        store.add_message(
+            ChatMessage(id=None, speaker="self", text=f"回{i}", at=t_base + timedelta(minutes=50 + i * 5), platform_msg_id=str(100 + i))
+        )
+        store.add_message(
+            ChatMessage(id=None, speaker="user", text=f"问{i}", at=t_base + timedelta(minutes=52 + i * 5), platform_msg_id=str(-100 - i))
+        )
+    hist_after, _ = mind._build_native_chat_history(now_cst=_cst(2026, 11, 27, 16, 0), is_inbound=True)
+    assert hist_after[0]["content"] == first_turn_before
+
+    # 1c) Cold-start existing DB (>48 rows, unset anchor) MUST snap to TRUE LIVE TAIL (zero ancient rows 1..48 bug!)
+    store_cold = MindV3Store(tmp_path / "cold60.sqlite")
+    mind_cold = MindCore(cfg, store_cold, MemoryRiver(cfg, store_cold), _StubPlainLLM())
+    t_cold = _cst(2026, 11, 27, 9, 0)
+    for i in range(30):
+        store_cold.add_message(ChatMessage(id=None, speaker="user", text=f"历史问{i}", at=t_cold + timedelta(minutes=i * 5), platform_msg_id=str(-1000 - i)))
+        store_cold.add_message(ChatMessage(id=None, speaker="self", text=f"历史答{i}", at=t_cold + timedelta(minutes=i * 5 + 1), platform_msg_id=str(1000 + i)))
+    store_cold.add_message(ChatMessage(id=None, speaker="user", text="最新现场消息999", at=t_cold + timedelta(minutes=200), platform_msg_id="-9999"))
+    hist_cold, latest_cold = mind_cold._build_native_chat_history(now_cst=t_cold + timedelta(minutes=201), is_inbound=True)
+    assert "最新现场消息999" in latest_cold
+    assert "历史问0" not in (hist_cold[0]["content"] if hist_cold else "")
+    assert int(store_cold.load_kv("native_history_anchor_id", 0) or 0) > 30
+
+    # 1d) >40-row rollover with 25 trailing unread user messages MUST preserve ALL 25 unread messages!
+    for u_i in range(25):
+        store_cold.add_message(
+            ChatMessage(id=None, speaker="user", text=f"连发未读第{u_i}条", at=t_cold + timedelta(minutes=205 + u_i * 4), platform_msg_id=str(-2000 - u_i))
+        )
+    _, latest_25 = mind_cold._build_native_chat_history(now_cst=t_cold + timedelta(minutes=350), is_inbound=True)
+    for u_i in range(25):
+        assert f"连发未读第{u_i}条" in latest_25
+    store_cold.close()
+
+    # 2) Simulated far-past clock with pacing_enabled=True & multi-bubble MUST NOT jump emit_at to wall-clock!
+    class _MiniTarget:
+        def __init__(self) -> None:
+            self._seq = 500
+
+        async def reply(self, content: str = "", reply_to_msg_id: str = "", **kw: Any) -> dict[str, Any]:
+            self._seq += 1
+            return {"status": "ok", "retcode": 0, "data": {"message_id": self._seq}}
+
+        async def react_with_emoji(self, msg_id: str, emoji_id: str) -> dict[str, Any]:
+            return {"status": "ok", "retcode": 0}
+
+    target = _MiniTarget()
+    qq = QQChannelPlugin(cfg, store, MediaPlugin(cfg, store), reply_target_factory=lambda: target, pacing_enabled=True)
+    sim_now = _cst(2025, 3, 15, 8, 45)  # Far from wall-clock!
+    await qq.deliver_action(MindAction(messages=["早，刚醒", "先去接杯水"]), now=sim_now)
+    own_pair = store.recent_own_messages(2)
+    assert len(own_pair) == 2
+    for om in own_pair:
+        assert abs((om.at.astimezone(SHANGHAI_TZ) - sim_now).total_seconds()) < 30.0
+    assert own_pair[1].at >= own_pair[0].at
+
+    # Pure / whitespace-only react_emoji persists modality='react' into history!
+    await qq.deliver_action(
+        MindAction(messages=["   "], react_emoji="笑哭"),
+        now=_cst(2025, 3, 15, 8, 47),
+        reply_to_platform_id="-5",
+    )
+    last_own = store.recent_own_messages(1)[-1]
+    assert last_own.modality == "react"
+    assert "笑哭" in last_own.text
+
+    # 3) Compound-safe relative date anchoring + bracket-safe clipping + cross-day-only prospective cues
+    ref_day = _cst(2026, 11, 26, 22, 30)
+    non_date_compounds = (
+        "下课后天都黑了",
+        "午后天气转晴",
+        "降温后天气变冷",
+        "然后天天去图书馆",
+        "以后天天早睡",
+        "雨后天晴",
+        "清明天气很好",
+        "如今天气变冷了",
+        "古今天下",
+        "后天性近视",
+        "后天努力比先天重要",
+        "今天天气真好",
+        "洗完澡后天冷了",
+        "出门后天暗了",
+    )
+    for phrase in non_date_compounds:
+        assert _anchor_relative_dates(phrase, ref_day) == phrase, f"Corrupted compound: {phrase}"
+
+    assert _anchor_relative_dates("约好明天下午三点开会", ref_day) == "约好明天（11-27）下午三点开会"
+    assert _anchor_relative_dates("他说明天下午三点一起核对比赛报名表", ref_day) == "他说明天（11-27）下午三点一起核对比赛报名表"
+    assert _anchor_relative_dates("周祺说明晚去吃黄鱼面", ref_day) == "周祺说明晚（11-27）去吃黄鱼面"
+    assert _anchor_relative_dates("导员说明早九点交材料", ref_day) == "导员说明早（11-27）九点交材料"
+    assert _anchor_relative_dates("报名表明天截止", ref_day) == "报名表明天（11-27）截止"
+    assert _anchor_relative_dates("学生证明天去领", ref_day) == "学生证明天（11-27）去领"
+    assert _anchor_relative_dates("帮我查明天车票", ref_day) == "帮我查明天（11-27）车票"
+    assert _anchor_relative_dates("小林明天生日", ref_day) == "小林明天（11-27）生日"
+    assert _anchor_relative_dates("今天生病了没去上课", ref_day) == "今天（11-26）生病了没去上课"
+    assert _anchor_relative_dates("今天下午三点去图书馆", ref_day) == "今天（11-26）下午三点去图书馆"
+    assert _anchor_relative_dates("明天晴天就去公园", ref_day) == "明天（11-27）晴天就去公园"
+    assert _anchor_relative_dates("约好后天下午去书店", ref_day) == "约好后天（11-28）下午去书店"
+    assert _anchor_relative_dates("大后天交论文初稿", ref_day) == "大后天（11-29）交论文初稿"
+    assert _anchor_relative_dates("今天晚上聚餐", ref_day) == "今天（11-26）晚上聚餐"
+    # Bracket-safe clipping NEVER leaves unclosed `（`
+    clipped = _safe_clip_zh("约好明天（11-27）下午三点", 7)
+    assert "（" not in clipped and clipped == "约好明天"
+
+    await mind._apply_notebook_update(
+        MindAction(
+            messages=["记着呢"],
+            notebook_update={
+                "new_concrete_anchor": "约好明天下午三点一起核对比赛报名表",
+                "add_lingering_thought": "明天下午得记得核对报名表",
+            },
+        ),
+        now_cst=ref_day,
+        wakeup_kind="inbound_qq",
+    )
+    assert any("明天（11-27）" in a for a in mind.notebook.concrete_anchors)
+    assert any("明天（11-27）" in t for t in mind.notebook.lingering_thoughts)
+
+    await mem.add_episodic(
+        kind="self_event",
+        text="明天傍晚六点半把图书馆书续借",
+        occurred_at=_cst(2026, 11, 26, 20, 0),
+        known_by={"self"},
+        prospective_at=_cst(2026, 11, 27, 18, 30),
+        embed=False,
+    )
+    # Same calendar day: NO redundant double-anchoring!
+    cues_same_day = mem.prospective_countdown_cues(_cst(2026, 11, 26, 22, 0))
+    assert any("图书馆" in c and "实为" not in c and "私下安排" in c for c in cues_same_day)
+    # Next calendar day: cross-day anchor attached cleanly, shared & private treated equally!
+    cues_next_day = mem.prospective_countdown_cues(_cst(2026, 11, 27, 13, 30))
+    assert any("图书馆" in c and "实为今天11-27" in c and "私下安排" in c for c in cues_next_day)
+
+    # 4) Parser anti-leak (truncated CoT + paired <think> in content + orphan </think:HEX>) AND valid rescue
+    cot_leak_act, cot_ok = parse_plain_tag_action(
+        "",
+        reasoning="用户发来哈哈。但协议说“每条气泡各占一行包在 <说> 和 </说> 之间”，第一条气泡写啥好呢",
+    )
+    assert cot_ok is False and cot_leak_act.messages == []
+    paired_leak_act, paired_ok = parse_plain_tag_action(
+        "<think>协议说包在 <说> 和 </说> 之间</think>\n<想>正常回就行</想>\n<说>\n好的呀\n</说>"
+    )
+    assert paired_ok is True and paired_leak_act.messages == ["好的呀"]
+    hex_act, hex_ok = parse_plain_tag_action(
+        "<想>笑一下就够了。</think:6124c78e></想>\n<说>\n知道就好\n</说>"
+    )
+    assert hex_ok is True and "think:6124" not in hex_act.inner_thought and hex_act.messages == ["知道就好"]
+    # Valid trailing rescue in `reasoning` (even after an earlier unclosed draft and containing everyday words!)
+    rescue_act, rescue_ok = parse_plain_tag_action(
+        "",
+        reasoning="先起个头 <说>\n算了重写\n<说>\n包在我身上\n第一条地铁发车了\n</说>",
+    )
+    assert rescue_ok is True and rescue_act.messages == ["包在我身上", "第一条地铁发车了"]
+
+    # 5) Sleep boundary reset clears overnight ephemeral appearance & stale sleep_started_at!
+    we_sleep = WorldEngine(cfg, store, _StubPlainLLM())
+    meta0 = we_sleep._load_meta()
+    meta0["sleep_started_at"] = _cst(2026, 11, 27, 1, 30).isoformat()
+    we_sleep._save_meta(meta0, at=_cst(2026, 11, 27, 1, 30))
+    we_sleep.save_embodied(
+        EmbodiedState(
+            asleep=True,
+            appearance="刚洗完澡，头发半湿，肩上搭着毛巾",
+            updated_at=_cst(2026, 11, 27, 2, 0),
+        )
+    )
+    woke_e = we_sleep.reset_affect_on_sleep(now=_cst(2026, 11, 27, 8, 35), slept_hours=6.5, save=True)
+    assert "半湿" not in woke_e.appearance
+    assert woke_e.appearance == EmbodiedState().appearance
+    assert "sleep_started_at" not in we_sleep._load_meta()
+    store.close()

@@ -792,12 +792,18 @@ class WorldEngine:
         )
         e.activity_absorption = 0.18
         e.physical_friction = ""
+        # Reset ephemeral overnight appearance (e.g. wet hair after last night's shower) on wake!
+        e.appearance = EmbodiedState().appearance
         e.physical_feel = (
             "刚睡醒，精神还不错" if e.slept_well else "睡得有点短，还有点犯困"
         )
         e.updated_at = local
         if save:
             self.save_embodied(e)
+            meta = self._load_meta()
+            meta.pop("sleep_started_at", None)
+            meta["last_woke_up_at"] = local.isoformat()
+            self._save_meta(meta, at=local)
         return e
 
     # -------------------- Character Self-Agency (Mind -> World) --------------------

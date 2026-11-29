@@ -164,6 +164,17 @@ def _format_hm_duration(total_minutes: int) -> str:
     return f"{h} 小时 {m} 分钟"
 
 
+_STALE_REL_DATE_RE = re.compile(
+    r"(?:"
+    r"大后天"
+    r"|明早|明晚|明日|今早|今晚|后早|后晚"
+    r"|(?<![如古当现])今天(?!气|天气)"
+    r"|(?<!清)明天(?!气|天气)"
+    r"|(?<![大然以之午雨饭课温学完先后])后天(?![气天黑亮暗晴冷热暖色变性然赋]|努力|培养|养成|形成|习得|(?:都|快|已|已经)[黑亮暗冷热])"
+    r")"
+)
+
+
 def _daypart_zh_mem(hour: int) -> str:
     if 0 <= hour < 5:
         return "凌晨"
@@ -1067,10 +1078,18 @@ class MemoryRiver:
                 day_lbl = "昨天"
             else:
                 day_lbl = target.strftime("%m月%d日")
+            cal_md = target.strftime("%m-%d")
             priv_tag = "" if "user" in rec.known_by else "（私下安排，对方按理不知情）"
             now_dp = _daypart_zh_mem(now_cst.hour)
 
             delta_min = int(round(delta_sec / 60.0))
+            # Only append calendar anchor when the record was written on a DIFFERENT calendar day
+            # (so relative words like "明天" have actually shifted across days) and guard non-date compounds.
+            occ_cst = to_shanghai(rec.occurred_at)
+            rec_body = rec.text
+            if (occ_cst is None or occ_cst.date() != now_cst.date()) and _STALE_REL_DATE_RE.search(rec_body):
+                rec_body = f"{rec_body}（实为{day_lbl}{cal_md}{dp}）"
+
             if delta_min > 0:
                 if delta_min <= 25:
                     win = f"还没开始｜马上快到点了（{day_lbl}{dp}）"
@@ -1086,13 +1105,13 @@ class MemoryRiver:
                     win = f"还没开始｜好像是明天{dp}"
                 else:
                     win = f"还没开始｜大概在{day_lbl}{dp}"
-                cues.append(f"[{win}]{priv_tag} {rec.text}")
+                cues.append(f"[{win}]{priv_tag} {rec_body}")
             elif delta_min >= -10:
-                cues.append(f"[就是现在左右（原定{day_lbl}{dp}）]{priv_tag} {rec.text}")
+                cues.append(f"[就是现在左右（原定{day_lbl}{dp}）]{priv_tag} {rec_body}")
             elif delta_min >= -90:
-                cues.append(f"[原定时间刚过去没多久（{day_lbl}{dp}）]{priv_tag} {rec.text}")
+                cues.append(f"[原定时间刚过去没多久（{day_lbl}{dp}）]{priv_tag} {rec_body}")
             else:
-                cues.append(f"[原定时间已经过去一阵子了（{day_lbl}{dp}）]{priv_tag} {rec.text}")
+                cues.append(f"[原定时间已经过去一阵子了（{day_lbl}{dp}）]{priv_tag} {rec_body}")
         return cues
 
     def detect_prior_knowledge_mismatch(self, user_text: str) -> str | None:

@@ -35,7 +35,7 @@ class ChatMessage:
     speaker: str  # "user" | "self"
     text: str
     at: datetime
-    modality: str = "text"  # "text" | "image" | "sticker" | "voice" | "photo" | "reaction" | "poke"
+    modality: str = "text"  # "text" | "image" | "sticker" | "voice" | "photo" | "react" | "poke"
     platform_msg_id: str = ""
     recalled: bool = False
     seen_before_recall: bool = True
