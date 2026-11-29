@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
+import math
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -89,6 +90,13 @@ class EmbodiedState:
     weather: str = "上海多云，14°C"
     co_presence: str = "室友周祺也在宿舍各自忙各自的"
     updated_at: datetime | None = None
+    # Universal sub-personal biological/autonomic physics (100% stimulus-agnostic, 0 vice-brain!)
+    energy_level: float = 0.78          # Borbély two-process physiological energy [0.05, 1.0]
+    sleep_debt_hours: float = 0.0       # Cumulative sleep debt hours [0.0, 12.0]
+    core_affect_valence: float = 0.0    # Zillmann/Russell slow-decay core affect valence [-1.0, 1.0]
+    core_affect_arousal: float = 0.0    # Autonomic residual arousal [0.0, 1.0]
+    affect_updated_at: datetime | None = None
+    activity_absorption: float = 0.10   # Objective physical sensory resistance R in [0.0, 1.0]
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -103,22 +111,47 @@ class EmbodiedState:
             "weather": self.weather,
             "co_presence": self.co_presence,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+            "energy_level": round(float(self.energy_level), 4),
+            "sleep_debt_hours": round(float(self.sleep_debt_hours), 3),
+            "core_affect_valence": round(float(self.core_affect_valence), 4),
+            "core_affect_arousal": round(float(self.core_affect_arousal), 4),
+            "affect_updated_at": self.affect_updated_at.isoformat() if self.affect_updated_at else None,
+            "activity_absorption": round(float(self.activity_absorption), 4),
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "EmbodiedState":
+        def _clamp(val: Any, lo: float, hi: float, default: float) -> float:
+            if val is None or isinstance(val, bool):
+                return default
+            try:
+                f = float(val)
+            except (TypeError, ValueError):
+                return default
+            if not math.isfinite(f):
+                return default
+            return max(lo, min(hi, f))
+
+        asleep_flag = bool(data.get("asleep", False))
+        default_abs = 1.0 if asleep_flag else 0.10
         return cls(
             location=str(data.get("location") or "华东师大宿舍"),
             current_activity=str(data.get("current_activity") or "空闲休息"),
             physical_friction=str(data.get("physical_friction") or ""),
             appearance=str(data.get("appearance") or "穿干净舒服的日常卫衣"),
             physical_feel=str(data.get("physical_feel") or "精力正常"),
-            awake_hours=float(data.get("awake_hours") or 4.0),
-            asleep=bool(data.get("asleep", False)),
+            awake_hours=_clamp(data.get("awake_hours"), 0.0, 24.0, 4.0),
+            asleep=asleep_flag,
             slept_well=bool(data.get("slept_well", True)),
             weather=str(data.get("weather") or "上海多云，14°C"),
             co_presence=str(data.get("co_presence") or ""),
             updated_at=to_shanghai(data.get("updated_at")),
+            energy_level=_clamp(data.get("energy_level"), 0.05, 1.0, 0.78),
+            sleep_debt_hours=_clamp(data.get("sleep_debt_hours"), 0.0, 12.0, 0.0),
+            core_affect_valence=_clamp(data.get("core_affect_valence"), -1.0, 1.0, 0.0),
+            core_affect_arousal=_clamp(data.get("core_affect_arousal"), 0.0, 1.0, 0.0),
+            affect_updated_at=to_shanghai(data.get("affect_updated_at")),
+            activity_absorption=_clamp(data.get("activity_absorption"), 0.0, 1.0, default_abs),
         )
 
 
@@ -201,6 +234,10 @@ class MindAction:
     micro_followup: str | None = None
     micro_followup_seconds: int | None = None
     aftermath_seconds: int | None = None
+    continue_seconds: int | None = None
+    continue_note: str | None = None
+    reply_to_snippet: str | None = None
+    reply_to_bubble_index: int = 0
     collect_sticker_note: str | None = None
     life_intention: str | None = None
     notebook_update: dict[str, Any] = field(default_factory=dict)

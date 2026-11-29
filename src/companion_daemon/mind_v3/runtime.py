@@ -34,7 +34,8 @@ from .interactions import (
     update_interaction,
 )
 from .media_plugin import MediaPlugin
-from .memory_river import _cjk_bigrams, infer_active_affect_dims
+from .memory_river import _cjk_bigrams, extract_prospective_datetime, infer_active_affect_dims
+from .mind_core import compute_stimulus_salience
 from .models import (
     SHANGHAI_TZ,
     ChatMessage,
@@ -180,9 +181,11 @@ class MindV3Runtime:
 
         self._turn_lock = asyncio.Lock()
         self._bookkeep_lock = asyncio.Lock()
+        self._sensory_lock = asyncio.Lock()
         self._pending_bookkeep_turns: list[dict[str, Any]] = []
         self._bookkeep_timer_task: asyncio.Task[None] | None = None
         self._ingress_buffer: list[ChatMessage] = []
+        self._pending_sensory_wait_minutes: float = 0.0
         self._ingress_epoch: int = 0
         self._coalesce_task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
@@ -223,6 +226,141 @@ class MindV3Runtime:
         )
         self.store.save_kv("recent_turn_studio", items[-40:], at=at)
 
+    def _live_physiology(self, now: datetime) -> dict[str, float | bool]:
+        if hasattr(self.world, "live_physiology_snapshot"):
+            try:
+                return dict(self.world.live_physiology_snapshot(now))
+            except Exception:
+                pass
+        emb = self.world.load_embodied()
+        return {
+            "asleep": bool(getattr(emb, "asleep", False)),
+            "awake_hours": float(getattr(emb, "awake_hours", 4.0)),
+            "sleep_debt_hours": float(getattr(emb, "sleep_debt_hours", 0.0)),
+            "energy_level": float(getattr(emb, "energy_level", 0.78)),
+            "core_affect_valence": float(getattr(emb, "core_affect_valence", 0.0)),
+            "core_affect_arousal": float(getattr(emb, "core_affect_arousal", 0.0)),
+            "activity_absorption": float(getattr(emb, "activity_absorption", 0.10)),
+        }
+
+    def _last_self_reply_at(self) -> datetime | None:
+        own = self.store.recent_own_messages(1)
+        msg_at = to_shanghai(own[-1].at) if own else None
+        kv_at = to_shanghai(self.store.load_kv("last_phone_interaction_at"))
+        if msg_at is not None and kv_at is not None:
+            return msg_at if msg_at >= kv_at else kv_at
+        return msg_at or kv_at
+
+    def _record_phone_interaction(self, at: datetime) -> None:
+        self.store.save_kv("last_phone_interaction_at", at.astimezone(SHANGHAI_TZ).isoformat(), at=at)
+
+    def _load_sensory_inbox(self) -> list[dict[str, Any]]:
+        raw = self.store.load_kv("pending_sensory_inbox")
+        if isinstance(raw, list):
+            return [dict(x) for x in raw if isinstance(x, dict) and x.get("id")]
+        return []
+
+    def _save_sensory_inbox(self, items: list[dict[str, Any]], *, at: datetime) -> None:
+        self.store.save_kv("pending_sensory_inbox", items[-200:], at=at)
+
+    def _resolve_sensory_messages(self, items: list[dict[str, Any]]) -> list[ChatMessage]:
+        wanted_ids = {int(it["id"]) for it in items if it.get("id") is not None}
+        if not wanted_ids:
+            return []
+        last_seen = int(self.store.load_kv("last_processed_user_msg_id", 0) or 0)
+        if hasattr(self.store, "messages_by_ids"):
+            rows = self.store.messages_by_ids(wanted_ids)
+        else:
+            rows = self.store.recent_messages(limit=250)
+        out = [
+            m
+            for m in rows
+            if m.id is not None
+            and m.id in wanted_ids
+            and m.id > last_seen
+            and not (m.recalled and not m.seen_before_recall)
+        ]
+        out.sort(key=lambda m: (m.at, m.id or 0))
+        return out
+
+    async def poll_sensory_inbox(
+        self,
+        *,
+        now: datetime | None = None,
+        rng_sample: float | None = None,
+        step_seconds: float = 5.0,
+    ) -> MindAction | None:
+        """Evaluate continuous physical sensory-arrival pressure on unread phone notifications."""
+        turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        async with self._sensory_lock:
+            pending = self._load_sensory_inbox()
+            if not pending:
+                return None
+            # Prune any items already recalled unseen before evaluating penetration pressure!
+            visible_msgs = self._resolve_sensory_messages(pending)
+            visible_id_set = {m.id for m in visible_msgs if m.id is not None}
+            cleaned_pending = [it for it in pending if int(it["id"]) in visible_id_set]
+            if len(cleaned_pending) != len(pending):
+                self._save_sensory_inbox(cleaned_pending, at=turn_now)
+            if not cleaned_pending:
+                return None
+
+            phys = self._live_physiology(turn_now)
+            dec = self.governor.evaluate_sensory_arrival(
+                now=turn_now,
+                activity_absorption=float(phys["activity_absorption"]),
+                asleep=bool(phys["asleep"]),
+                pending_items=cleaned_pending,
+                last_self_reply_at=self._last_self_reply_at(),
+                step_seconds=step_seconds,
+                rng_sample=rng_sample,
+            )
+            if not dec.deliver_now:
+                return None
+            popped_items = list(cleaned_pending)
+            popped_ids = {int(it["id"]) for it in popped_items}
+            remaining = [it for it in self._load_sensory_inbox() if int(it["id"]) not in popped_ids]
+            self._save_sensory_inbox(remaining, at=turn_now)
+            wait_min = dec.oldest_wait_minutes
+
+        if not visible_msgs:
+            return None
+
+        # Only fire conscious-perception side effects at the exact moment messages enter awareness!
+        self._ingress_epoch += 1
+        self.store.cancel_pending_micro_followups()
+        self.governor.absorb_stale_pending_wakes()
+        self.governor.on_inbound_message(turn_now)
+        try:
+            action = await self.handle_inbound_burst(
+                visible_msgs,
+                now=turn_now,
+                sensory_wait_minutes=wait_min,
+            )
+        except Exception:
+            # Restore unprocessed items so crash/network error NEVER silently drops overnight messages!
+            last_seen = int(self.store.load_kv("last_processed_user_msg_id", 0) or 0)
+            unproc = [it for it in popped_items if int(it["id"]) > last_seen]
+            if unproc:
+                async with self._sensory_lock:
+                    cur = self._load_sensory_inbox()
+                    cur_ids = {int(it["id"]) for it in cur}
+                    merged = [*unproc, *[it for it in cur if int(it["id"]) not in {int(u["id"]) for u in unproc}]]
+                    if cur_ids != {int(it["id"]) for it in merged}:
+                        self._save_sensory_inbox(merged, at=turn_now)
+            raise
+        # If aborted mid-flight by preemption before marking processed, restore any still-unprocessed IDs!
+        last_seen_after = int(self.store.load_kv("last_processed_user_msg_id", 0) or 0)
+        still_unproc = [it for it in popped_items if int(it["id"]) > last_seen_after]
+        if still_unproc:
+            async with self._sensory_lock:
+                cur = self._load_sensory_inbox()
+                cur_ids = {int(it["id"]) for it in cur}
+                to_restore = [it for it in still_unproc if int(it["id"]) not in cur_ids]
+                if to_restore:
+                    self._save_sensory_inbox([*to_restore, *cur], at=turn_now)
+        return action
+
     # -------------------- OneBot Event Ingress & Coalescing --------------------
     async def ingest_onebot_event(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Accept a raw OneBot webhook payload without blocking the HTTP response on LLM turns."""
@@ -239,6 +377,17 @@ class MindV3Runtime:
                     if buffered.platform_msg_id == recalled_pid:
                         buffered.recalled = True
                         buffered.seen_before_recall = seen
+                if not seen:
+                    async with self._sensory_lock:
+                        pending = self._load_sensory_inbox()
+                        if pending:
+                            kept = [
+                                it
+                                for it in pending
+                                if str(it.get("platform_msg_id") or "") != recalled_pid
+                            ]
+                            if len(kept) != len(pending):
+                                self._save_sensory_inbox(kept, at=now_shanghai())
             return {
                 "accepted": True,
                 "kind": "friend_recall",
@@ -251,12 +400,59 @@ class MindV3Runtime:
             if msg.platform_msg_id and self.store.message_exists_by_platform_id(msg.platform_msg_id):
                 return {"accepted": False, "reason": "duplicate", "platform_msg_id": msg.platform_msg_id}
 
-            # User interjected: bump ingress epoch (preempts in-flight stale turns/bubbles) & cancel pending wakes.
+            self.store.add_message(msg)
+
+            # Continuous physical sensory-arrival physics (live pacing mode only; ZERO mood/relationship bias!)
+            # Checked BEFORE firing conscious side-effects so deferred unread messages NEVER preempt or leak!
+            if self.qq.pacing_enabled:
+                async with self._sensory_lock:
+                    raw_pending = self._load_sensory_inbox()
+                    # Prune any already-processed or unseen-recalled stale items BEFORE computing wait/pressure!
+                    prior_msgs = self._resolve_sensory_messages(raw_pending) if raw_pending else []
+                    valid_prior_ids = {m.id for m in prior_msgs if m.id is not None}
+                    pending = [it for it in raw_pending if int(it["id"]) in valid_prior_ids]
+                    entry = {
+                        "id": msg.id,
+                        "platform_msg_id": msg.platform_msg_id,
+                        "at": msg.at.astimezone(SHANGHAI_TZ).isoformat(),
+                        "modality": msg.modality,
+                    }
+                    combined = [*pending, entry]
+                    phys = self._live_physiology(msg.at)
+                    dec = self.governor.evaluate_sensory_arrival(
+                        now=msg.at,
+                        activity_absorption=float(phys["activity_absorption"]),
+                        asleep=bool(phys["asleep"]),
+                        pending_items=combined,
+                        last_self_reply_at=self._last_self_reply_at(),
+                        step_seconds=5.0,
+                    )
+                    if not dec.deliver_now:
+                        self._save_sensory_inbox(combined, at=msg.at)
+                        return {
+                            "accepted": True,
+                            "kind": kind,
+                            "message_id": msg.id,
+                            "platform_msg_id": msg.platform_msg_id,
+                            "sensory_deferred": dec.reason,
+                        }
+                    if prior_msgs:
+                        seen_buf_ids = {m.id for m in self._ingress_buffer if m.id is not None}
+                        for pm in prior_msgs:
+                            if pm.id not in seen_buf_ids:
+                                self._ingress_buffer.append(pm)
+                                seen_buf_ids.add(pm.id)
+                        self._pending_sensory_wait_minutes = max(
+                            self._pending_sensory_wait_minutes, dec.oldest_wait_minutes
+                        )
+                    if raw_pending:
+                        self._save_sensory_inbox([], at=msg.at)
+
+            # Message has consciously reached her phone screen: now bump epoch & cancel stale wakes!
             self._ingress_epoch += 1
             self.store.cancel_pending_micro_followups()
             self.governor.absorb_stale_pending_wakes()
             self.governor.on_inbound_message(msg.at)
-            self.store.add_message(msg)
 
             bvids = parsed.get("bilibili_bvids") or []
             if bvids:
@@ -303,9 +499,11 @@ class MindV3Runtime:
                 await asyncio.sleep(delay)
             burst = list(self._ingress_buffer)
             self._ingress_buffer.clear()
+            wait_min = self._pending_sensory_wait_minutes
+            self._pending_sensory_wait_minutes = 0.0
             if not burst:
                 return
-            await self.handle_inbound_burst(burst)
+            await self.handle_inbound_burst(burst, sensory_wait_minutes=wait_min)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -321,9 +519,11 @@ class MindV3Runtime:
                 pass
         burst = list(self._ingress_buffer)
         self._ingress_buffer.clear()
+        wait_min = self._pending_sensory_wait_minutes
+        self._pending_sensory_wait_minutes = 0.0
         if not burst:
             return None
-        return await self.handle_inbound_burst(burst)
+        return await self.handle_inbound_burst(burst, sensory_wait_minutes=wait_min)
 
     # -------------------- Core Inbound / Check-in / Wake Handlers --------------------
     async def handle_inbound_burst(
@@ -332,6 +532,7 @@ class MindV3Runtime:
         *,
         now: datetime | None = None,
         image_data_urls: list[str] | None = None,
+        sensory_wait_minutes: float = 0.0,
     ) -> MindAction:
         """Process a coalesced burst of inbound user messages into a single MindCore turn."""
         if not messages:
@@ -344,9 +545,19 @@ class MindV3Runtime:
             self.store.cancel_pending_micro_followups()
             self.governor.absorb_stale_pending_wakes()
             self.governor.on_inbound_message(turn_now)
+            prev_seen_id_start = int(self.store.load_kv("last_processed_user_msg_id", 0) or 0)
+            fresh_messages: list[ChatMessage] = []
             for m in messages:
                 if m.id is None:
                     self.store.add_message(m)
+                if m.recalled and not m.seen_before_recall:
+                    continue
+                if m.id is not None and m.id <= prev_seen_id_start:
+                    continue
+                fresh_messages.append(m)
+            if not fresh_messages:
+                return MindAction()
+            messages = fresh_messages
 
             # Prepare native multimodal image data URLs (zero vision approval detour!).
             resolved_images: list[str] = [u for u in (image_data_urls or []) if u]
@@ -444,16 +655,70 @@ class MindV3Runtime:
                 for m in messages
                 if m.text and not (m.recalled and not m.seen_before_recall)
             ).strip()
-            try:
-                world_block = self.world.render_present_world(
-                    turn_now,
-                    compact_inbound=True,
-                    query_hint=query_hint,
-                )
-            except TypeError:
-                world_block = self.world.render_present_world(turn_now)
+            phys = self._live_physiology(turn_now)
+            prospective_cues = (
+                self.memory.prospective_countdown_cues(turn_now)
+                if hasattr(self.memory, "prospective_countdown_cues")
+                else []
+            )
+            nb_live = self.store.load_notebook()
+            open_arc_sums = [e.summary for e in self.store.open_causal_events(limit=6)]
+            recent_chain_msgs = self.store.recent_messages(limit=12)
+            chain_texts = [
+                m.text.strip()
+                for m in recent_chain_msgs
+                if m.modality in {"text", "voice"}
+                and not (m.recalled and not m.seen_before_recall)
+                and m.text.strip()
+                and 0.0 <= (turn_now - m.at.astimezone(SHANGHAI_TZ)).total_seconds() <= 1500.0
+            ]
+            _acute_dims = {"hurt", "sadness", "loneliness", "anger", "resentment", "anxiety"}
+            live_affect_dims = infer_active_affect_dims(nb_live.current_mood, nb_live.dominant_tide)
+            has_acute_aff = any(d in _acute_dims for d in live_affect_dims)
+            inbound_gap_h = (
+                self.mind._compute_silence_gap_hours(turn_now, is_inbound=True)
+                if hasattr(self.mind, "_compute_silence_gap_hours")
+                else self._silence_gap_hours(turn_now)
+            )
+            phasic_jolt, _van_reason = compute_stimulus_salience(
+                query_hint,
+                prospective_cues=prospective_cues,
+                concrete_anchors=nb_live.concrete_anchors,
+                open_causal_summaries=open_arc_sums,
+                chain_texts=chain_texts,
+                burst_count=len(messages),
+                wakeup_kind="inbound_qq",
+                has_dominant_tide=bool((nb_live.dominant_tide or "").strip()),
+                has_active_affect=has_acute_aff,
+                silence_gap_hours=inbound_gap_h,
+            )
+            rpw_params = inspect.signature(self.world.render_present_world).parameters
+            rpw_kw: dict[str, Any] = {}
+            if "compact_inbound" in rpw_params:
+                rpw_kw["compact_inbound"] = True
+            if "query_hint" in rpw_params:
+                rpw_kw["query_hint"] = query_hint
+            if "phasic_jolt" in rpw_params:
+                rpw_kw["phasic_jolt"] = phasic_jolt
+            world_block = self.world.render_present_world(turn_now, **rpw_kw)
             qq_feed_block = self.qq.render_sensory_feed(turn_now, is_inbound=True)
+            sensory_arrival_note = ""
+            if sensory_wait_minutes >= 2.0:
+                w_mins = max(2, int(round(sensory_wait_minutes)))
+                w_span = f"约 {w_mins // 60} 小时" if w_mins >= 90 else f"约 {w_mins} 分钟"
+                sensory_arrival_note = f"（刚腾出手或醒来拿起手机，看到 {w_span} 前发来的未读消息）"
             prev_inner_thread = self.store.load_kv("active_inner_thread")
+
+            think_params = inspect.signature(self.mind.think).parameters
+            think_extra: dict[str, Any] = {}
+            if "energy_level" in think_params:
+                think_extra["energy_level"] = float(phys["energy_level"])
+            if "phasic_jolt" in think_params:
+                think_extra["phasic_jolt"] = phasic_jolt
+            if "sensory_arrival_note" in think_params:
+                think_extra["sensory_arrival_note"] = sensory_arrival_note
+            elif sensory_arrival_note:
+                qq_feed_block = f"{sensory_arrival_note}\n{qq_feed_block}"
 
             action, _tel = await self.mind.think(
                 now=turn_now,
@@ -463,6 +728,7 @@ class MindV3Runtime:
                 query_hint=query_hint,
                 image_data_urls=resolved_images or None,
                 web_search_result="",
+                **think_extra,
             )
 
             # Seamless 2-step web search (runs at most ONCE; preserves full up to 1,600 chars!)
@@ -476,16 +742,11 @@ class MindV3Runtime:
                     query_hint=query_hint,
                     image_data_urls=resolved_images or None,
                     web_search_result=search_result,
+                    **think_extra,
                 )
 
-            # Mark these user messages as honestly read before any future recall notices.
-            max_seen_id = max((m.id or 0) for m in messages)
-            prev_seen_id = int(self.store.load_kv("last_processed_user_msg_id", 0) or 0)
-            if max_seen_id > prev_seen_id:
-                self.store.save_kv("last_processed_user_msg_id", max_seen_id, at=turn_now)
-
             # Mid-turn preemption: if counterpart sent newer messages while LLM was thinking, drop stale reply
-            # AND roll back any `active_inner_thread` written by the aborted turn!
+            # BEFORE marking messages processed AND roll back any `active_inner_thread` written by aborted turn!
             if self._ingress_epoch > turn_epoch:
                 self.store.save_kv(
                     "active_inner_thread",
@@ -499,7 +760,13 @@ class MindV3Runtime:
                 )
                 return action
 
-            # Explicit yield (`wait_for_more`): stay quiet while counterpart finishes typing their thought
+            # Mark these user messages as honestly read only once this turn is not preempted.
+            max_seen_id = max((m.id or 0) for m in messages)
+            prev_seen_id = int(self.store.load_kv("last_processed_user_msg_id", 0) or 0)
+            if max_seen_id > prev_seen_id:
+                self.store.save_kv("last_processed_user_msg_id", max_seen_id, at=turn_now)
+
+            # Explicit yield (`wait_for_more`): actively staring at chat waiting for his next bubble -> phone in hand!
             if (
                 action.wait_for_more
                 and not action.messages
@@ -507,6 +774,7 @@ class MindV3Runtime:
                 and not action.sticker
                 and not action.photo_scene
             ):
+                self._record_phone_interaction(turn_now)
                 await self._reconcile_world_from_action(action, now=turn_now)
                 return action
 
@@ -515,6 +783,10 @@ class MindV3Runtime:
                 "",
             )
             embodied = self.world.load_embodied()
+            da_params = inspect.signature(self.qq.deliver_action).parameters
+            da_extra: dict[str, Any] = {}
+            if "energy_level_override" in da_params:
+                da_extra["energy_level_override"] = float(phys["energy_level"])
             delivered = await self.qq.deliver_action(
                 action,
                 now=turn_now,
@@ -522,7 +794,10 @@ class MindV3Runtime:
                 latest_user_attachment=latest_user_attachment,
                 embodied=embodied,
                 should_preempt=lambda: self._ingress_epoch > turn_epoch,
+                **da_extra,
             )
+            if delivered:
+                self._record_phone_interaction(turn_now)
             self.governor.record_delivered_tools(
                 delivered,
                 now=turn_now,
@@ -567,23 +842,54 @@ class MindV3Runtime:
         """Periodic / come_back / world_event / afterglow wakeup; silently skipped while asleep."""
         turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
         async with self._turn_lock:
+            turn_epoch = self._ingress_epoch
             embodied = self.world.load_embodied()
             if embodied.asleep:
+                return None
+            # Post-lock TOCTOU check: if counterpart sent any newer message before this continuation ran, abort!
+            if (
+                wakeup_kind in {"short_continue", "self_aftermath"}
+                and anchor_msg_id > 0
+                and self.store.latest_message_id() != anchor_msg_id
+            ):
                 return None
 
             # Single-slot absorption: she is awake & checking QQ now, so cancel older lower-tier pending wakes.
             self.governor.absorb_stale_pending_wakes()
 
-            rpw_sig = inspect.signature(self.world.render_present_world)
-            if "compact_inbound" in rpw_sig.parameters and wakeup_kind == "solitary_spillover":
-                world_block = self.world.render_present_world(
-                    turn_now,
-                    compact_inbound=True,
-                    query_hint="",
-                )
-            else:
-                world_block = self.world.render_present_world(turn_now)
+            phys = self._live_physiology(turn_now)
+            nb_ck = self.store.load_notebook()
+            prosp_ck = (
+                self.memory.prospective_countdown_cues(turn_now)
+                if hasattr(self.memory, "prospective_countdown_cues")
+                else []
+            )
+            _acute_ck = {"hurt", "sadness", "loneliness", "anger", "resentment", "anxiety"}
+            ck_aff_dims = infer_active_affect_dims(nb_ck.current_mood, nb_ck.dominant_tide)
+            phasic_jolt, _ = compute_stimulus_salience(
+                hint,
+                prospective_cues=prosp_ck,
+                concrete_anchors=nb_ck.concrete_anchors,
+                wakeup_kind=wakeup_kind,
+                has_dominant_tide=bool((nb_ck.dominant_tide or "").strip()),
+                has_active_affect=any(d in _acute_ck for d in ck_aff_dims),
+            )
+            rpw_params = inspect.signature(self.world.render_present_world).parameters
+            rpw_kw: dict[str, Any] = {}
+            if "compact_inbound" in rpw_params and wakeup_kind == "solitary_spillover":
+                rpw_kw["compact_inbound"] = True
+                rpw_kw["query_hint"] = ""
+            if "phasic_jolt" in rpw_params:
+                rpw_kw["phasic_jolt"] = phasic_jolt
+            world_block = self.world.render_present_world(turn_now, **rpw_kw)
             qq_feed_block = self.qq.render_sensory_feed(turn_now, is_inbound=False)
+
+            think_params = inspect.signature(self.mind.think).parameters
+            think_extra: dict[str, Any] = {}
+            if "energy_level" in think_params:
+                think_extra["energy_level"] = float(phys["energy_level"])
+            if "phasic_jolt" in think_params:
+                think_extra["phasic_jolt"] = phasic_jolt
 
             action, _tel = await self.mind.think(
                 now=turn_now,
@@ -593,6 +899,7 @@ class MindV3Runtime:
                 query_hint=hint,
                 image_data_urls=None,
                 web_search_result="",
+                **think_extra,
             )
 
             if action.web_search_query and action.web_search_query.strip():
@@ -605,26 +912,58 @@ class MindV3Runtime:
                     query_hint=hint,
                     image_data_urls=None,
                     web_search_result=search_result,
+                    **think_extra,
                 )
+
+            # Mid-flight counterpart interjection preemption for short_continue / self_aftermath!
+            if wakeup_kind in {"short_continue", "self_aftermath"} and (
+                self._ingress_epoch > turn_epoch
+                or (anchor_msg_id > 0 and self.store.latest_message_id() != anchor_msg_id)
+            ):
+                logger.info(
+                    "Preempted stale %s wakeup (epoch %d -> %d); counterpart interjected",
+                    wakeup_kind,
+                    turn_epoch,
+                    self._ingress_epoch,
+                )
+                return None
+
+            # Hard anti-loop guard: short_continue / self_aftermath wakeups must never re-chain themselves!
+            if wakeup_kind in {"short_continue", "self_aftermath"}:
+                action.continue_seconds = None
+                action.continue_note = None
+                action.aftermath_seconds = None
+                action.micro_followup = None
+                action.micro_followup_seconds = None
 
             has_outbound = bool(
                 action.messages
                 or action.sticker
                 or action.voice_text
                 or action.photo_scene
+                or action.react_emoji
                 or action.poke
                 or action.recall_own_last
                 or action.come_back_minutes
                 or action.micro_followup
                 or action.aftermath_seconds
+                or action.continue_seconds
             )
             delivered: list[str] = []
             if has_outbound:
+                da_params = inspect.signature(self.qq.deliver_action).parameters
+                da_extra: dict[str, Any] = {}
+                if "energy_level_override" in da_params:
+                    da_extra["energy_level_override"] = float(phys["energy_level"])
                 delivered = await self.qq.deliver_action(
                     action,
                     now=turn_now,
                     embodied=embodied,
+                    should_preempt=lambda: self._ingress_epoch > turn_epoch,
+                    **da_extra,
                 )
+                if delivered:
+                    self._record_phone_interaction(turn_now)
                 self.governor.record_delivered_tools(
                     delivered,
                     now=turn_now,
@@ -776,14 +1115,20 @@ class MindV3Runtime:
             if isinstance(meta_after, dict)
             else ""
         )
-        if new_woke_at and new_woke_at != prev_woke_at and hasattr(self.mind, "apply_sleep_homeostasis"):
+        if new_woke_at and new_woke_at != prev_woke_at:
+            if hasattr(self.mind, "apply_sleep_homeostasis"):
+                try:
+                    self.mind.apply_sleep_homeostasis(
+                        now=turn_now,
+                        slept_well=bool(self.world.load_embodied().slept_well),
+                    )
+                except Exception as exc:
+                    logger.warning("Sleep homeostasis reset skipped: %s", exc)
+            # Deliver any overnight unread phone notifications naturally upon waking!
             try:
-                self.mind.apply_sleep_homeostasis(
-                    now=turn_now,
-                    slept_well=bool(self.world.load_embodied().slept_well),
-                )
+                await self.poll_sensory_inbox(now=turn_now)
             except Exception as exc:
-                logger.warning("Sleep homeostasis reset skipped: %s", exc)
+                logger.warning("Post-wake sensory inbox drain skipped: %s", exc)
 
         # Defer `world_sem` on awake `causal` ticks that will immediately run first-person
         # `solitary_reflect` so third-person `world_sem` never prematurely supersedes her old
@@ -807,11 +1152,13 @@ class MindV3Runtime:
         if ev.causal_weight == "causal":
             if hasattr(self.memory, "add_episodic"):
                 try:
+                    ev_prosp = extract_prospective_datetime(ev.summary, ev.occurred_at)
                     await self.memory.add_episodic(
                         kind="episodic_world",
                         text=ev.summary,
                         occurred_at=ev.occurred_at,
                         known_by={"self"},
+                        prospective_at=ev_prosp,
                         embed=True,
                     )
                 except Exception as exc:
@@ -1030,15 +1377,35 @@ class MindV3Runtime:
                                 )
                                 return "circadian_wake"
 
-        # 2. Prospective countdown triggers (pre-event / post-event; respect unanswered streak & event slot!)
+        # 2. Prospective countdown triggers (equal-treatment: private -> solitary_reflect; shared -> QQ check-in!)
         if hasattr(self.memory, "prospective_trigger_candidates"):
-            for cand in self.memory.prospective_trigger_candidates(turn_now):
+            phys_org = self._live_physiology(turn_now)
+            pt_params = inspect.signature(self.memory.prospective_trigger_candidates).parameters
+            if "energy_level" in pt_params:
+                prosp_cands = self.memory.prospective_trigger_candidates(
+                    turn_now,
+                    energy_level=float(phys_org["energy_level"]),
+                )
+            else:
+                prosp_cands = self.memory.prospective_trigger_candidates(turn_now)
+            for cand in prosp_cands:
+                is_priv_prosp = bool(cand.get("is_private", False))
+                slot_key = str(cand.get("slot_key") or cand["dedupe_key"])
+                if is_priv_prosp:
+                    if hasattr(self.mind, "solitary_reflect") and self._claim_organic_dedupe(
+                        cand["dedupe_key"], now=turn_now, ttl_hours=24.0
+                    ):
+                        self._claim_organic_dedupe(slot_key, now=turn_now, ttl_hours=6.0)
+                        await self.run_solitary_reflection(
+                            now=turn_now,
+                            force=True,
+                            reason_hint=str(cand["hint"]),
+                        )
+                        return "solitary_reflection"
+                    continue
                 # Never stack multiple prospective reminders back-to-back when user hasn't replied yet
                 if self._has_unanswered_self_streak(count=2):
                     continue
-                slot_key = str(cand.get("slot_key") or cand["dedupe_key"])
-                # For post-event check-ins, skip if pre-event for the exact same slot already fired
-                # while user still hasn't replied since.
                 if cand.get("phase") == "post" and self._has_unanswered_self_streak(count=1):
                     dedupe_map = self.store.load_kv("organic_wake_dedupe") or {}
                     if isinstance(dedupe_map, dict) and slot_key in dedupe_map:
@@ -1047,7 +1414,7 @@ class MindV3Runtime:
                     self._claim_organic_dedupe(slot_key, now=turn_now, ttl_hours=6.0)
                     await self.run_living_checkin(
                         now=turn_now,
-                        hint=cand["hint"],
+                        hint=str(cand["hint"]),
                         wakeup_kind="prospective_reminder",
                     )
                     return "prospective_reminder"
@@ -1123,10 +1490,11 @@ class MindV3Runtime:
                             return "spontaneous_resonance"
 
         # 4. Late-night drowsiness transition (ONLY during genuine late-night hours 22:00-03:59, never at 10 AM!)
+        live_awake_now = float(self._live_physiology(turn_now)["awake_hours"])
         is_night_window = turn_now.hour >= 22 or turn_now.hour < 4
         is_late_drowsy = is_night_window and (
-            embodied.awake_hours >= 15.5
-            or ((turn_now.hour >= 23 or turn_now.hour < 4) and embodied.awake_hours >= 13.0)
+            live_awake_now >= 15.5
+            or ((turn_now.hour >= 23 or turn_now.hour < 4) and live_awake_now >= 13.0)
         )
         if is_late_drowsy:
             is_cold_start_late = self._is_cold_start_private(nb)
@@ -1452,6 +1820,18 @@ class MindV3Runtime:
             at=turn_now,
         )
 
+        # Equal-treatment Zillmann autonomic perturbation from solitary reflection
+        sol_aff = result.get("affect_delta")
+        if isinstance(sol_aff, dict) and hasattr(self.world, "perturb_core_affect"):
+            try:
+                self.world.perturb_core_affect(
+                    valence_delta=float(sol_aff.get("valence") or 0.0),
+                    arousal_delta=float(sol_aff.get("arousal") or 0.0),
+                    now=turn_now,
+                )
+            except Exception as exc:
+                logger.warning("Solitary affect perturbation skipped: %s", exc)
+
         # Pathway 1: If HER OWN MIND felt `[还没放下]`, schedule her self-chosen revisit point!
         rv_mins = result.get("revisit_minutes")
         if isinstance(rv_mins, int) and rv_mins >= 45:
@@ -1519,6 +1899,21 @@ class MindV3Runtime:
                         fired += 1
                 else:
                     self.store.mark_wake_status(wake.wake_id, "cancelled")
+            elif wake.kind == "short_continue":
+                if self.store.latest_message_id() != wake.created_after_msg_id:
+                    self.store.mark_wake_status(wake.wake_id, "cancelled")
+                    continue
+                if self.world.load_embodied().asleep:
+                    self.store.mark_wake_status(wake.wake_id, "cancelled")
+                    continue
+                self.store.mark_wake_status(wake.wake_id, "fired")
+                await self.run_living_checkin(
+                    now=turn_now,
+                    hint=wake.note,
+                    wakeup_kind="short_continue",
+                    anchor_msg_id=wake.created_after_msg_id,
+                )
+                fired += 1
             elif wake.kind == "aftermath":
                 if self.store.latest_message_id() != wake.created_after_msg_id:
                     self.store.mark_wake_status(wake.wake_id, "cancelled")
@@ -1829,8 +2224,26 @@ class MindV3Runtime:
 
         self.store.save_kv("last_backfill_anchor_at", turn_now.isoformat(), at=turn_now)
         if missed:
-            logger.info("QQ history backfill recovered %d missed message(s); dispatching coalesced burst", len(missed))
-            await self.handle_inbound_burst(missed, now=turn_now)
+            if self.qq.pacing_enabled and self.world.load_embodied().asleep:
+                async with self._sensory_lock:
+                    cur_in = self._load_sensory_inbox()
+                    cur_ids = {int(it["id"]) for it in cur_in}
+                    for cm in missed:
+                        if cm.id is not None and cm.id not in cur_ids:
+                            cur_in.append(
+                                {
+                                    "id": cm.id,
+                                    "platform_msg_id": cm.platform_msg_id,
+                                    "at": cm.at.astimezone(SHANGHAI_TZ).isoformat(),
+                                    "modality": cm.modality,
+                                }
+                            )
+                            cur_ids.add(cm.id)
+                    self._save_sensory_inbox(cur_in, at=turn_now)
+                logger.info("QQ history backfill deferred %d missed message(s) while asleep", len(missed))
+            else:
+                logger.info("QQ history backfill recovered %d missed message(s); dispatching coalesced burst", len(missed))
+                await self.handle_inbound_burst(missed, now=turn_now)
 
         report = {
             "status": "ok",
@@ -1986,6 +2399,10 @@ class MindV3Runtime:
                 "inner_thought": action.inner_thought,
                 "self_messages": list(action.messages),
                 "voice_text": action.voice_text,
+                "sticker": action.sticker,
+                "react_emoji": action.react_emoji,
+                "poke": bool(action.poke),
+                "photo_scene": action.photo_scene,
                 "had_life_intention": bool(action.life_intention),
                 "had_aftermath": action.aftermath_seconds is not None,
                 "delivered_msg_id": delivered_msg_id,
@@ -2053,6 +2470,18 @@ class MindV3Runtime:
                     )
                 await self._reconcile_world_from_action(synth_action, now=now_cst)
 
+            # Equal-treatment Zillmann autonomic core-affect perturbation from bookkeeper
+            raw_aff_bk = res.get("affect_delta")
+            if isinstance(raw_aff_bk, dict) and hasattr(self.world, "perturb_core_affect"):
+                try:
+                    self.world.perturb_core_affect(
+                        valence_delta=float(raw_aff_bk.get("valence") or 0.0),
+                        arousal_delta=float(raw_aff_bk.get("arousal") or 0.0),
+                        now=now_cst,
+                    )
+                except Exception as exc:
+                    logger.warning("Autonomic affect perturbation skipped: %s", exc)
+
             # Wave 0 (25-110s post-send high-tension/regret glance) gated cleanly by OutreachGovernor.
             aft_s = res.get("aftermath_seconds")
             last_msgs = last_t.get("self_messages") or []
@@ -2064,7 +2493,7 @@ class MindV3Runtime:
             has_tide = bool((nb_latest.dominant_tide or "").strip())
             if (
                 aft_s is not None
-                and last_wk not in {"self_aftermath", "afterglow_w1", "afterglow_w2", "hot_lull"}
+                and last_wk not in {"short_continue", "self_aftermath", "afterglow_w1", "afterglow_w2", "hot_lull"}
                 and not last_t.get("had_aftermath")
                 and (last_msgs or last_voice)
                 and delivered_id > 0
@@ -2266,6 +2695,11 @@ class MindV3Runtime:
 
             now = now_shanghai()
             mono = time.monotonic()
+
+            try:
+                await self.poll_sensory_inbox(now=now)
+            except Exception:
+                logger.exception("Scheduler poll_sensory_inbox error")
 
             try:
                 await self.process_due_wakes(now=now)

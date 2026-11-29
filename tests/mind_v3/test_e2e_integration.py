@@ -173,10 +173,10 @@ async def test_e2e_runtime_full_ring_wiring_and_critic_audit(tmp_path: Path) -> 
             "论文进度" in n for npc in rt.store.all_npcs() for n in npc.open_notes
         )
 
-        # Verify Ring 1 exact prospective countdown at next day 14:10 (50 minutes BEFORE 15:00!)
+        # Verify Ring 1 humanized directional prospective cue at next day 14:10 (BEFORE 15:00 — zero atomic minutes!)
         t1 = datetime(2026, 11, 26, 14, 10, tzinfo=SHANGHAI_TZ)
         cues = rt.memory.prospective_countdown_cues(t1)
-        assert any("还没开始" in c and "50 分钟" in c for c in cues), f"missing countdown cue: {cues}"
+        assert any("还没开始" in c and "50 分钟" not in c for c in cues), f"missing directional cue: {cues}"
 
         # Verify zero-cost critic plumbing audit + 48h slice rendering
         rt.store.record_usage(

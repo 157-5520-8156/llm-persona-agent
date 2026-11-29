@@ -205,6 +205,7 @@ class OneBotReplyTarget:
         return _extract_signed_ark_json(resp)
     async def reply(self, **kwargs: object) -> dict[str, Any]:
         content = str(kwargs.get("content", ""))
+        reply_to_msg_id = str(kwargs.get("reply_to_msg_id") or "").strip()
         if not content:
             return {}
         from companion_daemon.world_v2.qq_voice import (
@@ -253,11 +254,24 @@ class OneBotReplyTarget:
                     card_resp = None
             if card_resp is not None or already_sent_recently:
                 if cleaned_text:
-                    return await self._send_message(cleaned_text)
+                    return await self._send_text_with_optional_reply(cleaned_text, reply_to_msg_id)
                 if card_resp is not None:
                     return card_resp
-            return await self._send_message(_ensure_clickable_bilibili_url(content, bvid))
-        return await self._send_message(content)
+            return await self._send_text_with_optional_reply(
+                _ensure_clickable_bilibili_url(content, bvid), reply_to_msg_id
+            )
+        return await self._send_text_with_optional_reply(content, reply_to_msg_id)
+
+    async def _send_text_with_optional_reply(
+        self, text: str, reply_to_msg_id: str = ""
+    ) -> dict[str, Any]:
+        if reply_to_msg_id:
+            face_segs = _split_inline_qq_face_segments(text)
+            tail = face_segs if face_segs is not None else [{"type": "text", "data": {"text": text}}]
+            return await self._send_message(
+                [{"type": "reply", "data": {"id": reply_to_msg_id}}, *tail]
+            )
+        return await self._send_message(text)
     async def send_image(self, image_path: Path) -> dict[str, Any]:
         b64 = base64.b64encode(image_path.read_bytes()).decode()
         return await self._send_message([

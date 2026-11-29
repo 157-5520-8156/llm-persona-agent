@@ -214,6 +214,19 @@ class MindV3Store:
                 ).fetchall()
         return [self._row_to_msg(r) for r in reversed(rows)]
 
+    def messages_by_ids(self, msg_ids: set[int] | list[int] | tuple[int, ...]) -> list[ChatMessage]:
+        """Fetch exact messages by SQLite row id in chronological order (no tail-window truncation)."""
+        ids = sorted({int(i) for i in msg_ids if i is not None})
+        if not ids:
+            return []
+        placeholders = ",".join("?" for _ in ids)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM messages WHERE id IN ({placeholders}) ORDER BY at ASC, id ASC",
+                ids,
+            ).fetchall()
+        return [self._row_to_msg(r) for r in rows]
+
     def latest_message_id(self) -> int:
         with self._lock:
             r = self._conn.execute("SELECT MAX(id) FROM messages").fetchone()
@@ -666,11 +679,11 @@ class MindV3Store:
             )
 
     def cancel_pending_micro_followups(self) -> int:
-        """Deterministic cancellation of pending 10-45s micro_followup & 25-110s aftermath wakes on interjection."""
+        """Deterministic cancellation of pending short ephemeral wakes on counterpart interjection."""
         with self._lock:
             cur = self._conn.execute(
                 "UPDATE scheduled_wakes SET status='cancelled' "
-                "WHERE status='pending' AND kind IN ('micro_followup', 'aftermath')"
+                "WHERE status='pending' AND kind IN ('micro_followup', 'aftermath', 'short_continue')"
             )
             return int(cur.rowcount or 0)
 

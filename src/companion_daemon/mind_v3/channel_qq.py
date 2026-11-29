@@ -196,8 +196,9 @@ def _compute_bubble_cadence_delays(
     bubbles: list[str],
     *,
     plan_id: str,
+    energy_level: float = 0.78,
 ) -> tuple[str, list[float]]:
-    """Compute realistic thumb-typing inter-bubble delays matching the authored emotional tempo."""
+    """Compute realistic thumb-typing inter-bubble delays matching authored tempo & physical energy."""
     n = len(bubbles)
     if n <= 1:
         return "conversational", [0.0] * n
@@ -219,6 +220,11 @@ def _compute_bubble_cadence_delays(
     else:
         # Everyday conversational thumb-typing: 0.70s - 1.75s
         delays = [0.0, *(round(min(1.75, max(0.70, d * 0.85)), 3) for d in raw[1:])]
+    # Pure physical motor-speed scaling from physiological energy (smooth ramp, ZERO mood bias!)
+    e_val = max(0.05, min(1.0, float(energy_level)))
+    if e_val < 0.45:
+        fatigue_scale = 1.0 + 0.42 * (((0.45 - e_val) / 0.40) ** 1.25)
+        delays = [0.0, *(round(min(3.4, d * fatigue_scale), 3) for d in delays[1:])]
     return profile, delays
 
 
@@ -549,11 +555,22 @@ class QQChannelPlugin:
         return None
 
     def _was_message_seen_before_recall(self, platform_msg_id: str) -> bool:
-        """Honestly determine whether we had already processed a turn after this message."""
+        """Honestly determine whether we had already processed a turn after this message.
+
+        Hard anti-telepathy invariant: a message still sitting unseen in `pending_sensory_inbox`
+        was NEVER seen before recall, even if an intervening proactive check-in sent a `self` row!
+        """
         recent = self.store.recent_messages(limit=60)
         target_msg = next((m for m in reversed(recent) if m.platform_msg_id == platform_msg_id), None)
         if target_msg is None or target_msg.id is None:
             return False
+        raw_deferred = self.store.load_kv("pending_sensory_inbox")
+        if isinstance(raw_deferred, list):
+            for it in raw_deferred:
+                if not isinstance(it, dict):
+                    continue
+                if it.get("id") == target_msg.id or str(it.get("platform_msg_id") or "") == platform_msg_id:
+                    return False
         last_processed = int(self.store.load_kv("last_processed_user_msg_id", 0) or 0)
         if target_msg.id <= last_processed:
             return True
@@ -677,6 +694,15 @@ class QQChannelPlugin:
     def render_sensory_feed(self, now: datetime, *, is_inbound: bool) -> str:
         """Render exact CST chat timeline with natural gap markers, Fuzzy-Trace folding & honest recall."""
         recent = self.store.recent_messages(24)
+        if not is_inbound:
+            raw_deferred = self.store.load_kv("pending_sensory_inbox")
+            if isinstance(raw_deferred, list) and raw_deferred:
+                deferred_ids = {
+                    int(it["id"])
+                    for it in raw_deferred
+                    if isinstance(it, dict) and it.get("id") is not None
+                }
+                recent = [m for m in recent if m.id is None or m.id not in deferred_ids]
         now_local = now.astimezone(SHANGHAI_TZ)
         cp = self.config.counterpart_name
         if not recent:
@@ -907,6 +933,55 @@ class QQChannelPlugin:
         return base
 
     # -------------------- Action Delivery --------------------
+    def _resolve_reply_target_platform_id(self, snippet: str | None) -> str:
+        """Resolve a quoted text snippet against recent visible numeric OneBot message IDs."""
+        raw = str(snippet or "").strip().strip("「」『』“”\"' ")
+        norm_q = re.sub(r"[\s，。！？?!、；：:（）()「」“”\"'·\[\]-]", "", raw)
+        if len(norm_q) < 2:
+            return ""
+        recent = self.store.recent_messages(limit=24)
+        candidates = [
+            m
+            for m in reversed(recent)
+            if m.platform_msg_id
+            and bool(re.fullmatch(r"-?\d+", str(m.platform_msg_id).strip()))
+            and m.modality != "poke"
+            and not m.recalled
+            and (m.text or "").strip()
+        ]
+        if not candidates:
+            return ""
+        # Prefer counterpart messages first, then own messages
+        ordered = [m for m in candidates if m.speaker == "user"] + [
+            m for m in candidates if m.speaker != "user"
+        ]
+        # Pass 1: exact normalized match first (prevents short `"哈哈"` mis-matching `"哈哈镜"`!)
+        for m in ordered:
+            norm_m = re.sub(r"[\s，。！？?!、；：:（）()「」“”\"'·\[\]-]", "", m.text or "")
+            if norm_q == norm_m:
+                return str(m.platform_msg_id)
+        # Pass 2: clean substring match
+        for m in ordered:
+            m_txt = (m.text or "").strip()
+            norm_m = re.sub(r"[\s，。！？?!、；：:（）()「」“”\"'·\[\]-]", "", m_txt)
+            if raw in m_txt or norm_q in norm_m:
+                return str(m.platform_msg_id)
+        # Pass 3: symmetric Dice bigram similarity (prevents tiny 3-char messages hijacking long targets!)
+        q_bi = {norm_q[i : i + 2] for i in range(len(norm_q) - 1)}
+        best_pid = ""
+        best_score = 0.0
+        for m in ordered:
+            norm_m = re.sub(r"[\s，。！？?!、；：:（）()「」“”\"'·\[\]-]", "", m.text or "")
+            if len(norm_m) < 2:
+                continue
+            m_bi = {norm_m[i : i + 2] for i in range(len(norm_m) - 1)}
+            shared = len(q_bi & m_bi)
+            dice = (2.0 * shared) / max(1, len(q_bi) + len(m_bi))
+            if shared >= 2 and dice >= 0.45 and dice > best_score:
+                best_score = dice
+                best_pid = str(m.platform_msg_id)
+        return best_pid
+
     async def deliver_action(
         self,
         action: MindAction,
@@ -916,6 +991,7 @@ class QQChannelPlugin:
         latest_user_attachment: str = "",
         embodied: EmbodiedState | None = None,
         should_preempt: Callable[[], bool] | None = None,
+        energy_level_override: float | None = None,
     ) -> list[str]:
         """Deliver a MindAction via OneBot/NapCat, persisting outbound state cleanly."""
         delivered: list[str] = []
@@ -1056,11 +1132,25 @@ class QQChannelPlugin:
                 clean_messages = deduped_msgs
 
         self.last_bubble_cadence = "conversational"
+        quote_pid = self._resolve_reply_target_platform_id(getattr(action, "reply_to_snippet", None))
+        quote_idx = max(
+            0,
+            min(
+                max(0, len(clean_messages) - 1),
+                int(getattr(action, "reply_to_bubble_index", 0) or 0),
+            ),
+        )
         if clean_messages:
             if len(clean_messages) > 1:
+                eff_energy = (
+                    float(energy_level_override)
+                    if energy_level_override is not None
+                    else (float(getattr(embodied, "energy_level", 0.78)) if embodied is not None else 0.78)
+                )
                 cadence_profile, raw_delays = _compute_bubble_cadence_delays(
                     clean_messages,
                     plan_id=f"{now_local.isoformat()}:{len(clean_messages)}",
+                    energy_level=eff_energy,
                 )
                 self.last_bubble_cadence = cadence_profile
                 delays = raw_delays if self.pacing_enabled else [0.0] * len(clean_messages)
@@ -1083,7 +1173,19 @@ class QQChannelPlugin:
                 elif idx > 0:
                     emit_at = emit_at + timedelta(milliseconds=100)
                 try:
-                    resp = await target.reply(content=bubble)
+                    use_quote = quote_pid if (idx == quote_idx and quote_pid) else ""
+                    if use_quote:
+                        try:
+                            resp = await target.reply(content=bubble, reply_to_msg_id=use_quote)
+                            if isinstance(resp, dict) and resp and not _onebot_resp_ok(resp):
+                                logger.warning("Quoted reply rejected for %s; falling back to plain reply", use_quote)
+                                use_quote = ""
+                                resp = await target.reply(content=bubble)
+                        except TypeError:
+                            use_quote = ""
+                            resp = await target.reply(content=bubble)
+                    else:
+                        resp = await target.reply(content=bubble)
                     platform_id = _extract_platform_msg_id(resp)
                     if self.pacing_enabled:
                         emit_at = max(emit_at, now_shanghai())
@@ -1095,6 +1197,7 @@ class QQChannelPlugin:
                             at=emit_at,
                             modality="text",
                             platform_msg_id=platform_id,
+                            reply_to_msg_id=use_quote,
                         )
                     )
                     delivered.append(f"message:{platform_id or idx}:{bubble[:32]}")
@@ -1292,5 +1395,34 @@ class QQChannelPlugin:
             )
             self.store.schedule_wake(wake)
             delivered.append(f"aftermath:{clamped_aft}s")
+
+        # 12. Short-horizon consciousness continuation (`short_continue`, 8-30s real 2nd KV-cached wake!)
+        cont_secs = getattr(action, "continue_seconds", None)
+        if cont_secs is not None and any(
+            item.startswith(("message:", "sticker:", "voice:", "photo:", "react:", "poke"))
+            for item in delivered
+        ):
+            try:
+                clamped_cont = max(8, min(30, int(cont_secs)))
+            except (TypeError, ValueError):
+                clamped_cont = 12
+            cont_note = str(
+                getattr(action, "continue_note", None)
+                or (clean_messages[-1] if clean_messages else "")
+                or action.inner_thought[:80]
+                or "顺着刚才那句接着说"
+            ).strip()[:100]
+            cont_base_at = emit_at if emit_at >= now_local else now_local
+            wake = ScheduledWake(
+                wake_id=f"cont-{uuid4().hex[:10]}",
+                kind="short_continue",
+                due_at=cont_base_at + timedelta(seconds=clamped_cont),
+                note=cont_note,
+                messages=[],
+                created_after_msg_id=self.store.latest_message_id(),
+                status="pending",
+            )
+            self.store.schedule_wake(wake)
+            delivered.append(f"short_continue:{clamped_cont}s")
 
         return delivered

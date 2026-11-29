@@ -216,22 +216,24 @@ async def test_prospective_countdown_exact_minutes_before_and_after() -> None:
         embed=False,
     )
 
-    # Case 1: 14:10 -> 50 minutes BEFORE 15:00
+    # Case 1: 14:10 -> BEFORE 15:00 (directional anchor preserved, atomic clock minutes stripped!)
     cues_before = river.prospective_countdown_cues(_cst(2026, 11, 26, 14, 10))
     assert len(cues_before) == 1
-    assert "[还没开始！距 15:00 还有 50 分钟]" in cues_before[0]
+    assert "还没开始" in cues_before[0]
+    assert "50 分钟" not in cues_before[0]
     assert "小林大四开题答辩" in cues_before[0]
 
-    # Case 2: 16:45 -> 1 hour 45 minutes AFTER 15:00
+    # Case 2: 16:45 -> AFTER 15:00 (directional anchor preserved, atomic clock minutes stripped!)
     cues_after = river.prospective_countdown_cues(_cst(2026, 11, 26, 16, 45))
     assert len(cues_after) == 1
-    assert "[已到/刚过约 1 小时 45 分钟（原定 15:00）]" in cues_after[0]
+    assert "原定时间已经过去" in cues_after[0]
+    assert "1 小时 45 分钟" not in cues_after[0]
     assert "小林大四开题答辩" in cues_after[0]
 
     # Case 3: Exactly 15:00
     cues_now = river.prospective_countdown_cues(_cst(2026, 11, 26, 15, 0))
     assert len(cues_now) == 1
-    assert "[就是现在！（原定 15:00）]" in cues_now[0]
+    assert "就是现在左右" in cues_now[0]
 
     store.close()
 
@@ -623,7 +625,8 @@ async def test_mind_core_think_notebook_persistence_and_anti_snowball() -> None:
     # Concrete anchor with Chinese date automatically persisted into MemoryRiver with exact prospective_at!
     cues_next_day_1410 = river.prospective_countdown_cues(_cst(2026, 11, 26, 14, 10))
     assert len(cues_next_day_1410) == 1
-    assert "[还没开始！距 15:00 还有 50 分钟]" in cues_next_day_1410[0]
+    assert "还没开始" in cues_next_day_1410[0]
+    assert "50 分钟" not in cues_next_day_1410[0]
 
     store.close()
 
@@ -828,7 +831,8 @@ async def test_dense_cosine_recall_and_mind_core_cognitive_signals() -> None:
         query_hint="哦",
     )
     prompt_sent = fake_llm.calls[0]["user_prompt"]
-    assert "[还没开始！距 15:00 还有 50 分钟]" in prompt_sent
+    assert "还没开始" in prompt_sent and "小林大四开题答辩" in prompt_sent
+    assert "50 分钟" not in prompt_sent
     assert "对话节奏落差" in prompt_sent
     store.close()
 

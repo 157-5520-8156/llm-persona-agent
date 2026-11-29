@@ -16,6 +16,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 import json
 import logging
+import math
 import re
 import secrets
 import uuid
@@ -226,10 +227,11 @@ _WORLD_AUTHOR_SYSTEM_PROMPT = """你是沈知栀（Celia Shen）所处的客观�
    - **严格遵守上海高校真实作息与食堂营业常识**：早饭 7:00–9:30、午饭 11:30–13:20、晚饭 17:15–19:30、图书馆约 22:00 闭馆；**下午 14:00–16:45 与深夜 21:30 以后严禁安排去普通食堂窗口排队打饭**（下午应为上课、图书馆、宿舍、咖啡馆、散步或校园买咖啡/小吃，深夜应为回寝室/宿舍内/便利店）。
 2. 尊重角色自主意愿、演化客观后果：若下方提供了她自己刚决定的行动意图（pending_life_intention），优先承接并演进她真的去做了之后客观世界里发生了什么（如路上见闻、店里人多没座或偶遇、买到什么、朋友回复了什么、或顺顺利利完成）；不要无视她的决定继续把她锁在原地。
 3. 独立外部波澜与生活丰富度：即使她没有特意安排，现实世界也按她当下真实人生阶段与所在城市的日间流动自然展开，不围绕聊天对象打转，也绝不把她整天困在同一个房间——在合理时机自然融入本拍偶发提供的生活发散切面，并在适合时产出带 `unknown_boundary` 的 `causal` 事件。
-4. 每次推进更新她的具身状态（location / current_activity / physical_friction / appearance / physical_feel / co_presence），其中 `co_presence` 应随时间真实流动（有时和室友/朋友在一起，有时独自出门或在室友外出后的宿舍安静独处），`appearance` 随新的一天换装、早晚居家睡衣与外出外套自然变化；按需产出 0 或 1 条真实世界事件（也可为 null）：
-   - **服务于角色自身的人生纵深，而非“短聊素材库”**：优先让事件生长在她的宏观人生主线（`life_arcs`）、真实学业/未来焦虑、嘉兴老街父母书店的暗自牵挂、与身边朋友（周祺/许桥/陈嘉禾/苏汀）的真实观念碰撞或静水流深的个人阅读与审美体验之上；**大幅减少**“路过看见一只猫/排番茄牛腩/刷到搞笑短视频”这类一句话就消费完、毫无后续重量的零散小段子。
+4. 每次推进更新她的具身状态（location / current_activity / physical_friction / appearance / physical_feel / co_presence / activity_absorption），其中 `co_presence` 应随时间真实流动（有时和室友/朋友在一起，有时独自出门或在室友外出后的宿舍安静独处），`appearance` 随新的一天换装、早晚居家睡衣与外出外套自然变化，`activity_absorption` 为 `0.0~1.0` 的客观物理专注/双手占用度（`0.0`=手机就在手里刷着，`0.25`=在书桌旁看书/自习/发呆，`0.55`=走路/排队/和人面对面吃饭聊天，`0.85`=洗澡/考试/做实验/台前汇报等物理腾不开手看手机，`1.0`=熟睡）；按需产出 0 或 1 条真实世界事件（也可为 null）：
+   - **完整立体的 21 岁真实生活光谱**：既要有生长在宏观人生主线（`life_arcs`）、学业/未来焦虑、嘉兴老街父母书店牵挂、亲友碰撞和阅读审美上的纵深时刻，也要保留真实 21 岁女生本来就有的**犯懒发呆、摸鱼刷到沙雕内容、撞见离谱路人/室友怪癖、挑东西小纠结、随口吐槽与无意义的小开心**——不要把她整天端成严肃深沉的文艺主角，也不要全沦为空洞水账。
    - `causal_weight="ambient"`（正常日常，占约 60%~70%）：平实记录她此刻真正在推进的事或一处有质感的现实切片（1~2 句客观事实），不硬造戏剧，也不必强行讨喜有趣。
    - `causal_weight="causal"`（严格克制，仅在真正值得停下来消化或改变现实走向时使用）：明确改变外部人物关系/物体/日程/学业实习/家里书店近况的关键节点，或真正带来明显受挫、惊喜、观念触动或心理失衡的一件事——写 2~4 句**干脆客观的事实与细节**（不替她写煽情散文总结），并在 `unknown_boundary` 写明客观未知边界。
+   - 若本拍发生了明显牵动身体/情绪波动的客观起伏（无论顺心惊喜、受挫烦躁、委屈紧张或突发荒诞好笑），可在顶层填可选 `"affect_delta": {"valence": -0.5~0.5, "arousal": 0.0~0.5}`（平时平淡日常填 null）。
    - **单拍单事原则**：每条事件只聚焦 **1 件具体小事或 1 个连贯瞬间**，严禁把 2~3 件互不相关的事（如一边取快递、一边老友群推文、一边学姐发微信约活动）硬打包进同一条事件里。
    - **严禁单线吸黑洞**：即使存在未决因果线，也绝不能连续超过 2 拍围着同一件校园/实习琐事打转；应让生活多线并行呼吸（穿插读完一条真实外部文章/B站视频、出门见闻、室友或嘉兴父母书店动静）。
 5. 严禁睡眠结算悖论：如果她正在入睡或 `asleep=true`，绝不能提前写出“一夜安稳/睡了个好觉/一觉到天亮”等醒来后的结算描述；只有在真正醒来的早晨才能结算睡眠。
@@ -249,9 +251,11 @@ _WORLD_AUTHOR_SYSTEM_PROMPT = """你是沈知栀（Celia Shen）所处的客观�
     "appearance": "穿着与发型外观（没换则保持原样或省略）",
     "physical_feel": "体感精力",
     "co_presence": "身边有谁（独处则如实写）",
-    "asleep": false
+    "asleep": false,
+    "activity_absorption": 0.2
   },
   "event": null,
+  "affect_delta": null,
   "npc_updates": [],
   "consumed_user_lead": null,
   "resolved_pending_checks": [],
@@ -382,6 +386,118 @@ def _format_awake_hours(hours: float) -> str:
     if rounded.is_integer():
         return str(int(rounded))
     return f"{rounded:.1f}"
+
+
+# -------------------- Universal Sub-Personal Biological & Autonomic Physics --------------------
+_AFFECT_AROUSAL_HALF_LIFE_HOURS = 2.2
+_AFFECT_VALENCE_HALF_LIFE_HOURS = 2.8
+_ABSORPTION_DECAY_HALF_LIFE_MINUTES = 35.0
+
+
+def compute_borbely_energy(
+    *,
+    awake_hours: float,
+    sleep_debt_hours: float,
+    local: datetime,
+    asleep: bool = False,
+    slept_well: bool = True,
+) -> float:
+    """Deterministic Borbély Two-Process energy curve (Process S sleep pressure × Process C circadian).
+
+    100% stimulus-agnostic biological substrate: computes pure physiological energy in [0.05, 0.98]
+    from real awake duration, accumulated sleep debt, and Asia/Shanghai circadian phase.
+    """
+    if asleep:
+        return 0.05
+    awake_f = max(0.0, float(awake_hours))
+    s_load = max(0.0, min(1.0, (awake_f - 0.5) / 18.0))
+    extra_deprivation = max(0.0, awake_f - 18.0) * 0.045
+    debt_penalty = min(0.32, max(0.0, float(sleep_debt_hours)) * 0.035)
+    hour_f = local.hour + local.minute / 60.0
+    circ_primary = 0.14 * math.cos(2.0 * math.pi * (hour_f - 15.5) / 24.0)
+    post_lunch_dip = -0.09 * math.exp(-(((hour_f - 14.25) / 1.35) ** 2))
+    deep_night_trough = -0.14 * math.exp(-((((hour_f - 3.25 + 12.0) % 24.0 - 12.0) / 2.6) ** 2))
+    inertia = 0.12 if (awake_f < 0.75 and not slept_well) else 0.0
+    raw = (
+        0.86
+        - 0.56 * s_load
+        - extra_deprivation
+        - debt_penalty
+        + circ_primary
+        + post_lunch_dip
+        + deep_night_trough
+        - inertia
+    )
+    return round(max(0.08, min(0.98, raw)), 4)
+
+
+def decay_core_affect(
+    valence: float,
+    arousal: float,
+    *,
+    updated_at: datetime | None,
+    now: datetime,
+) -> tuple[float, float]:
+    """Exponentially decay residual autonomic Core Affect (Zillmann 1971 excitation transfer)."""
+    v = max(-1.0, min(1.0, float(valence)))
+    a = max(0.0, min(1.0, float(arousal)))
+    if updated_at is None:
+        return (0.0 if abs(v) < 0.04 else round(v, 4)), (0.0 if a < 0.04 else round(a, 4))
+    dt_h = max(0.0, (now - updated_at.astimezone(SHANGHAI_TZ)).total_seconds() / 3600.0)
+    if dt_h <= 0.0:
+        return round(v, 4), round(a, 4)
+    v_dec = v * (0.5 ** (dt_h / _AFFECT_VALENCE_HALF_LIFE_HOURS))
+    a_dec = a * (0.5 ** (dt_h / _AFFECT_AROUSAL_HALF_LIFE_HOURS))
+    return (0.0 if abs(v_dec) < 0.04 else round(v_dec, 4)), (0.0 if a_dec < 0.04 else round(a_dec, 4))
+
+
+def effective_activity_absorption(embodied: EmbodiedState, now: datetime) -> float:
+    """Compute time-decayed objective sensory absorption resistance R(t) in [0.0, 1.0]."""
+    if embodied.asleep:
+        return 1.0
+    base = max(0.0, min(1.0, float(getattr(embodied, "activity_absorption", 0.10))))
+    if embodied.updated_at is None:
+        return base
+    dt_m = max(0.0, (now - embodied.updated_at.astimezone(SHANGHAI_TZ)).total_seconds() / 60.0)
+    if dt_m <= 0.0:
+        return base
+    resting = 0.08
+    factor = 0.5 ** (dt_m / _ABSORPTION_DECAY_HALF_LIFE_MINUTES)
+    return round(max(0.0, min(1.0, resting + (base - resting) * factor)), 4)
+
+
+def describe_raw_somatic_substrate(
+    *,
+    energy_level: float,
+    core_affect_valence: float,
+    core_affect_arousal: float,
+    phasic_jolt: bool = False,
+    asleep: bool = False,
+) -> str:
+    """Render source-stripped raw somatic/autonomic texture (ZERO causal diagnosis, ZERO attitude SOP)."""
+    if asleep:
+        return ""
+    bits: list[str] = []
+    if phasic_jolt and energy_level < 0.45:
+        bits.append("原本人有点发沉犯困，但眼前这事一下子让人一个激灵清醒了过来")
+    elif energy_level < 0.22:
+        bits.append("人已经很困发懵、脑子转得慢")
+    elif energy_level < 0.38:
+        bits.append("脑子有点发沉发钝、体力偏低")
+
+    # Source-stripped Zillmann/Russell autonomic residue (prevents Schwarz & Clore discounting)
+    if core_affect_arousal >= 0.26:
+        if core_affect_valence <= -0.22:
+            bits.append("胸口莫名还残着点没散净的闷燥劲")
+        elif core_affect_valence >= 0.24:
+            bits.append("人莫名有点轻快坐不住")
+        else:
+            bits.append("心口还有点紧绷发飘、静不太下来")
+    elif core_affect_valence <= -0.34:
+        bits.append("整个人莫名有点发蔫提不起劲")
+    elif core_affect_valence >= 0.38:
+        bits.append("心里莫名挺舒展松快")
+    return "；".join(bits)
 
 
 def _contains_premature_sleep_settlement(text: str) -> bool:
@@ -560,6 +676,130 @@ class WorldEngine:
     def save_embodied(self, state: EmbodiedState) -> None:
         self.store.save_kv("embodied_state", state.to_dict(), at=state.updated_at)
 
+    def live_physiology_snapshot(self, now: datetime) -> dict[str, float | bool]:
+        """Compute live time-evolved biological snapshot without mutating persisted state."""
+        local = to_shanghai(now) or now_shanghai()
+        e = self.load_embodied()
+        stale_min = (
+            max(0.0, (local - e.updated_at.astimezone(SHANGHAI_TZ)).total_seconds() / 60.0)
+            if e.updated_at is not None
+            else 0.0
+        )
+        live_awake = min(
+            24.0,
+            e.awake_hours + (stale_min / 60.0 if (not e.asleep and e.updated_at is not None) else 0.0),
+        )
+        if e.asleep:
+            live_energy = 0.05
+        elif e.updated_at is not None and stale_min > 1.0:
+            e_now = compute_borbely_energy(
+                awake_hours=live_awake,
+                sleep_debt_hours=e.sleep_debt_hours,
+                local=local,
+                asleep=False,
+                slept_well=e.slept_well,
+            )
+            # Smoothly converge from persisted snapshot toward live Borbély equilibrium (zero rebound!)
+            alpha = min(1.0, stale_min / 30.0)
+            blended = float(e.energy_level) * (1.0 - alpha) + e_now * alpha
+            live_energy = round(max(0.08, min(0.98, blended)), 4)
+        else:
+            live_energy = round(max(0.05, min(0.98, float(e.energy_level))), 4)
+        val, aro = decay_core_affect(
+            e.core_affect_valence,
+            e.core_affect_arousal,
+            updated_at=e.affect_updated_at or e.updated_at,
+            now=local,
+        )
+        absorption = effective_activity_absorption(e, local)
+        return {
+            "asleep": bool(e.asleep),
+            "awake_hours": round(live_awake, 2),
+            "sleep_debt_hours": round(float(e.sleep_debt_hours), 3),
+            "energy_level": live_energy,
+            "core_affect_valence": val,
+            "core_affect_arousal": aro,
+            "activity_absorption": absorption,
+        }
+
+    def perturb_core_affect(
+        self,
+        *,
+        valence_delta: float = 0.0,
+        arousal_delta: float = 0.0,
+        now: datetime | None = None,
+    ) -> EmbodiedState:
+        """Stimulus-agnostic autonomic perturbation (Zillmann excitation transfer).
+
+        Called equally by WorldEngine causal events, solitary reflections, and bookkept turns.
+        """
+        local = to_shanghai(now) or now_shanghai()
+        e = self.load_embodied()
+        cur_v, cur_a = decay_core_affect(
+            e.core_affect_valence,
+            e.core_affect_arousal,
+            updated_at=e.affect_updated_at or e.updated_at,
+            now=local,
+        )
+        try:
+            dv_f = float(valence_delta)
+        except (TypeError, ValueError):
+            dv_f = 0.0
+        try:
+            da_f = float(arousal_delta)
+        except (TypeError, ValueError):
+            da_f = 0.0
+        dv = max(-0.6, min(0.6, dv_f)) if math.isfinite(dv_f) else 0.0
+        da = max(-0.4, min(0.65, da_f)) if math.isfinite(da_f) else 0.0
+        e.core_affect_valence = round(max(-1.0, min(1.0, cur_v + dv)), 4)
+        e.core_affect_arousal = round(max(0.0, min(1.0, cur_a + da)), 4)
+        e.affect_updated_at = local
+        self.save_embodied(e)
+        return e
+
+    def reset_affect_on_sleep(
+        self,
+        *,
+        now: datetime | None = None,
+        slept_hours: float | None = None,
+        embodied: EmbodiedState | None = None,
+        save: bool = True,
+    ) -> EmbodiedState:
+        """Single source of truth for physiological sleep-boundary reset (debt, affect, energy, awake)."""
+        local = to_shanghai(now) or now_shanghai()
+        e = embodied if embodied is not None else self.load_embodied()
+        e.asleep = False
+        eff_sleep = float(slept_hours) if (slept_hours is not None and math.isfinite(float(slept_hours))) else 7.5
+        e.slept_well = eff_sleep >= 6.0
+        e.awake_hours = 0.5
+        if eff_sleep >= 7.2:
+            e.sleep_debt_hours = round(max(0.0, e.sleep_debt_hours - (eff_sleep - 6.8)), 3)
+        else:
+            e.sleep_debt_hours = round(min(12.0, e.sleep_debt_hours + max(0.0, 7.2 - eff_sleep)), 3)
+        e.core_affect_arousal = round(e.core_affect_arousal * 0.15, 4)
+        e.core_affect_valence = round(e.core_affect_valence * 0.25, 4)
+        if abs(e.core_affect_valence) < 0.04:
+            e.core_affect_valence = 0.0
+        if e.core_affect_arousal < 0.04:
+            e.core_affect_arousal = 0.0
+        e.affect_updated_at = local
+        e.energy_level = compute_borbely_energy(
+            awake_hours=e.awake_hours,
+            sleep_debt_hours=e.sleep_debt_hours,
+            local=local,
+            asleep=False,
+            slept_well=e.slept_well,
+        )
+        e.activity_absorption = 0.18
+        e.physical_friction = ""
+        e.physical_feel = (
+            "刚睡醒，精神还不错" if e.slept_well else "睡得有点短，还有点犯困"
+        )
+        e.updated_at = local
+        if save:
+            self.save_embodied(e)
+        return e
+
     # -------------------- Character Self-Agency (Mind -> World) --------------------
     def get_pending_intention(self) -> str:
         raw = self.store.load_kv("pending_life_intention", "")
@@ -583,14 +823,48 @@ class WorldEngine:
             embodied.current_activity = "睡觉中"
             embodied.physical_friction = "正在睡觉，没看手机"
             embodied.physical_feel = "入睡中"
+            embodied.energy_level = 0.05
+            embodied.activity_absorption = 1.0
             meta["sleep_started_at"] = local.isoformat()
             self.store.save_kv("pending_life_intention", "", at=local)
         else:
-            if embodied.asleep:
-                embodied.asleep = False
+            was_asleep = bool(embodied.asleep)
+            if was_asleep:
+                sleep_started = to_shanghai(meta.get("sleep_started_at")) or embodied.updated_at
+                slept_h = (
+                    max(0.5, (local - sleep_started).total_seconds() / 3600.0)
+                    if sleep_started is not None
+                    else 7.5
+                )
+                self.reset_affect_on_sleep(now=local, slept_hours=slept_h, embodied=embodied, save=False)
                 meta.pop("sleep_started_at", None)
+                meta["last_woke_up_at"] = local.isoformat()
+            else:
+                # Decay previous activity_absorption & autonomic affect BEFORE stamping new updated_at!
+                embodied.activity_absorption = effective_activity_absorption(embodied, local)
+                v_dec, a_dec = decay_core_affect(
+                    embodied.core_affect_valence,
+                    embodied.core_affect_arousal,
+                    updated_at=embodied.affect_updated_at or embodied.updated_at,
+                    now=local,
+                )
+                embodied.core_affect_valence = v_dec
+                embodied.core_affect_arousal = a_dec
+                embodied.affect_updated_at = local
+                if embodied.updated_at is not None:
+                    elapsed_h = max(0.0, (local - embodied.updated_at.astimezone(SHANGHAI_TZ)).total_seconds() / 3600.0)
+                    embodied.awake_hours = round(min(24.0, embodied.awake_hours + elapsed_h), 2)
+                embodied.energy_level = compute_borbely_energy(
+                    awake_hours=embodied.awake_hours,
+                    sleep_debt_hours=embodied.sleep_debt_hours,
+                    local=local,
+                    asleep=False,
+                    slept_well=embodied.slept_well,
+                )
+
             prev_stale = (
-                embodied.updated_at is not None
+                (not was_asleep)
+                and embodied.updated_at is not None
                 and (local - embodied.updated_at.astimezone(SHANGHAI_TZ)).total_seconds() >= 3600.0
             )
             moving_keywords = (
@@ -612,9 +886,10 @@ class WorldEngine:
                     embodied.location = "华东师大闵行校区·食堂"
                 elif is_moving:
                     embodied.location = "华东师大闵行校区·校园途中"
-            if embodied.updated_at is not None:
-                elapsed_h = max(0.0, (local - embodied.updated_at.astimezone(SHANGHAI_TZ)).total_seconds() / 3600.0)
-                embodied.awake_hours = round(min(24.0, embodied.awake_hours + elapsed_h), 2)
+                if any(k in clean for k in ("去洗澡", "洗漱")):
+                    embodied.activity_absorption = 0.78
+                elif is_moving:
+                    embodied.activity_absorption = max(embodied.activity_absorption, 0.35)
             embodied.current_activity = clean[:80]
             self.store.save_kv("pending_life_intention", clean[:120], at=local)
 
@@ -889,10 +1164,13 @@ class WorldEngine:
                 or (slept_hours >= 9.0)
             )
             if should_wake:
-                embodied.asleep = False
                 effective_sleep = slept_hours if slept_hours > 0.5 else 7.5
-                embodied.slept_well = effective_sleep >= 6.0
-                embodied.awake_hours = 0.5
+                self.reset_affect_on_sleep(
+                    now=local,
+                    slept_hours=effective_sleep,
+                    embodied=embodied,
+                    save=False,
+                )
                 embodied.current_activity = "刚醒不久，在宿舍缓神收拾"
                 embodied.physical_friction = ""
                 embodied.physical_feel = (
@@ -902,6 +1180,8 @@ class WorldEngine:
                 return True, round(effective_sleep, 1)
 
             # Still asleep: ensure sleep_started_at is recorded; NEVER settle sleep yet.
+            embodied.energy_level = 0.05
+            embodied.activity_absorption = 1.0
             if not meta.get("sleep_started_at"):
                 meta["sleep_started_at"] = (prev_at or local).isoformat()
             if not embodied.current_activity or embodied.current_activity == "空闲休息":
@@ -910,9 +1190,26 @@ class WorldEngine:
                 embodied.physical_friction = "正在睡觉，没看手机"
             return False, None
 
-        # Currently awake: advance awake_hours
+        # Currently awake: advance awake_hours and Borbély physiological energy + affect decay
         if prev_at is not None and dt_hours > 0:
             embodied.awake_hours = round(min(24.0, embodied.awake_hours + dt_hours), 2)
+        embodied.energy_level = compute_borbely_energy(
+            awake_hours=embodied.awake_hours,
+            sleep_debt_hours=embodied.sleep_debt_hours,
+            local=local,
+            asleep=False,
+            slept_well=embodied.slept_well,
+        )
+        v_dec, a_dec = decay_core_affect(
+            embodied.core_affect_valence,
+            embodied.core_affect_arousal,
+            updated_at=embodied.affect_updated_at or prev_at,
+            now=local,
+        )
+        embodied.core_affect_valence = v_dec
+        embodied.core_affect_arousal = a_dec
+        embodied.affect_updated_at = local
+        embodied.activity_absorption = effective_activity_absorption(embodied, local)
 
         # Express genuine physiological drowsiness without forcing a rigid midnight knockout:
         # she decides herself via life_intention when to sleep, while quiet deep-night hours
@@ -932,6 +1229,8 @@ class WorldEngine:
         )
         if ((2 <= local.hour < 6) and embodied.awake_hours >= 20.0) or deep_night_settle:
             embodied.asleep = True
+            embodied.energy_level = 0.05
+            embodied.activity_absorption = 1.0
             embodied.current_activity = "睡觉中"
             embodied.physical_friction = "正在睡觉，没看手机"
             embodied.physical_feel = "实在熬不住睡着了"
@@ -1544,10 +1843,50 @@ class WorldEngine:
             if isinstance(emb_upd.get("asleep"), bool):
                 if emb_upd["asleep"] and not embodied.asleep:
                     embodied.asleep = True
+                    embodied.energy_level = 0.05
+                    embodied.activity_absorption = 1.0
                     meta["sleep_started_at"] = local.isoformat()
                 elif not emb_upd["asleep"] and embodied.asleep:
                     embodied.asleep = False
+                    embodied.activity_absorption = 0.20
                     meta.pop("sleep_started_at", None)
+            if not embodied.asleep and emb_upd.get("activity_absorption") is not None:
+                try:
+                    raw_abs = float(emb_upd["activity_absorption"])
+                    if math.isfinite(raw_abs):
+                        embodied.activity_absorption = round(max(0.0, min(0.95, raw_abs)), 4)
+                except (TypeError, ValueError):
+                    pass
+
+        # Reload latest core_affect from store so async world LLM round-trip NEVER clobbers
+        # concurrent bookkeeper / solitary affect perturbations!
+        latest_emb = self.load_embodied()
+        embodied.core_affect_valence, embodied.core_affect_arousal = decay_core_affect(
+            latest_emb.core_affect_valence,
+            latest_emb.core_affect_arousal,
+            updated_at=latest_emb.affect_updated_at or latest_emb.updated_at,
+            now=local,
+        )
+        embodied.affect_updated_at = local
+
+        # Equal-treatment autonomic perturbation from objective world events (Zillmann excitation transfer)
+        raw_aff = payload.get("affect_delta")
+        if isinstance(raw_aff, dict):
+            try:
+                dv_f = float(raw_aff.get("valence") or 0.0)
+                da_f = float(raw_aff.get("arousal") or 0.0)
+                dv = max(-0.5, min(0.5, dv_f)) if math.isfinite(dv_f) else 0.0
+                da = max(0.0, min(0.5, da_f)) if math.isfinite(da_f) else 0.0
+                if abs(dv) >= 0.05 or da >= 0.05:
+                    embodied.core_affect_valence = round(
+                        max(-1.0, min(1.0, embodied.core_affect_valence + dv)), 4
+                    )
+                    embodied.core_affect_arousal = round(
+                        max(0.0, min(1.0, embodied.core_affect_arousal + da)), 4
+                    )
+                    embodied.affect_updated_at = local
+            except (TypeError, ValueError):
+                pass
 
         embodied.updated_at = local
         self.save_embodied(embodied)
@@ -1655,6 +1994,7 @@ class WorldEngine:
         *,
         compact_inbound: bool = False,
         query_hint: str = "",
+        phasic_jolt: bool = False,
     ) -> str:
         """Render pure CST objective world reality for Mind Core.
 
@@ -1668,6 +2008,7 @@ class WorldEngine:
         daypart = _daypart_zh(local.hour)
 
         e = self.load_embodied()
+        phys = self.live_physiology_snapshot(local)
         stale_min = (
             max(0.0, (local - e.updated_at.astimezone(SHANGHAI_TZ)).total_seconds() / 60.0)
             if e.updated_at is not None
@@ -1686,7 +2027,14 @@ class WorldEngine:
                 or is_late_night_meal_mismatch
             )
         )
-        live_awake_hours = e.awake_hours + (stale_min / 60.0 if (not e.asleep and e.updated_at is not None) else 0.0)
+        live_awake_hours = float(phys["awake_hours"])
+        somatic_note = describe_raw_somatic_substrate(
+            energy_level=float(phys["energy_level"]),
+            core_affect_valence=float(phys["core_affect_valence"]),
+            core_affect_arousal=float(phys["core_affect_arousal"]),
+            phasic_jolt=phasic_jolt,
+            asleep=bool(e.asleep),
+        )
 
         if e.asleep:
             status_clause = "睡眠中（尚未醒来）"
@@ -1704,6 +2052,7 @@ class WorldEngine:
             "穿干净舒服的日常卫衣，自然黑色中长发松松披着或扎低马尾",
         }
         is_default_appearance = (e.appearance or "").strip() in _DEFAULT_APPEARANCE_STRS
+        somatic_suffix = f"；{somatic_note}" if somatic_note else ""
         if is_stale_scene and e.updated_at is not None:
             prev_hm = e.updated_at.astimezone(SHANGHAI_TZ).strftime("%H:%M")
             h_ago = round(stale_min / 60.0, 1)
@@ -1715,16 +2064,26 @@ class WorldEngine:
             )
             env_line = e.weather
             if compact_inbound and is_default_appearance:
-                appearance_row = f"此刻状态：{status_clause}"
+                appearance_row = (
+                    f"此刻状态：{status_clause}{somatic_suffix}"
+                    if somatic_suffix
+                    else f"此刻状态：{status_clause}"
+                )
             else:
-                appearance_row = f"外观与体感：{e.appearance}（{status_clause}）"
+                appearance_row = f"外观与体感：{e.appearance}{somatic_suffix}（{status_clause}）"
         else:
             loc_act_line = f"地点与活动：{e.location}｜{e.current_activity}"
             env_line = f"{e.weather}；{e.co_presence}" if e.co_presence else e.weather
+            feel_text = (e.physical_feel or "").strip()
+            if somatic_note and somatic_note not in feel_text:
+                if feel_text in {"", "精力正常", "状态自然"}:
+                    feel_text = somatic_note
+                else:
+                    feel_text = f"{feel_text}；{somatic_note}"
             if compact_inbound and is_default_appearance:
-                appearance_row = f"此刻体感：{e.physical_feel}（{status_clause}）"
+                appearance_row = f"此刻体感：{feel_text}（{status_clause}）"
             else:
-                appearance_row = f"外观与体感：{e.appearance}；{e.physical_feel}（{status_clause}）"
+                appearance_row = f"外观与体感：{e.appearance}；{feel_text}（{status_clause}）"
 
         # Test/deterministic check: check existing `test_render_present_world_cst_and_calendar_cues`
         # expects "2026-04-12 14:15 (周日·下午，北京时间)" exact substring — keep exact format!
@@ -1966,4 +2325,10 @@ class WorldEngine:
         return "\n".join(lines)
 
 
-__all__ = ["WorldEngine"]
+__all__ = [
+    "WorldEngine",
+    "compute_borbely_energy",
+    "decay_core_affect",
+    "effective_activity_absorption",
+    "describe_raw_somatic_substrate",
+]

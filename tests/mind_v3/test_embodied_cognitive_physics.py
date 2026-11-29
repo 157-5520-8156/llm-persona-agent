@@ -1,0 +1,995 @@
+"""Anti-lazy invariant tests for Mind v3 Embodied & Sub-Personal Cognitive Physics.
+
+Guards ALL 5 high-risk boundaries explicitly audited with Geoff:
+1. Universal biological homeostasis (Borbély energy + Zillmann residual Core Affect) with
+   equal treatment across stimuli & zero causal diagnosis / attitude commands.
+2. Safe dynamic working-memory bandwidth + VAN phasic circuit-breaker: low energy NEVER
+   starves focal cues or important commitments, and urgent reminders snap her awake!
+3. Unified FTT & Source Monitoring decay: temporal precision drops after 48h, prospective
+   time direction NEVER reverses, private ToM boundaries NEVER blur, and non-user prospective
+   events route privately to solitary reflection.
+4. Continuous physical sensory-arrival pressure R(t) × S(t): zero fixed minute/count cliffs,
+   zero mood/relationship bias, hot-chat phone-in-hand continuity, and authentic sleep gating.
+5. Pure IM affordances (`[引用回复]`, multimodal unbinding, and `[几秒后接着说]` short_continue
+   with counterpart-interjection cancellation and anti-loop protection).
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from companion_daemon.mind_v3.channel_qq import _compute_bubble_cadence_delays
+from companion_daemon.mind_v3.config import MindV3Config
+from companion_daemon.mind_v3.memory_river import MemoryRiver
+from companion_daemon.mind_v3.mind_core import (
+    compute_stimulus_salience,
+    parse_plain_tag_action,
+)
+from companion_daemon.mind_v3.models import (
+    SHANGHAI_TZ,
+    CallTelemetry,
+    ChatMessage,
+    EmbodiedState,
+    LivingNotebook,
+    MindAction,
+)
+from companion_daemon.mind_v3.outreach_governor import OutreachGovernor
+from companion_daemon.mind_v3.runtime import MindV3Runtime
+from companion_daemon.mind_v3.store import MindV3Store
+from companion_daemon.mind_v3.world_engine import (
+    WorldEngine,
+    compute_borbely_energy,
+    decay_core_affect,
+    describe_raw_somatic_substrate,
+    effective_activity_absorption,
+)
+from companion_daemon.onebot_adapter import OneBotReplyTarget
+
+
+def _cst(year: int, month: int, day: int, hour: int, minute: int = 0) -> datetime:
+    return datetime(year, month, day, hour, minute, tzinfo=SHANGHAI_TZ)
+
+
+def _make_config(tmp_path: Path | None = None) -> MindV3Config:
+    root = Path(__file__).resolve().parents[2]
+    db = (tmp_path / "mind_v3.sqlite") if tmp_path is not None else Path(":memory:")
+    return MindV3Config(
+        primary_provider="tokenhub",
+        deepseek_api_key="",
+        deepseek_base_url="http://127.0.0.1:1/v1",
+        deepseek_model="deepseek-chat",
+        gemini_api_key="",
+        gemini_base_url="http://127.0.0.1:1",
+        gemini_model="gemini-3-flash-preview",
+        openai_proxy_url=None,
+        db_path=db,
+        prehistory_db_path=tmp_path / "missing.sqlite" if tmp_path else Path("/nonexistent/pre.sqlite"),
+        character_yaml_path=root / "configs" / "character.yaml",
+        sticker_vault_dir=tmp_path / "stickers" if tmp_path else Path("/tmp/stickers"),
+        bge_base_url="http://127.0.0.1:1",
+        bge_model="bge-m3",
+        onebot_api_url="http://127.0.0.1:1",
+        onebot_access_token=None,
+        onebot_event_token=None,
+        target_user_id="20002",
+        counterpart_name="小林",
+        mind_output_mode="plain_tags",
+        ingress_coalesce_seconds=0.0,
+        bookkeeper_debounce_seconds=0.0,
+    )
+
+
+class _StubPlainLLM:
+    def __init__(self, responses: list[str] | None = None, json_responses: list[dict[str, Any]] | None = None):
+        self.responses = list(responses or ["<想>先看一眼</想>\n<说>\n嗯\n</说>"])
+        self.json_responses = list(json_responses or [{}])
+        self.text_calls: list[dict[str, Any]] = []
+        self.json_calls: list[dict[str, Any]] = []
+
+    async def complete_text(self, **kwargs: Any) -> tuple[str, str, CallTelemetry]:
+        self.text_calls.append(dict(kwargs))
+        txt = self.responses.pop(0) if len(self.responses) > 1 else self.responses[0]
+        return txt, "", CallTelemetry(
+            recorded_at=_cst(2026, 11, 26, 14, 0),
+            provider="stub",
+            model="stub-plain",
+            purpose=str(kwargs.get("purpose") or "test"),
+            latency_ms=10,
+            prompt_tokens=100,
+            cache_hit_tokens=80,
+            completion_tokens=20,
+            cost_cny=0.0,
+        )
+
+    async def complete_json(self, **kwargs: Any) -> tuple[dict[str, Any], CallTelemetry]:
+        self.json_calls.append(dict(kwargs))
+        payload = self.json_responses.pop(0) if len(self.json_responses) > 1 else self.json_responses[0]
+        return dict(payload), CallTelemetry(
+            recorded_at=_cst(2026, 11, 26, 14, 0),
+            provider="stub",
+            model="stub-json",
+            purpose=str(kwargs.get("purpose") or "test"),
+            latency_ms=10,
+            prompt_tokens=100,
+            cache_hit_tokens=80,
+            completion_tokens=20,
+            cost_cny=0.0,
+        )
+
+
+class _FakeReplyTarget:
+    def __init__(self) -> None:
+        self.sent: list[dict[str, Any]] = []
+        self._seq = 9000
+
+    async def reply(self, content: str = "", reply_to_msg_id: str = "", **kwargs: Any) -> dict[str, Any]:
+        self._seq += 1
+        self.sent.append({"content": content, "reply_to_msg_id": reply_to_msg_id})
+        return {"status": "ok", "retcode": 0, "data": {"message_id": self._seq}}
+
+    async def send_face(self, face_id: str) -> dict[str, Any]:
+        self._seq += 1
+        self.sent.append({"face_id": face_id})
+        return {"status": "ok", "retcode": 0, "data": {"message_id": self._seq}}
+
+    async def send_poke(self) -> dict[str, Any]:
+        self.sent.append({"poke": True})
+        return {"status": "ok", "retcode": 0}
+
+
+# ==============================================================================
+# 1. Universal Biological Homeostasis & Zillmann Autonomic Residue
+# ==============================================================================
+
+
+def test_borbely_physiology_and_zillmann_residual_affect_equal_treatment(tmp_path: Path) -> None:
+    # Borbély Two-Process energy curve sanity: fresh morning > post-lunch dip > deep night exhaustion
+    e_morning = compute_borbely_energy(
+        awake_hours=2.5, sleep_debt_hours=0.0, local=_cst(2026, 11, 26, 10, 30)
+    )
+    e_postlunch = compute_borbely_energy(
+        awake_hours=6.5, sleep_debt_hours=0.0, local=_cst(2026, 11, 26, 14, 15)
+    )
+    e_late = compute_borbely_energy(
+        awake_hours=16.5, sleep_debt_hours=2.5, local=_cst(2026, 11, 27, 1, 30)
+    )
+    assert e_morning > e_postlunch > e_late
+    assert e_late < 0.30
+
+    # Equal-treatment Zillmann residual arousal/valence from a non-user bookstore frustration
+    cfg = _make_config(tmp_path)
+    store = MindV3Store(cfg.db_path)
+    world = WorldEngine(cfg, store)
+    t0 = _cst(2026, 11, 26, 15, 0)
+    world.save_embodied(EmbodiedState(awake_hours=7.0, energy_level=0.72, updated_at=t0))
+    world.perturb_core_affect(valence_delta=-0.45, arousal_delta=0.48, now=t0)
+
+    # 45 minutes later: autonomic residue still noticeably present WITHOUT causal diagnosis or attitude orders!
+    t1 = t0 + timedelta(minutes=45)
+    snap = world.live_physiology_snapshot(t1)
+    assert float(snap["core_affect_arousal"]) >= 0.30
+    assert float(snap["core_affect_valence"]) <= -0.30
+    rendered = world.render_present_world(t1, compact_inbound=True)
+    assert "胸口莫名还残着点没散净的闷燥劲" in rendered
+    assert "因为" not in rendered  # ZERO causal attribution triggering Schwarz & Clore discounting
+    assert "敷衍" not in rendered and "冷淡" not in rendered  # ZERO behavioral directive
+
+    # 6 hours later: decays substantially on its own
+    v_6h, a_6h = decay_core_affect(-0.45, 0.48, updated_at=t0, now=t0 + timedelta(hours=6))
+    assert abs(v_6h) < 0.15 and a_6h < 0.10
+
+    # Sleep reset clears residual autonomic noise and restores energy
+    world.reset_affect_on_sleep(now=t0 + timedelta(hours=16), slept_hours=8.0)
+    after_sleep = world.load_embodied()
+    assert after_sleep.core_affect_arousal < 0.10
+    assert abs(after_sleep.core_affect_valence) < 0.15
+    store.close()
+
+
+# ==============================================================================
+# 2. Geoff's Critical Safety Boundary: Low Energy + Important Promise + Urgent Cue
+# ==============================================================================
+
+
+@pytest.mark.asyncio
+async def test_geoff_critical_scenario_low_energy_van_circuit_breaker_and_zero_cue_starvation(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(tmp_path)
+    llm = _StubPlainLLM()
+    rt = MindV3Runtime(config=cfg, llm=llm, reply_target_factory=_FakeReplyTarget, pacing_enabled=False)
+    try:
+        t0 = _cst(2026, 11, 26, 14, 10)
+        # Put her in genuine low-energy drowsy state (`energy_level = 0.18`)
+        rt.world.save_embodied(
+            EmbodiedState(
+                location="华东师大宿舍",
+                current_activity="刚写完一节笔记发呆",
+                physical_feel="熬夜有点犯困",
+                awake_hours=15.0,
+                energy_level=0.18,
+                updated_at=t0,
+            )
+        )
+        # Seed an important shared promise + an unrelated tangential background memory
+        await rt.memory.add_episodic(
+            kind="counterpart_fact",
+            text="和对方约好下午三点一起核对毕业申请材料",
+            occurred_at=_cst(2026, 11, 25, 20, 0),
+            known_by={"self", "user"},
+            prospective_at=_cst(2026, 11, 26, 15, 0),
+            embed=False,
+        )
+        await rt.memory.add_episodic(
+            kind="episodic_world",
+            text="上周路过校门口奶茶店看见换了冬季菜单",
+            occurred_at=_cst(2026, 11, 20, 16, 0),
+            known_by={"self"},
+            embed=False,
+        )
+        nb = rt.store.load_notebook()
+        nb.concrete_anchors.append("[11-25] 约好今天下午三点帮对方核对毕业申请材料")
+        rt.store.save_notebook(nb, at=t0)
+        rt.mind.notebook = nb
+
+        # Case A: Routine casual low-salience ping -> stays in drowsy tonic state (NO false jolt)
+        tripped_casual, _ = compute_stimulus_salience(
+            "今天风好大啊",
+            prospective_cues=rt.memory.prospective_countdown_cues(t0),
+            concrete_anchors=nb.concrete_anchors,
+            wakeup_kind="inbound_qq",
+        )
+        assert tripped_casual is False
+        await rt.handle_inbound_burst(
+            [ChatMessage(id=None, speaker="user", text="今天风好大啊", at=t0, platform_msg_id="m-casual")],
+            now=t0,
+        )
+        casual_prompt = llm.text_calls[-1]["user_prompt"]
+        assert "人已经很困发懵" in casual_prompt
+        assert "一个激灵清醒" not in casual_prompt
+        # Even in low-energy casual turn, prospective commitment itself is NEVER deleted from storage/cues!
+        assert "核对毕业申请材料" in casual_prompt
+
+        # Case B: Geoff's exact critical scenario — user urgently reminds her about the promise!
+        t1 = _cst(2026, 11, 26, 14, 15)
+        await rt.handle_inbound_burst(
+            [
+                ChatMessage(
+                    id=None,
+                    speaker="user",
+                    text="诶下午说好帮我看那个事你是不是忘了！！我这边挺急的",
+                    at=t1,
+                    platform_msg_id="m-urgent",
+                )
+            ],
+            now=t1,
+        )
+        urgent_prompt = llm.text_calls[-1]["user_prompt"]
+        # 1) VAN circuit-breaker snaps her awake (replaces flat sluggishness with physiological jolt!)
+        assert "一个激灵清醒了过来" in urgent_prompt
+        # 2) Important commitment is 100% present (ZERO mechanical amnesia!)
+        assert "核对毕业申请材料" in urgent_prompt
+        assert "还没开始" in urgent_prompt
+
+        # Case C: Direct focal cue query even if `low_bandwidth=True` is forced -> focal memory NEVER dropped!
+        recalled_focal = await rt.memory.spontaneous_recall(
+            "毕业申请材料核对进展怎么样",
+            now=t1,
+            low_bandwidth=True,
+        )
+        assert any("核对毕业申请材料" in line for line in recalled_focal)
+    finally:
+        await rt.aclose()
+
+
+# ==============================================================================
+# 3. Unified FTT Temporal/Source Decay + Equal-Treatment Prospective Routing
+# ==============================================================================
+
+
+@pytest.mark.asyncio
+async def test_unified_ftt_temporal_source_decay_and_strict_tom_privacy(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    store = MindV3Store(cfg.db_path)
+    river = MemoryRiver(cfg, store)
+    now = _cst(2026, 11, 26, 14, 10)
+
+    m_fresh = await river.add_episodic(
+        kind="episodic_chat",
+        text="聊到愚园路那家老咖啡馆的肉桂卷特别香",
+        occurred_at=now - timedelta(hours=10),
+        known_by={"self", "user"},
+        embed=False,
+    )
+    m_mid = await river.add_episodic(
+        kind="episodic_chat",
+        text="聊到周末去苏州河边吹风拍胶片",
+        occurred_at=now - timedelta(days=4),
+        known_by={"self", "user"},
+        embed=False,
+    )
+    m_old_shared = await river.add_episodic(
+        kind="episodic_chat",
+        text="聊起他上次推荐的一部冷门文艺片叫《河岸边的长椅》，说镜头特别慢但看完心里很安静，当时还吐槽片尾字幕滚了整整十分钟。",
+        occurred_at=now - timedelta(days=16),
+        known_by={"self", "user"},
+        embed=False,
+    )
+    m_old_private = await river.add_episodic(
+        kind="episodic_world",
+        text="跟妈妈沈岚通电话时她说老街书店角落漏水刚找师傅修好，还叮嘱我天冷别光顾着省电不开空调。",
+        occurred_at=now - timedelta(days=16),
+        known_by={"self"},
+        embed=False,
+    )
+
+    f_fresh = river.format_with_fading(m_fresh, now)
+    f_mid = river.format_with_fading(m_mid, now)
+    f_old_shared = river.format_with_fading(m_old_shared, now)
+    f_old_private = river.format_with_fading(m_old_private, now)
+
+    # <= 48h retains HH:MM; > 48h drops exact minute clock!
+    assert ":" in f_fresh.split("]", 1)[0]
+    assert ":" not in f_mid.split("]", 1)[0]
+    assert ":" not in f_old_shared.split("]", 1)[0]
+
+    # 7-30d casual shared chat softens detail/source while keeping balanced delimiters
+    assert "大致印象" in f_old_shared and "模糊" in f_old_shared
+    assert f_old_shared.count("《") == f_old_shared.count("》")
+    # Strict ToM privacy invariant: private undisclosed memory NEVER blurred into shared!
+    assert "私下经历，对方按理不知情" in f_old_private
+
+    # Equal-treatment prospective candidates: private appointment INCLUDED and flagged `is_private=True`!
+    await river.add_episodic(
+        kind="episodic_world",
+        text="跟周祺约好今天下午三点去图书馆还绝版诗集",
+        occurred_at=now - timedelta(hours=4),
+        known_by={"self"},
+        prospective_at=_cst(2026, 11, 26, 15, 0),
+        embed=False,
+    )
+    # Normal energy sees pre-event private appointment; low energy skips unprompted post-event monitoring
+    cands_normal = river.prospective_trigger_candidates(now, energy_level=0.80)
+    assert any(c["is_private"] is True and "周祺" in c["hint"] for c in cands_normal)
+    assert all("50 分钟" not in c["hint"] for c in cands_normal)
+
+    # Post-event check at 15:40: normal energy triggers, exhausted energy (<0.35) skips unprompted self-check
+    t_post = _cst(2026, 11, 26, 15, 40)
+    assert len(river.prospective_trigger_candidates(t_post, energy_level=0.80)) == 1
+    assert len(river.prospective_trigger_candidates(t_post, energy_level=0.22)) == 0
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_private_prospective_event_routes_to_solitary_reflection_never_qq(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    llm = _StubPlainLLM(responses=["<想>差点忘了待会儿跟周祺去图书馆还书</想>"])
+    target = _FakeReplyTarget()
+    rt = MindV3Runtime(config=cfg, llm=llm, reply_target_factory=lambda: target, pacing_enabled=False)
+    try:
+        t0 = _cst(2026, 11, 26, 14, 25)
+        await rt.memory.add_episodic(
+            kind="episodic_world",
+            text="跟周祺约好今天下午三点去图书馆还书",
+            occurred_at=t0 - timedelta(hours=3),
+            known_by={"self"},
+            prospective_at=_cst(2026, 11, 26, 15, 0),
+            embed=False,
+        )
+        triggered = await rt.run_organic_triggers(now=t0)
+        assert triggered == "solitary_reflection"
+        assert target.sent == []  # ZERO QQ leakage for private prospective schedule!
+    finally:
+        await rt.aclose()
+
+
+# ==============================================================================
+# 4. Continuous Physical Sensory Arrival Pressure R(t) x S(t) (Zero Mood Bias!)
+# ==============================================================================
+
+
+@pytest.mark.asyncio
+async def test_continuous_sensory_arrival_pressure_zero_mood_bias_and_phone_in_hand_continuity(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(tmp_path)
+    store = MindV3Store(cfg.db_path)
+    gov = OutreachGovernor(store)
+    t0 = _cst(2026, 11, 26, 16, 0)
+    one_item = [{"id": 1, "at": (t0 - timedelta(minutes=2)).isoformat(), "modality": "text"}]
+
+    # 1) Phone-in-hand continuity: if she replied 1 minute ago, even R=0.85 drops eff_R -> 0 -> instant!
+    dec_hot = gov.evaluate_sensory_arrival(
+        now=t0,
+        activity_absorption=0.85,
+        asleep=False,
+        pending_items=one_item,
+        last_self_reply_at=t0 - timedelta(minutes=1),
+        rng_sample=0.99,
+    )
+    assert dec_hot.deliver_now is True
+    assert dec_hot.reason == "phone_in_hand"
+    assert dec_hot.effective_resistance == 0.0
+
+    # 2) Continuous monotonicity (zero cliff): higher wait time & more buzzing raise probability smoothly
+    dec_short = gov.evaluate_sensory_arrival(
+        now=t0,
+        activity_absorption=0.75,
+        asleep=False,
+        pending_items=[{"id": 1, "at": (t0 - timedelta(minutes=1)).isoformat(), "modality": "text"}],
+        last_self_reply_at=t0 - timedelta(hours=1),
+        rng_sample=0.5,
+    )
+    dec_longer = gov.evaluate_sensory_arrival(
+        now=t0,
+        activity_absorption=0.75,
+        asleep=False,
+        pending_items=[{"id": 1, "at": (t0 - timedelta(minutes=12)).isoformat(), "modality": "text"}],
+        last_self_reply_at=t0 - timedelta(hours=1),
+        rng_sample=0.5,
+    )
+    dec_buzz = gov.evaluate_sensory_arrival(
+        now=t0,
+        activity_absorption=0.75,
+        asleep=False,
+        pending_items=[
+            {"id": i, "at": (t0 - timedelta(seconds=20 * i)).isoformat(), "modality": "text"}
+            for i in range(1, 5)
+        ],
+        last_self_reply_at=t0 - timedelta(hours=1),
+        rng_sample=0.5,
+    )
+    assert 0.0 < dec_short.glance_probability < dec_longer.glance_probability < 1.0
+    assert dec_buzz.penetration_pressure > dec_short.penetration_pressure
+    assert dec_buzz.glance_probability > dec_short.glance_probability
+
+    # 3) ZERO mood/relationship coupling: angry vs warm notebook produces bit-for-bit identical physics!
+    store.save_notebook(LivingNotebook(current_mood="气炸了极其恼火", relational_feel="极其冷淡想拉黑"), at=t0)
+    dec_angry = gov.evaluate_sensory_arrival(
+        now=t0,
+        activity_absorption=0.60,
+        asleep=False,
+        pending_items=one_item,
+        last_self_reply_at=t0 - timedelta(hours=1),
+        rng_sample=0.5,
+    )
+    store.save_notebook(LivingNotebook(current_mood="超级开心甜蜜", relational_feel="特别喜欢黏人"), at=t0)
+    dec_warm = gov.evaluate_sensory_arrival(
+        now=t0,
+        activity_absorption=0.60,
+        asleep=False,
+        pending_items=one_item,
+        last_self_reply_at=t0 - timedelta(hours=1),
+        rng_sample=0.5,
+    )
+    assert dec_angry == dec_warm
+
+    # 4) Activity absorption naturally decays over time instead of getting permanently stuck at 0.85
+    e_shower = EmbodiedState(activity_absorption=0.85, updated_at=t0)
+    assert effective_activity_absorption(e_shower, t0 + timedelta(minutes=70)) < 0.40
+    store.close()
+
+    # 5) Full runtime sleep sensory isolation -> holds overnight message -> delivers on wake with wait note!
+    llm = _StubPlainLLM(responses=["<想>刚醒看见消息了</想>\n<说>\n刚醒哈哈\n</说>"])
+    target = _FakeReplyTarget()
+    rt = MindV3Runtime(config=cfg, llm=llm, reply_target_factory=lambda: target, pacing_enabled=True)
+    try:
+        t_night = _cst(2026, 11, 27, 2, 30)
+        rt.world.save_embodied(
+            EmbodiedState(asleep=True, energy_level=0.05, activity_absorption=1.0, updated_at=t_night)
+        )
+        res = await rt.ingest_onebot_event(
+            {
+                "post_type": "message",
+                "message_type": "private",
+                "user_id": 20002,
+                "message_id": 55501,
+                "time": int(t_night.timestamp()),
+                "raw_message": "还没睡吗",
+                "message": [{"type": "text", "data": {"text": "还没睡吗"}}],
+            }
+        )
+        assert res["accepted"] is True
+        assert res.get("sensory_deferred") == "sleeping"
+        assert llm.text_calls == []  # ZERO telepathic wake while asleep!
+
+        # Wake up 5 hours later -> poll_sensory_inbox drains with honest unread wait duration!
+        t_morning = _cst(2026, 11, 27, 7, 45)
+        rt.world.save_embodied(
+            EmbodiedState(asleep=False, energy_level=0.82, activity_absorption=0.10, updated_at=t_morning)
+        )
+        act = await rt.poll_sensory_inbox(now=t_morning)
+        assert act is not None and act.messages == ["刚醒哈哈"]
+        assert "未读消息" in llm.text_calls[-1]["user_prompt"]
+    finally:
+        await rt.aclose()
+
+
+# ==============================================================================
+# 5. Quote Reply, Multimodal Unbinding, Motor Energy Scaling & Short-Continue
+# ==============================================================================
+
+
+@pytest.mark.asyncio
+async def test_quote_reply_e2e_multimodal_unbinding_and_short_continue_interruption(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(tmp_path)
+    llm = _StubPlainLLM()
+    target = _FakeReplyTarget()
+    rt = MindV3Runtime(config=cfg, llm=llm, reply_target_factory=lambda: target, pacing_enabled=False)
+    try:
+        # 1) Static prefix checks: "克制使用" artificial damper removed; new pure buttons present
+        assert "克制使用" not in rt.mind.static_prefix
+        assert "[引用回复]" in rt.mind.static_prefix
+        assert "[几秒后接着说]" in rt.mind.static_prefix
+
+        # 2) Plain-tag parsing for [引用回复] and [几秒后接着说]
+        raw_out = (
+            "<想>先回前面那句猫，顺便再想两秒接着吐槽</想>\n"
+            "<说>\n橘猫胖成煤气罐了\n</说>\n"
+            "[引用回复] 食堂那只橘猫\n"
+            "[几秒后接着说] 10｜刚才还有句想补充的"
+        )
+        parsed, ok = parse_plain_tag_action(raw_out)
+        assert ok is True
+        assert parsed.reply_to_snippet == "食堂那只橘猫"
+        assert parsed.continue_seconds == 10
+        assert parsed.continue_note == "刚才还有句想补充的"
+
+        # 3) Quote-reply end-to-end resolution + graceful fallback when snippet misses
+        t0 = _cst(2026, 11, 26, 18, 0)
+        rt.store.add_message(
+            ChatMessage(
+                id=None,
+                speaker="user",
+                text="你今天去食堂那只橘猫还在吗",
+                at=t0,
+                platform_msg_id="778899",
+            )
+        )
+        rt.store.add_message(
+            ChatMessage(
+                id=None,
+                speaker="user",
+                text="顺便明天下雨记得带伞",
+                at=t0 + timedelta(seconds=2),
+                platform_msg_id="778900",
+            )
+        )
+        delivered = await rt.qq.deliver_action(parsed, now=t0 + timedelta(seconds=5))
+        assert any(d.startswith("message:") for d in delivered)
+        assert any(d == "short_continue:10s" for d in delivered)
+        assert target.sent[0]["reply_to_msg_id"] == "778899"
+
+        # Verify OneBotReplyTarget emits standard OneBot reply + text segment array
+        ob_sent: list[Any] = []
+
+        async def _fake_send(msg: Any) -> dict[str, Any]:
+            ob_sent.append(msg)
+            return {"status": "ok", "retcode": 0, "data": {"message_id": 1}}
+
+        ob = OneBotReplyTarget(api_url="http://127.0.0.1:1", user_id="20002")
+        ob._send_message = _fake_send  # type: ignore[method-assign]
+        await ob.reply(content="在的哈哈", reply_to_msg_id="778899")
+        assert ob_sent[0] == [
+            {"type": "reply", "data": {"id": "778899"}},
+            {"type": "text", "data": {"text": "在的哈哈"}},
+        ]
+
+        # 4) Short-continue fires real 2nd wakeup if quiet AND hard-strips re-chaining (0 infinite loop!)
+        llm.responses = [
+            "<想>补上刚才没说完的</想>\n<说>\n而且今天它还抢了人家烤肠\n</说>\n[几秒后接着说] 10｜套娃测试"
+        ]
+        fired = await rt.process_due_wakes(now=t0 + timedelta(seconds=20))
+        assert fired == 1
+        assert target.sent[-1]["content"] == "而且今天它还抢了人家烤肠"
+        # Anti-loop guard: no chained `short_continue` wake created!
+        assert not any(w.kind == "short_continue" for w in rt.store.pending_wakes())
+
+        # 5) Short-continue cancels cleanly if counterpart interjects before due_at!
+        await rt.qq.deliver_action(
+            MindAction(messages=["等等"], continue_seconds=15, continue_note="接着想"),
+            now=t0 + timedelta(seconds=30),
+        )
+        assert any(w.kind == "short_continue" for w in rt.store.pending_wakes())
+        # Counterpart interjects 4s later
+        rt.store.add_message(
+            ChatMessage(
+                id=None,
+                speaker="user",
+                text="怎么啦",
+                at=t0 + timedelta(seconds=34),
+                platform_msg_id="778905",
+            )
+        )
+        fired_after_interject = await rt.process_due_wakes(now=t0 + timedelta(seconds=50))
+        assert fired_after_interject == 0
+
+        # 6) Motor typing speed scales gently with physiological energy (tired thumbs slightly slower)
+        _, d_fresh = _compute_bubble_cadence_delays(["嗯", "刚才刚忙完"], plan_id="p1", energy_level=0.85)
+        _, d_tired = _compute_bubble_cadence_delays(["嗯", "刚才刚忙完"], plan_id="p1", energy_level=0.18)
+        assert d_tired[1] > d_fresh[1]
+
+        # 7) Describe raw somatic substrate never emits attitude orders even on extreme states
+        txt_jolt = describe_raw_somatic_substrate(
+            energy_level=0.15,
+            core_affect_valence=-0.4,
+            core_affect_arousal=0.4,
+            phasic_jolt=True,
+        )
+        assert "一个激灵清醒了过来" in txt_jolt
+        assert "胸口莫名还残着点没散净的闷燥劲" in txt_jolt
+    finally:
+        await rt.aclose()
+
+
+# ==============================================================================
+# 6. Round-2 Adversarial Audit Regression Suite (All 9 P0s + Key P1s!)
+# ==============================================================================
+
+
+@pytest.mark.asyncio
+async def test_audit_p0_van_keyword_free_paraphrase_recall_and_chain_continuity(
+    tmp_path: Path,
+) -> None:
+    """Repro guards for Auditor-1 P0-1: zero keyword false jolts, zero dense-cosine fatigue amnesia,
+    and zero 2-turn chain snap-back to drowsiness!"""
+    cfg = _make_config(tmp_path)
+    store = MindV3Store(cfg.db_path)
+    river = MemoryRiver(cfg, store)
+    now = _cst(2026, 11, 26, 14, 15)
+
+    # 1) Zero keyword false jolts on casual late-night texts
+    for casual in ("哈哈救命这也太好笑了", "我马上睡了晚安", "别急，你先休息吧"):
+        tripped, _ = compute_stimulus_salience(casual, wakeup_kind="inbound_qq")
+        assert tripped is False, f"false keyword jolt on casual text: {casual}"
+
+    # 2) Paraphrased commitment WITHOUT prospective_at and with 0 bigram overlap (dense cos=0.65)
+    #    MUST still be retrieved even when `low_bandwidth=True`!
+    vec_q = [1.0, 0.0, 0.0, 0.0]
+    vec_doc = [0.65, (1.0 - 0.65**2) ** 0.5, 0.0, 0.0]
+
+    async def _fake_embed(text: str) -> list[float] | None:
+        return vec_doc if "简历" in text else vec_q
+
+    river.embed_text = _fake_embed  # type: ignore[method-assign]
+    await river.add_episodic(
+        kind="counterpart_fact",
+        text="这周末答应帮小林看秋招简历",
+        occurred_at=now - timedelta(hours=18),
+        known_by={"self", "user"},
+        prospective_at=None,
+        embed=True,
+    )
+    recalled = await river.spontaneous_recall("那个文件发你邮箱啦方便瞄一眼吗", now=now, low_bandwidth=True)
+    assert any("秋招简历" in line for line in recalled)
+
+    # 3) Single content-bigram match against imminent prospective cue trips VAN cleanly!
+    tripped_1bi, _ = compute_stimulus_salience(
+        "那个材料我发你邮箱啦，方便看一眼吗？",
+        prospective_cues=["[还没开始｜大概就在待会儿这一个来小时里（今天下午）] 核对毕业申请材料"],
+        wakeup_kind="inbound_qq",
+    )
+    assert tripped_1bi is True
+
+    # 4) 2-turn chain continuity: Turn 2 short follow-up stays awake via chain_texts!
+    tripped_chain, _ = compute_stimulus_salience(
+        "那现在方便看一眼吗？",
+        prospective_cues=["[还没开始｜大概就在待会儿这一个来小时里（今天下午）] 核对毕业申请材料"],
+        chain_texts=["我毕业申请材料最后一步卡住了"],
+        wakeup_kind="inbound_qq",
+    )
+    assert tripped_chain is True
+    store.close()
+
+
+def test_audit_p0_physiology_nan_self_intention_31h_no_rebound_and_sleep_reset(tmp_path: Path) -> None:
+    """Repro guards for Auditor-1 P0-2: NaN safety, awake_hours=0.0, apply_self_intention no teleport,
+    31h no rebound, and reset_affect_on_sleep consistency."""
+    # 1) NaN & falsy-zero safety in EmbodiedState.from_dict
+    e_nan = EmbodiedState.from_dict(
+        {
+            "energy_level": "nan",
+            "sleep_debt_hours": "nan",
+            "activity_absorption": "nan",
+            "core_affect_valence": "nan",
+            "core_affect_arousal": "inf",
+            "awake_hours": 0.0,
+        }
+    )
+    assert e_nan.energy_level == 0.78
+    assert e_nan.sleep_debt_hours == 0.0
+    assert e_nan.activity_absorption == 0.10
+    assert e_nan.core_affect_valence == 0.0
+    assert e_nan.core_affect_arousal == 0.0
+    assert e_nan.awake_hours == 0.0
+
+    # 2) apply_self_intention at 23:00 (15h after 08:00) NEVER teleports energy or re-arms stale absorption
+    cfg = _make_config(tmp_path)
+    store = MindV3Store(cfg.db_path)
+    world = WorldEngine(cfg, store)
+    t_am = _cst(2026, 11, 26, 8, 0)
+    world.save_embodied(
+        EmbodiedState(awake_hours=0.5, energy_level=0.80, activity_absorption=0.85, updated_at=t_am)
+    )
+    t_pm = _cst(2026, 11, 26, 23, 0)
+    world.apply_self_intention("回宿舍躺着刷手机", now=t_pm)
+    snap_after = world.live_physiology_snapshot(t_pm + timedelta(minutes=5))
+    assert float(snap_after["energy_level"]) < 0.45
+    assert float(snap_after["activity_absorption"]) < 0.45
+
+    # 3) 31h continuous wakefulness NEVER rebounds energy above 0.38
+    e_31h = compute_borbely_energy(
+        awake_hours=31.0, sleep_debt_hours=0.0, local=_cst(2026, 11, 27, 15, 30)
+    )
+    assert e_31h < 0.30
+
+    # 4) reset_affect_on_sleep updates awake_hours/updated_at so snapshot 5m later is fresh!
+    t_wake = _cst(2026, 11, 27, 8, 0)
+    world.reset_affect_on_sleep(now=t_wake, slept_hours=8.0)
+    snap_wake = world.live_physiology_snapshot(t_wake + timedelta(minutes=5))
+    assert float(snap_wake["awake_hours"]) < 1.0
+    assert float(snap_wake["energy_level"]) > 0.70
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_audit_p0_sensory_no_telepathic_leak_unseen_recall_and_native_arrival_note(
+    tmp_path: Path,
+) -> None:
+    """Repro guards for Auditor-2 P0 #1, #2, #3, #4: deferred messages never leak into check-in/solitary,
+    unseen recall while sleeping triggers ZERO ghost wakeups, and native_history_mode preserves wait note."""
+    cfg = _make_config(tmp_path)
+    llm = _StubPlainLLM(responses=["<想>安静独处一会儿</想>", "<想>嗯？</想>\n<说>\n嗯\n</说>"])
+    target = _FakeReplyTarget()
+    rt = MindV3Runtime(config=cfg, llm=llm, reply_target_factory=lambda: target, pacing_enabled=True)
+    try:
+        t0 = _cst(2026, 11, 26, 15, 0)
+        rt.world.save_embodied(
+            EmbodiedState(asleep=False, energy_level=0.75, activity_absorption=0.90, updated_at=t0)
+        )
+        # Send message while absorbed -> deferred into pending_sensory_inbox (force deferral via asleep)
+        rt.world.save_embodied(
+            EmbodiedState(asleep=True, energy_level=0.05, activity_absorption=1.0, updated_at=t0)
+        )
+        res = await rt.ingest_onebot_event(
+            {
+                "post_type": "message",
+                "message_type": "private",
+                "user_id": 20002,
+                "message_id": 66601,
+                "time": int(t0.timestamp()),
+                "raw_message": "秘密测试消息绝对不该在独处里透视到",
+                "message": [{"type": "text", "data": {"text": "秘密测试消息绝对不该在独处里透视到"}}],
+            }
+        )
+        assert res.get("sensory_deferred") == "sleeping"
+
+        # Awake check-in & solitary_reflect while message is STILL in pending_sensory_inbox: ZERO telepathic leak!
+        rt.world.save_embodied(
+            EmbodiedState(asleep=False, energy_level=0.75, activity_absorption=0.90, updated_at=t0)
+        )
+        feed_non_inbound = rt.qq.render_sensory_feed(t0 + timedelta(minutes=1), is_inbound=False)
+        assert "秘密测试消息" not in feed_non_inbound
+        hist_non_inbound, burst_non_inbound = rt.mind._build_native_chat_history(
+            now_cst=t0 + timedelta(minutes=1), is_inbound=False
+        )
+        assert "秘密测试消息" not in str(hist_non_inbound) + burst_non_inbound
+
+        # Unseen friend_recall while still deferred -> removes from pending_sensory_inbox -> ZERO ghost wakeup!
+        await rt.ingest_onebot_event(
+            {
+                "post_type": "notice",
+                "notice_type": "friend_recall",
+                "user_id": 20002,
+                "message_id": 66601,
+                "time": int((t0 + timedelta(minutes=2)).timestamp()),
+            }
+        )
+        rt.world.save_embodied(
+            EmbodiedState(asleep=False, energy_level=0.82, activity_absorption=0.05, updated_at=t0 + timedelta(minutes=5))
+        )
+        ghost_act = await rt.poll_sensory_inbox(now=t0 + timedelta(minutes=5))
+        assert ghost_act is None
+        assert target.sent == []
+
+        # Native history mode preserves sensory_arrival_note!
+        rt.store.add_message(
+            ChatMessage(id=None, speaker="user", text="你洗完澡了吗", at=t0 + timedelta(minutes=6), platform_msg_id="66602")
+        )
+        _, latest_burst = rt.mind._build_native_chat_history(
+            now_cst=t0 + timedelta(minutes=20),
+            is_inbound=True,
+            sensory_arrival_note="（刚腾出手或醒来拿起手机，看到 约 14 分钟 前发来的未读消息）",
+        )
+        assert "14 分钟" in latest_burst and "未读消息" in latest_burst
+    finally:
+        await rt.aclose()
+
+
+@pytest.mark.asyncio
+async def test_audit_p0_quote_reply_dedupe_tag_leak_and_short_continue_guards(tmp_path: Path) -> None:
+    """Repro guards for Auditor-2 P0 #8, #9, #10, #12, #13, #14:
+    - Quote reply slight-punct dedupe, wrong-bubble index, inline colon tag leak, numeric/exact/Dice match, face segs
+    - Standalone [几秒后接着说] triggers confirm_silence (no black hole)
+    - short_continue adds 0.0 ambient social pressure & cancels on mid-flight interjection
+    - Standalone sticker/react not mislabeled as silence in bookkeeper."""
+    # 1) Slight punctuation difference in [引用回复] MUST NOT duplicate bubbles; quotes exact bubble index!
+    act_dup, ok = parse_plain_tag_action(
+        "<想>回两条</想>\n<说>\n哈哈哈笑死\n在的，胖成煤气罐了！\n</说>\n[引用回复] 橘猫｜在的，胖成煤气罐了"
+    )
+    assert ok is True
+    assert act_dup.messages == ["哈哈哈笑死", "在的，胖成煤气罐了！"]
+    assert act_dup.reply_to_bubble_index == 1
+
+    # 2) Inline-colon tag inside <说> MUST NOT leak raw control tag into QQ bubbles!
+    act_inline, _ = parse_plain_tag_action(
+        "<想>试试</想>\n<说>\n[引用回复：食堂那只橘猫] 胖成煤气罐了\n</说>"
+    )
+    assert act_inline.messages == ["胖成煤气罐了"]
+    assert act_inline.reply_to_snippet == "食堂那只橘猫"
+
+    # 3) Separatorless [几秒后接着说] with digit inside note MUST preserve note!
+    act_note, _ = parse_plain_tag_action("<想>嗯</想>\n<说>\n等等\n</说>\n[几秒后接着说] 还有第2点想说")
+    assert act_note.continue_seconds == 12
+    assert act_note.continue_note == "还有第2点想说"
+
+    # 4) Resolver guards: exclude poke:..., 1-char post-punct, exact `"哈哈"` over `"哈哈镜"`, Dice anti-hijack
+    cfg = _make_config(tmp_path)
+    llm = _StubPlainLLM(
+        responses=[
+            # Turn 1: standalone [几秒后接着说] without <说> -> confirm_silence fires!
+            "<想>先缓两秒组织语言</想>\n[几秒后接着说] 10｜想好再回",
+            "<想>还是回一句</想>\n<说>\n等等我刚看到\n</说>",
+        ]
+    )
+    target = _FakeReplyTarget()
+    rt = MindV3Runtime(config=cfg, llm=llm, reply_target_factory=lambda: target, pacing_enabled=False)
+    try:
+        t0 = _cst(2026, 11, 26, 18, 0)
+        rt.store.add_message(ChatMessage(id=None, speaker="user", text="[在QQ戳了戳你]", at=t0, modality="poke", platform_msg_id="poke:20002:999"))
+        rt.store.add_message(ChatMessage(id=None, speaker="user", text="哈哈", at=t0 + timedelta(seconds=1), platform_msg_id="101"))
+        rt.store.add_message(ChatMessage(id=None, speaker="user", text="你觉得哈哈镜好玩吗", at=t0 + timedelta(seconds=2), platform_msg_id="102"))
+        rt.store.add_message(ChatMessage(id=None, speaker="user", text="去食堂", at=t0 + timedelta(seconds=3), platform_msg_id="103"))
+        rt.store.add_message(ChatMessage(id=None, speaker="user", text="去食堂看橘猫结果橘猫跑了", at=t0 + timedelta(seconds=4), platform_msg_id="104"))
+
+        assert rt.qq._resolve_reply_target_platform_id("你！") == ""
+        assert rt.qq._resolve_reply_target_platform_id("哈哈") == "101"
+        assert rt.qq._resolve_reply_target_platform_id("去食堂看橘猫结果跑了") == "104"
+        assert rt.qq._resolve_reply_target_platform_id("根本不存在的一段话") == ""
+
+        # OneBot quote-reply preserves inline [doge] face segments!
+        ob_sent: list[Any] = []
+        ob = OneBotReplyTarget(api_url="http://127.0.0.1:1", user_id="20002")
+
+        async def _cap_send(msg: Any) -> dict[str, Any]:
+            ob_sent.append(msg)
+            return {"status": "ok", "retcode": 0, "data": {"message_id": 1}}
+
+        ob._send_message = _cap_send  # type: ignore[method-assign]
+        await ob.reply(content="真的假的[doge]", reply_to_msg_id="104")
+        assert ob_sent[0][0] == {"type": "reply", "data": {"id": "104"}}
+        assert any(seg.get("type") == "face" for seg in ob_sent[0])
+
+        # Standalone [几秒后接着说] without <说> triggers confirm_silence recovery (ZERO black hole!)
+        act_rec = await rt.handle_inbound_burst(
+            [ChatMessage(id=None, speaker="user", text="在干嘛呢", at=t0 + timedelta(seconds=10), platform_msg_id="105")],
+            now=t0 + timedelta(seconds=10),
+        )
+        assert len(llm.text_calls) == 2
+        assert act_rec.messages == ["等等我刚看到"]
+
+        # short_continue adds 0.0 ambient social pressure!
+        p_before = rt.governor.snapshot(t0 + timedelta(seconds=20))["social_pressure"]
+        rt.governor.record_wakeup_outcome(wakeup_kind="short_continue", now=t0 + timedelta(seconds=20), spoke_qq=True)
+        p_after = rt.governor.snapshot(t0 + timedelta(seconds=20))["social_pressure"]
+        assert p_after == p_before
+
+        # Calendar-factual fuzzy past label on Monday at age_days=7.0 MUST NOT say "这周早些时候"!
+        from companion_daemon.mind_v3.memory_river import _fuzzy_past_time_label, _soft_hazy_clip
+
+        mon_now = _cst(2026, 11, 23, 10, 0)
+        assert _fuzzy_past_time_label(mon_now - timedelta(days=7), mon_now, 7.0) == "大约上周"
+        assert _fuzzy_past_time_label(mon_now - timedelta(days=5), mon_now, 5.0) == "大约上周"
+
+        # Delimiter clipping handles ASCII `"` and strips trailing `…`/`：`/`!` cleanly
+        c_dq = _soft_hazy_clip('那天他很认真地跟我说:"其实我这段时间一直在犹豫要不要直接回老家找工作发展呢', max_chars=36)
+        assert c_dq.count('"') % 2 == 0
+        c_ell = _soft_hazy_clip("那天聊起去年的事，他沉默了好一会儿最后才轻轻叹了口气……真的挺无奈的", max_chars=29)
+        assert not c_ell.endswith("……")
+        c_col = _soft_hazy_clip("今天下午在图书馆三楼角落整理文献的时候学姐凑过来小声问了一句：你还好吗", max_chars=32)
+        assert "：…" not in c_col
+    finally:
+        await rt.aclose()
+
+
+@pytest.mark.asyncio
+async def test_audit_r2_recall_anti_telepathy_negative_napcat_id_and_dual_quote(tmp_path: Path) -> None:
+    """Repro guards for Round-2 P0 (proactive checkin + recall anti-telepathy) & P1s
+    (NapCat signed negative message_id, dual [引用回复] non-cross-quoting, calm positive mood no false VAN)."""
+    cfg = _make_config(tmp_path)
+    llm = _StubPlainLLM(responses=["<想>刚忙完</想>\n<说>\n刚忙完出来\n</说>"])
+    target = _FakeReplyTarget()
+    rt = MindV3Runtime(config=cfg, llm=llm, reply_target_factory=lambda: target, pacing_enabled=True)
+    try:
+        t0 = _cst(2026, 11, 26, 15, 0)
+        # 1) P0 anti-telepathy: secret deferred while absorbed -> check-in sends self msg -> user recalls secret ->
+        #    _was_message_seen_before_recall MUST return False and NEVER leak secret to LLM!
+        rt.world.save_embodied(
+            EmbodiedState(asleep=True, energy_level=0.05, activity_absorption=1.0, updated_at=t0)
+        )
+        await rt.ingest_onebot_event(
+            {
+                "post_type": "message",
+                "message_type": "private",
+                "user_id": 20002,
+                "message_id": -1928374651,  # NapCat negative 32-bit signed ID!
+                "time": int(t0.timestamp()),
+                "raw_message": "其实我偷偷暗恋你很久了",
+                "message": [{"type": "text", "data": {"text": "其实我偷偷暗恋你很久了"}}],
+            }
+        )
+        # Simulate intervening proactive check-in sending a `self` row while secret is STILL deferred
+        rt.world.save_embodied(
+            EmbodiedState(asleep=False, energy_level=0.78, activity_absorption=0.85, updated_at=t0 + timedelta(seconds=30))
+        )
+        await rt.run_living_checkin(now=t0 + timedelta(seconds=30), hint="忙完歇会儿", wakeup_kind="come_back")
+        assert len(target.sent) == 1
+        # User recalls secret BEFORE poll_sensory_inbox drains it
+        rec_res = await rt.ingest_onebot_event(
+            {
+                "post_type": "notice",
+                "notice_type": "friend_recall",
+                "user_id": 20002,
+                "message_id": -1928374651,
+                "time": int((t0 + timedelta(seconds=35)).timestamp()),
+            }
+        )
+        assert rec_res["seen_before_recall"] is False
+        # Poll inbox -> ZERO ghost reply, ZERO secret leak!
+        assert await rt.poll_sensory_inbox(now=t0 + timedelta(seconds=40)) is None
+        assert len(target.sent) == 1
+
+        # 2) NapCat negative 32-bit message_id resolves cleanly for [引用回复]
+        rt.store.add_message(
+            ChatMessage(
+                id=None,
+                speaker="user",
+                text="食堂那只橘猫还在吗",
+                at=t0 + timedelta(minutes=2),
+                platform_msg_id="-1928374652",
+            )
+        )
+        assert rt.qq._resolve_reply_target_platform_id("食堂那只橘猫") == "-1928374652"
+
+        # 3) Dual [引用回复] lines MUST NOT cross-quote bubble #2 onto snippet #1!
+        act_dual, _ = parse_plain_tag_action(
+            "<想>回两条</想>\n"
+            "[引用回复] 食堂那只橘猫｜胖成煤气罐了\n"
+            "[引用回复] 明天下雨记得带伞｜好嘞记着啦"
+        )
+        assert act_dual.reply_to_snippet == "食堂那只橘猫"
+        assert act_dual.reply_to_bubble_index == 0
+        assert act_dual.messages == ["胖成煤气罐了", "好嘞记着啦"]
+
+        # 4) apply_self_intention waking from sleep clears physical_friction & physical_feel
+        rt.world.apply_self_intention("困了先睡觉", now=_cst(2026, 11, 26, 23, 30))
+        rt.world.apply_self_intention("起床吃早饭", now=_cst(2026, 11, 27, 8, 0))
+        w_wake = rt.world.render_present_world(_cst(2026, 11, 27, 8, 5))
+        assert "入睡中" not in w_wake
+        assert "正在睡觉，没看手机" not in w_wake
+
+        # 5) Calm positive mood ("轻松"/"踏实") + mundane ping does NOT trip VAN phasic jolt!
+        tripped_calm, _ = compute_stimulus_salience(
+            "今天下午好冷啊",
+            prospective_cues=["[还没开始｜大概就在今天下午] 核对毕业申请材料"],
+            has_active_affect=False,
+            wakeup_kind="inbound_qq",
+        )
+        assert tripped_calm is False
+    finally:
+        await rt.aclose()

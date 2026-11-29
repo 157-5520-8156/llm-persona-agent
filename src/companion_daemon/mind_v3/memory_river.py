@@ -164,6 +164,51 @@ def _format_hm_duration(total_minutes: int) -> str:
     return f"{h} 小时 {m} 分钟"
 
 
+def _daypart_zh_mem(hour: int) -> str:
+    if 0 <= hour < 5:
+        return "凌晨"
+    if 5 <= hour < 9:
+        return "早上"
+    if 9 <= hour < 12:
+        return "上午"
+    if 12 <= hour < 14:
+        return "中午"
+    if 14 <= hour < 18:
+        return "下午"
+    if 18 <= hour < 20:
+        return "傍晚"
+    return "晚上"
+
+
+def _fuzzy_past_time_label(occ_cst: datetime, now_cst: datetime, age_days: float) -> str:
+    """Human temporal source-monitoring decay (Johnson et al. 1993): drops HH:MM after 48h.
+
+    Calendar-factual across all weekdays Mon-Sun (NEVER calls last week '这周早些时候'!).
+    """
+    if age_days <= 2.0:
+        return occ_cst.strftime("%m-%d %H:%M")
+    day_diff = (now_cst.date() - occ_cst.date()).days
+    dp = _daypart_zh_mem(occ_cst.hour)
+    if age_days <= 7.0:
+        if day_diff <= 2:
+            return f"前天{dp}"
+        if day_diff <= 4:
+            return f"前几天{dp}"
+        same_iso_week = occ_cst.isocalendar()[:2] == now_cst.isocalendar()[:2]
+        if same_iso_week and day_diff <= 6:
+            return "这周早些时候"
+        return "大约上周"
+    if age_days <= 13.0:
+        return "大约上周"
+    if age_days <= 21.0:
+        return "约两周前"
+    if age_days <= 30.0:
+        return "约两三周前"
+    if age_days <= 60.0:
+        return "约一个多月前"
+    return occ_cst.strftime("%Y年%m月左右")
+
+
 def extract_prospective_datetime(text: str, now: datetime) -> datetime | None:
     """Parse Chinese relative/explicit prospective time expressions into exact Asia/Shanghai CST datetime.
 
@@ -368,7 +413,17 @@ def _close_unbalanced_delimiters(text: str) -> str:
     }
     closers = set(pairs.values())
     stack: list[str] = []
+    ascii_dq_open = False
     for ch in text:
+        if ch == '"':
+            if ascii_dq_open:
+                if stack and stack[-1] == '"':
+                    stack.pop()
+                ascii_dq_open = False
+            else:
+                stack.append('"')
+                ascii_dq_open = True
+            continue
         closer = pairs.get(ch)
         if closer is not None:
             stack.append(closer)
@@ -410,7 +465,7 @@ def _soft_hazy_clip(text: str, *, max_chars: int = 64) -> str:
                 cut_pos = idx
                 break
     prefix = (window[:cut_pos] if cut_pos > 0 else window[: max(1, max_chars - 1)]).rstrip(
-        "。！？，；、 （([【「『“‘《"
+        "。！？，；、：:;.!?…~～—- （([【「『“‘《\"'"
     )
     if not prefix:
         prefix = window[: max(1, max_chars - 1)]
@@ -665,17 +720,27 @@ class MemoryRiver:
             return f"[过往记忆·{occ_cst.year}年]{who_tag} {body}"
         if rec.kind == "life_chapter":
             stamp = occ_cst.strftime("%Y年%m月" if age_days > 45.0 else "%m月%d日")
-            return f"[过往阶段章节·{stamp}]{who_tag} {rec.text[:140]}"
-        if age_days <= 7.0:
+            return f"[过往阶段章节·{stamp}]{who_tag} {_soft_hazy_clip(rec.text, max_chars=140)}"
+        if age_days <= 2.0:
             stamp = occ_cst.strftime("%m-%d %H:%M")
             return f"[{stamp}]{who_tag} {rec.text}"
+        fuzzy_stamp = _fuzzy_past_time_label(occ_cst, now_cst, age_days)
+        if age_days <= 7.0:
+            return f"[{fuzzy_stamp}]{who_tag} {rec.text}"
         if age_days <= 30.0:
-            stamp = occ_cst.strftime("%m-%d %H:%M")
-            gist = rec.text[:80] + ("…" if len(rec.text) > 80 else "")
-            return f"[{stamp}·大致印象]{who_tag} {gist}"
-        stamp = occ_cst.strftime("%Y-%m-%d" if age_days > 60.0 else "%m-%d")
+            gist = _soft_hazy_clip(rec.text, max_chars=80)
+            # Safe Source Monitoring decay (Brainerd & Reyna / Johnson et al.):
+            # ONLY soften casual older shared chat; NEVER blur private undisclosed ToM boundaries!
+            if (
+                "user" in rec.known_by
+                and rec.kind == "episodic_chat"
+                and rec.prospective_at is None
+                and age_days >= 12.0
+            ):
+                return f"[{fuzzy_stamp}·大致印象，细节有点模糊] {gist}"
+            return f"[{fuzzy_stamp}·大致印象]{who_tag} {gist}"
         hazy = _soft_hazy_clip(rec.text, max_chars=64)
-        return f"[{stamp}·较久远模糊印象]{who_tag} {hazy}"
+        return f"[{fuzzy_stamp}·较久远模糊印象]{who_tag} {hazy}"
 
     async def spontaneous_recall(
         self,
@@ -691,15 +756,15 @@ class MemoryRiver:
         top_k_semantic: int = 2,
         prehistory_max_chars: int = 360,
         exclude_recent_hours: float = 0.0,
+        low_bandwidth: bool = False,
     ) -> list[str]:
-        """Unified 6D CCRT resonance + BGE-M3 multi-cue recall with dedicated long-term semantic slots.
+        """Unified 6D CCRT resonance + BGE-M3 multi-cue recall with safe dynamic bandwidth.
 
-        Upgrades (zero wheel-reinventing):
-        1. Equal treatment: 6D resonance scans ALL memories (`semantic_repertoire`, `episodic_self`,
-           `episodic_world`, `life_chapter`, `episodic_chat`) — NO `"user" in known_by` exclusion!
-        2. Dedicated long-term semantic slot (`top_k_semantic`) with ZERO 24h recency boost so
-           weeks-old internalized repertoire/views never get starved by recent daily chatter.
-        3. Passes live `active_affect_dims` & `relational_asymmetry` into existing 6D scorers.
+        Safety invariants (Einstein & McDaniel 2005 + Tulving & Pearlstone 1966):
+        - When `low_bandwidth=True` (tonic low energy with NO phasic circuit-breaker), ONLY
+          non-focal associative drift narrows (weak tangential arcs & background prehistory).
+        - Focal cued hits (direct strong cue overlap/dense hit OR prospective commitments) are
+          100% protected and NEVER dropped due to fatigue.
         """
         q = (query or "").strip()
         if not q or len(q) < 4 or _LOW_INFO_RE.match(q):
@@ -708,7 +773,7 @@ class MemoryRiver:
         now_cst = to_shanghai(now) or now_shanghai()
         out: list[str] = []
 
-        # 1. 6D CCRT / psychological resonance against 20y causal arcs (now with live affect & asymmetry!)
+        # 1. 6D CCRT / psychological resonance against 20y causal arcs (narrowed drift if low_bandwidth)
         try:
             arcs = at.match_causal_arc_resonance(
                 query_text=q,
@@ -717,11 +782,9 @@ class MemoryRiver:
                 relational_asymmetry=relational_asymmetry,
                 unresolved_texts=tuple(unresolved_texts or ()),
             )
-            # Because all 9 causal arcs are already resident verbatim in `static_prefix`, surface
-            # at most 1 strongly resonant arc (`score_bp >= 1400`) clipped cleanly on a clause
-            # boundary (eliminates weak unrelated arc bleed & mid-word `[:140]` truncation!).
+            arc_min_bp = 2100 if low_bandwidth else 1400
             for arc in arcs:
-                if int(arc.get("score_bp") or 0) < 1400:
+                if int(arc.get("score_bp") or 0) < arc_min_bp:
                     continue
                 title = str(arc.get("title") or "").strip()
                 summary = str(
@@ -731,9 +794,6 @@ class MemoryRiver:
                     or ""
                 ).strip()
                 if title:
-                    # All 9 causal arcs' `choice_cost_aftermath` are 146-234 chars (Sentence 1 = past
-                    # backstory, Sentence 2 = present-day psychological dilemma); `max_chars=240`
-                    # preserves Sentence 2 intact while guarding any future oversized entry cleanly.
                     clean_sum = _soft_hazy_clip(summary, max_chars=240) if summary else ""
                     line = (
                         f"[20年过往共鸣·{title}] {clean_sum}"
@@ -751,8 +811,6 @@ class MemoryRiver:
         # 2. Active memories split into two non-competing retrieval slots:
         #    - Slot A (`sem_scored`): `semantic_repertoire` + `>72h` older memories, ZERO recency boost!
         #    - Slot B (`epi_scored`): recent/general episodic memories
-        #    Load long-term `semantic_repertoire` & `life_chapter` independently so 500+ episodic rows
-        #    NEVER starve months-old assets!
         episodic_rows = list(self.store.all_active_memories(limit=500))
         seen_mem_ids = {r.mem_id for r in episodic_rows}
         if hasattr(self.store, "all_active_memories_by_kind"):
@@ -768,7 +826,6 @@ class MemoryRiver:
         epi_scored: list[tuple[float, EpisodicMemory]] = []
         for rec in episodic_rows:
             age_h = max(0.0, (now_cst - rec.occurred_at).total_seconds() / 3600.0)
-            # Apply `exclude_recent_hours` uniformly across ALL kinds (prevents 0s same-tick self-echo!)
             if exclude_recent_hours > 0.0 and age_h < exclude_recent_hours:
                 continue
             search_text = _split_semantic_repertoire(rec.text)[0] if rec.kind == "semantic_repertoire" else rec.text
@@ -777,12 +834,15 @@ class MemoryRiver:
             r_bi = _cjk_bigrams(search_text)
             lex = len(q_bi & r_bi) / max(1, min(len(q_bi), 6)) if (q_bi and r_bi) else 0.0
             base_rel = (0.72 * dense + 0.28 * lex) if has_dense else lex
-            # Gate on genuine relevance so recency alone never drags unrelated memories in
+            # Gate on genuine relevance so recency alone never drags unrelated memories in.
+            # IRON SAFETY INVARIANT: Direct Step-2 episodic/fact/semantic cue matches ALWAYS stay
+            # at 100% full sensitivity even when `low_bandwidth=True` (so paraphrased commitments
+            # with strong dense cosine NEVER get dropped due to fatigue!); `low_bandwidth` ONLY
+            # narrows unprompted tangential 20y drift (Step 1 arcs, Step 2b non-scene drift, Step 3).
             passes = (base_rel >= 0.36 or lex >= 0.25) if has_dense else (lex >= 0.16)
             if not passes:
                 continue
             if rec.kind == "semantic_repertoire" or age_h > 72.0:
-                # Strict ZERO recency boost so weeks-old semanticized repertoire competes purely on cue match!
                 sem_bonus = 0.06 if rec.kind == "semantic_repertoire" else 0.0
                 sem_scored.append((base_rel + sem_bonus, rec))
             else:
@@ -792,33 +852,34 @@ class MemoryRiver:
         sem_scored.sort(key=lambda x: -x[0])
         epi_scored.sort(key=lambda x: -x[0])
         selected_ids: set[str] = set()
-        for _, rec in sem_scored[: max(0, int(top_k_semantic))]:
+        eff_k_sem = max(0, int(top_k_semantic))
+        eff_k_epi = max(0, int(top_k_episodic))
+        for _, rec in sem_scored[:eff_k_sem]:
             selected_ids.add(rec.mem_id)
             out.append(self.format_with_fading(rec, now_cst))
-        for _, rec in epi_scored[: max(0, int(top_k_episodic))]:
+        for _, rec in epi_scored[:eff_k_epi]:
             if rec.mem_id in selected_ids:
                 continue
             selected_ids.add(rec.mem_id)
             out.append(self.format_with_fading(rec, now_cst))
 
         # 2b. Equal-treatment 6-Dimensional psychological resonance over ALL runtime understandings
-        #     (includes private `episodic_self`, `episodic_world`, `semantic_repertoire`, AND chat!)
-        #     Keep ALL long-term assets (`semantic_repertoire`/`life_chapter`/`consolidated_portrait`/
-        #     `counterpart_fact`) plus latest 160 episodic records, AND require a LIVE CUE hit so
-        #     self-contained dramatic diary words NEVER hijack unrelated calm queries!
-        lt_understanding_rows: list[EpisodicMemory] = []
-        ep_understanding_rows: list[EpisodicMemory] = []
-        for rec in episodic_rows:
-            if rec.mem_id in selected_ids:
-                continue
-            age_h = max(0.0, (now_cst - rec.occurred_at).total_seconds() / 3600.0)
-            if exclude_recent_hours > 0.0 and age_h < exclude_recent_hours:
-                continue
-            if rec.kind in {"semantic_repertoire", "life_chapter", "consolidated_portrait", "counterpart_fact"}:
-                lt_understanding_rows.append(rec)
-            elif rec.kind in {"episodic_chat", "episodic_self", "episodic_world"}:
-                ep_understanding_rows.append(rec)
-        understanding_rows = lt_understanding_rows + ep_understanding_rows[-160:]
+        #     (narrowed off during tonic low_bandwidth without phasic override; focal hits already in Step 2!)
+        understanding_rows: list[EpisodicMemory] = []
+        if not low_bandwidth:
+            lt_understanding_rows: list[EpisodicMemory] = []
+            ep_understanding_rows: list[EpisodicMemory] = []
+            for rec in episodic_rows:
+                if rec.mem_id in selected_ids:
+                    continue
+                age_h = max(0.0, (now_cst - rec.occurred_at).total_seconds() / 3600.0)
+                if exclude_recent_hours > 0.0 and age_h < exclude_recent_hours:
+                    continue
+                if rec.kind in {"semantic_repertoire", "life_chapter", "consolidated_portrait", "counterpart_fact"}:
+                    lt_understanding_rows.append(rec)
+                elif rec.kind in {"episodic_chat", "episodic_self", "episodic_world"}:
+                    ep_understanding_rows.append(rec)
+            understanding_rows = lt_understanding_rows + ep_understanding_rows[-160:]
         if understanding_rows:
             try:
                 u_by_id = {rec.mem_id: rec for rec in understanding_rows}
@@ -880,22 +941,23 @@ class MemoryRiver:
         # skip prehistory expansion on tiny generic turns (<=8 chars) and require a strong match
         # so casual replies ("晚安，早点睡") never dump 400-char unrelated prehistory essays.
         pre_scored: list[tuple[float, EpisodicMemory]] = []
-        if top_k_prehistory > 0 and len(q) >= 8 and len(q_bi) >= 4:
+        eff_k_pre = min(top_k_prehistory, 1) if low_bandwidth else top_k_prehistory
+        if eff_k_pre > 0 and len(q) >= 8 and len(q_bi) >= 4:
             for rec in self.prehistory:
                 has_dense = bool(q_emb and rec.embedding and len(q_emb) == len(rec.embedding))
                 dense = _cosine(q_emb, rec.embedding) if has_dense else 0.0  # type: ignore[arg-type]
                 r_bi = _cjk_bigrams(rec.text)
                 lex = len(q_bi & r_bi) / max(1, min(len(q_bi), 8)) if (q_bi and r_bi) else 0.0
                 score = (0.72 * dense + 0.28 * lex) if has_dense else lex
-                threshold = 0.62 if has_dense else 0.16
-                if score >= threshold or (has_dense and lex >= 0.35 and len(q_bi & r_bi) >= 3):
+                threshold = (0.72 if low_bandwidth else 0.62) if has_dense else (0.30 if low_bandwidth else 0.16)
+                if score >= threshold or (has_dense and lex >= (0.45 if low_bandwidth else 0.35) and len(q_bi & r_bi) >= 3):
                     pre_scored.append((score, rec))
 
         # Sort strictly by true score (zero distinct-doc rank reversal!), deduplicate overlapping
         # chunks of the same 20y scene, and upgrade an already-picked slot in-place if a fuller
         # slice of that exact scene scores within 0.02!
         pre_scored.sort(key=lambda x: -x[0])
-        cap = max(80, int(prehistory_max_chars))
+        cap = max(80, min(180, int(prehistory_max_chars)) if low_bandwidth else int(prehistory_max_chars))
         picked_pre: list[tuple[float, str, set[str], EpisodicMemory]] = []
         for score, rec in pre_scored:
             rec_clean = (rec.text or "").strip()
@@ -917,7 +979,7 @@ class MemoryRiver:
                 if (prev_score - score) <= 0.02 and len(rec_clean) > len(prev_txt):
                     picked_pre[dup_idx] = (prev_score, rec_clean, rec_bi, rec)
                 continue
-            if len(picked_pre) >= top_k_prehistory:
+            if len(picked_pre) >= eff_k_pre:
                 continue
             picked_pre.append((score, rec_clean, rec_bi, rec))
 
@@ -977,7 +1039,12 @@ class MemoryRiver:
         return [self.format_with_fading(rec, now_cst) for rec in chapters[-limit:]]
 
     def prospective_countdown_cues(self, now: datetime) -> list[str]:
-        """Exact hour/minute countdown cues for prospective memories within [-6h, +48h] of `now`."""
+        """Dual-track prospective time cues within [-6h, +48h]: exact mechanical direction + human time windows.
+
+        Preserves 100% directional fidelity (`还没开始` vs `就是现在左右` vs `原定时间刚过去`) using exact
+        mechanical `delta_sec` underneath (zero temporal-reversal scar!) while stripping robotic minute-level
+        atomic-clock readouts and treating ALL memories (shared AND private) equally.
+        """
         now_cst = to_shanghai(now) or now_shanghai()
         cues: list[str] = []
         for rec in self.store.prospective_memories():
@@ -989,29 +1056,43 @@ class MemoryRiver:
                 continue
 
             day_diff = (target.date() - now_cst.date()).days
-            hm_str = target.strftime("%H:%M")
+            dp = _daypart_zh_mem(target.hour)
             if day_diff == 0:
-                time_lbl = hm_str
+                day_lbl = "今天"
             elif day_diff == 1:
-                time_lbl = f"明天 {hm_str}"
+                day_lbl = "明天"
             elif day_diff == 2:
-                time_lbl = f"后天 {hm_str}"
+                day_lbl = "后天"
             elif day_diff == -1:
-                time_lbl = f"昨天 {hm_str}"
+                day_lbl = "昨天"
             else:
-                time_lbl = target.strftime("%m-%d %H:%M")
+                day_lbl = target.strftime("%m月%d日")
+            priv_tag = "" if "user" in rec.known_by else "（私下安排，对方按理不知情）"
+            now_dp = _daypart_zh_mem(now_cst.hour)
 
             delta_min = int(round(delta_sec / 60.0))
             if delta_min > 0:
-                cues.append(
-                    f"[还没开始！距 {time_lbl} 还有 {_format_hm_duration(delta_min)}] {rec.text}"
-                )
-            elif delta_min == 0:
-                cues.append(f"[就是现在！（原定 {time_lbl}）] {rec.text}")
+                if delta_min <= 25:
+                    win = f"还没开始｜马上快到点了（{day_lbl}{dp}）"
+                elif delta_min <= 90:
+                    win = f"还没开始｜大概就在待会儿这一个来小时里（{day_lbl}{dp}）"
+                elif day_diff == 0:
+                    win = (
+                        f"还没开始｜大概在今天{dp}晚些时候"
+                        if dp == now_dp
+                        else f"还没开始｜大概就在今天{dp}"
+                    )
+                elif day_diff == 1:
+                    win = f"还没开始｜好像是明天{dp}"
+                else:
+                    win = f"还没开始｜大概在{day_lbl}{dp}"
+                cues.append(f"[{win}]{priv_tag} {rec.text}")
+            elif delta_min >= -10:
+                cues.append(f"[就是现在左右（原定{day_lbl}{dp}）]{priv_tag} {rec.text}")
+            elif delta_min >= -90:
+                cues.append(f"[原定时间刚过去没多久（{day_lbl}{dp}）]{priv_tag} {rec.text}")
             else:
-                cues.append(
-                    f"[已到/刚过约 {_format_hm_duration(-delta_min)}（原定 {time_lbl}）] {rec.text}"
-                )
+                cues.append(f"[原定时间已经过去一阵子了（{day_lbl}{dp}）]{priv_tag} {rec.text}")
         return cues
 
     def detect_prior_knowledge_mismatch(self, user_text: str) -> str | None:
@@ -1051,27 +1132,39 @@ class MemoryRiver:
                 return f"客观核对：你从未向对方提过这件事（“{rec.text[:48]}”），但对方刚才直接提到了。"
         return None
 
-    def prospective_trigger_candidates(self, now: datetime) -> list[dict[str, str]]:
-        """Pure-CPU prospective countdown trigger candidates (pre-event 15-75m, post-event 20-120m).
+    def prospective_trigger_candidates(
+        self,
+        now: datetime,
+        *,
+        energy_level: float = 0.78,
+    ) -> list[dict[str, Any]]:
+        """Equal-treatment prospective trigger candidates (ALL memories: private AND shared!).
 
-        Deduplicates multiple near-identical memories pointing to the same target hour so one upcoming
-        class/appointment never spams multiple reminders back-to-back.
+        Applies Einstein & McDaniel (2005) fatigue physics ONLY to unprompted self-initiated
+        monitoring: when `energy_level < 0.35`, unprompted post-event monitoring softens and
+        pre-event self-check narrows to imminent 15-45m (while explicit external cues still
+        trigger 100% focal retrieval + VAN circuit-breaker!).
         """
         now_cst = to_shanghai(now) or now_shanghai()
-        out: list[dict[str, str]] = []
-        seen_slots: list[tuple[datetime, set[str]]] = []
+        low_energy = float(energy_level) < 0.35
+        out: list[dict[str, Any]] = []
+        seen_slots: list[tuple[bool, datetime, set[str]]] = []
         for rec in self.store.prospective_memories():
-            if "user" not in rec.known_by:
-                continue
             target = to_shanghai(rec.prospective_at)
             if target is None:
                 continue
             delta_min = int(round((target - now_cst).total_seconds() / 60.0))
-            if not (15 <= delta_min <= 75 or -120 <= delta_min <= -20):
+            pre_hi = 45 if low_energy else 75
+            in_pre = 15 <= delta_min <= pre_hi
+            in_post = (not low_energy) and (-120 <= delta_min <= -20)
+            if not (in_pre or in_post):
                 continue
+            is_private = "user" not in rec.known_by
             rec_bi = _cjk_bigrams(rec.text)
             is_dup = False
-            for prev_t, prev_bi in seen_slots:
+            for prev_priv, prev_t, prev_bi in seen_slots:
+                if prev_priv != is_private:
+                    continue
                 if abs((target - prev_t).total_seconds()) <= 45 * 60:
                     ov = len(rec_bi & prev_bi) / max(1, min(len(rec_bi), len(prev_bi))) if (rec_bi and prev_bi) else 1.0
                     if ov >= 0.30:
@@ -1079,26 +1172,28 @@ class MemoryRiver:
                         break
             if is_dup:
                 continue
-            seen_slots.append((target, rec_bi))
-            # Shared event-level key across pre/post window for the same hour prevents nagging twice
-            # when the user hasn't replied yet; distinct days/hours still fire cleanly.
-            slot_key = f"prosp_slot:{target.strftime('%Y%m%d%H')}"
-            if 15 <= delta_min <= 75:
+            seen_slots.append((is_private, target, rec_bi))
+            slot_key = f"prosp_slot:{'priv:' if is_private else ''}{target.strftime('%Y%m%d%H')}"
+            dp = _daypart_zh_mem(target.hour)
+            if in_pre:
+                span = "马上就快到了" if delta_min <= 25 else "大概就在这一个来小时里"
                 out.append(
                     {
                         "dedupe_key": f"prosp_pre:{rec.mem_id}",
                         "slot_key": slot_key,
                         "phase": "pre",
-                        "hint": f"之前记挂的事快到点了（还有约 {_format_hm_duration(delta_min)}）：{rec.text}",
+                        "is_private": is_private,
+                        "hint": f"之前记挂的事快到点了（还没开始，{span}，{dp}）：{rec.text}",
                     }
                 )
-            elif -120 <= delta_min <= -20:
+            elif in_post:
                 out.append(
                     {
                         "dedupe_key": f"prosp_post:{rec.mem_id}",
                         "slot_key": slot_key,
                         "phase": "post",
-                        "hint": f"之前记挂的事原定时间刚过去约 {_format_hm_duration(-delta_min)}：{rec.text}",
+                        "is_private": is_private,
+                        "hint": f"之前记挂的事原定时间刚过去没多久（{dp}）：{rec.text}",
                     }
                 )
         return out

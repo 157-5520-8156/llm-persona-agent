@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+import math
+import secrets
 from typing import Any
 
 from .models import SHANGHAI_TZ, ChatMessage, now_shanghai, to_shanghai
@@ -39,6 +41,7 @@ _TOOL_LABELS_ZH: dict[str, str] = {
     "voice": "语音",
     "photo": "随手拍",
     "micro_followup": "十几秒补一句",
+    "short_continue": "几秒后接着说",
 }
 
 
@@ -50,6 +53,16 @@ class GovernorDecision:
     social_pressure: float
     effective_pressure: float
     unanswered_rounds: int
+
+
+@dataclass(frozen=True, slots=True)
+class SensoryArrivalDecision:
+    deliver_now: bool
+    reason: str
+    effective_resistance: float
+    penetration_pressure: float
+    glance_probability: float
+    oldest_wait_minutes: float
 
 
 def classify_wakeup_tier(
@@ -66,6 +79,7 @@ def classify_wakeup_tier(
         "come_back",
         "prospective_reminder",
         "circadian_winddown",
+        "short_continue",
     }:
         return TIER_DIRECT
     if wk in {
@@ -324,16 +338,21 @@ class OutreachGovernor:
         cur_p = self._decayed_pressure(state, now_cst)
 
         if spoke_qq:
-            if resolved_tier == TIER_DIRECT:
+            if wk == "short_continue":
+                # Part of an active reply continuation — never penalize ambient outreach or stamp proactive cooldown!
+                delta = 0.0
+            elif resolved_tier == TIER_DIRECT:
                 delta = 0.25
+                state["last_proactive_spoke_at"] = now_cst.isoformat()
             elif resolved_tier == TIER_AMBIENT_RIPPLE:
                 delta = 1.0
+                state["last_proactive_spoke_at"] = now_cst.isoformat()
             else:
                 delta = 0.8
-            state["last_proactive_spoke_at"] = now_cst.isoformat()
+                state["last_proactive_spoke_at"] = now_cst.isoformat()
         else:
             # Silent private thought barely nudges pressure (never penalize inner reflection!)
-            delta = 0.15
+            delta = 0.0 if wk == "short_continue" else 0.15
 
         state["social_pressure"] = round(min(6.0, cur_p + delta), 4)
         state["pressure_updated_at"] = now_cst.isoformat()
@@ -400,6 +419,8 @@ class OutreachGovernor:
                 turn_tools.append("photo")
             elif tag.startswith("micro_followup:"):
                 turn_tools.append("micro_followup")
+            elif tag.startswith("short_continue:"):
+                turn_tools.append("short_continue")
         if bubble_cadence in {"rapid", "escalating"}:
             turn_tools.append("rapid_burst")
 
@@ -432,7 +453,7 @@ class OutreachGovernor:
                 repeated = last2[0] & last2[1]
                 # Skip sticker here because MindCore already has a dedicated 4-msg sticker recency check;
                 # surface neutral facts for other expressive toys if used 2 turns in a row.
-                for tool in ("poke", "react_emoji", "micro_followup", "recall", "voice", "photo"):
+                for tool in ("poke", "react_emoji", "micro_followup", "short_continue", "recall", "voice", "photo"):
                     if tool in repeated:
                         label = _TOOL_LABELS_ZH.get(tool, tool)
                         notes.append(f"最近连续两轮都用了「{label}」")
@@ -477,10 +498,105 @@ class OutreachGovernor:
         for wake in self.store.pending_wakes():
             if wake.kind in exclude_kinds:
                 continue
-            if wake.kind in {"afterglow_w1", "afterglow_w2", "aftermath", "micro_followup"}:
+            if wake.kind in {"afterglow_w1", "afterglow_w2", "aftermath", "micro_followup", "short_continue"}:
                 self.store.mark_wake_status(wake.wake_id, "cancelled")
                 cancelled += 1
         return cancelled
+
+    # -------------------- Continuous Physical Sensory Arrival (Zero Fixed Rules, Zero Mood Bias!) --------------------
+    def evaluate_sensory_arrival(
+        self,
+        *,
+        now: datetime,
+        activity_absorption: float,
+        asleep: bool,
+        pending_items: list[dict[str, Any]],
+        last_self_reply_at: datetime | None = None,
+        step_seconds: float = 5.0,
+        rng_sample: float | None = None,
+    ) -> SensoryArrivalDecision:
+        """Continuous physical sensory-penetration physics (strictly symmetric to social pressure P).
+
+        Models whether unread phone notifications penetrate her current objective physical
+        absorption resistance R(t) into conscious awareness. ZERO mood/relationship coupling,
+        ZERO hardcoded minute windows, ZERO fixed message-count magic thresholds:
+        - `asleep=True`: hard biological sleep isolation (waits until awake).
+        - Phone-in-hand continuity: recent reply (<=3m) puts phone in hand (`eff_R = 0`), ramping
+          smoothly back to `activity_absorption` over ~14 minutes of idle time so hot-chat never lags.
+        - Continuous penetration pressure `S(t)` (half-life 4.0m) + smooth Weibull-like glance hazard
+          over `step_seconds` produces organic, non-patterned physical arrival timing.
+        """
+        now_cst = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        if not pending_items:
+            return SensoryArrivalDecision(False, "empty", 0.0, 0.0, 0.0, 0.0)
+
+        oldest_wait_min = 0.0
+        penetration_s = 0.0
+        for item in pending_items:
+            at_dt = to_shanghai(item.get("at")) or now_cst
+            age_min = max(0.0, (now_cst - at_dt).total_seconds() / 60.0)
+            if age_min > oldest_wait_min:
+                oldest_wait_min = age_min
+            mod = str(item.get("modality") or "text").strip().lower()
+            weight = 0.24 if mod == "poke" else 0.16
+            penetration_s += weight * (0.5 ** (age_min / 4.0))
+        penetration_s = round(penetration_s, 4)
+
+        if asleep:
+            return SensoryArrivalDecision(
+                deliver_now=False,
+                reason="sleeping",
+                effective_resistance=1.0,
+                penetration_pressure=penetration_s,
+                glance_probability=0.0,
+                oldest_wait_minutes=round(oldest_wait_min, 2),
+            )
+
+        base_r = max(0.0, min(1.0, float(activity_absorption)))
+        hand_scale = 1.0
+        if last_self_reply_at is not None:
+            idle_min = max(0.0, (now_cst - last_self_reply_at.astimezone(SHANGHAI_TZ)).total_seconds() / 60.0)
+            if idle_min <= 3.0:
+                hand_scale = 0.0
+            elif idle_min < 17.0:
+                hand_scale = ((idle_min - 3.0) / 14.0) ** 1.5
+        eff_r = round(max(0.0, min(1.0, base_r * hand_scale)), 4)
+
+        if eff_r <= 0.10:
+            return SensoryArrivalDecision(
+                deliver_now=True,
+                reason="phone_in_hand",
+                effective_resistance=eff_r,
+                penetration_pressure=penetration_s,
+                glance_probability=1.0,
+                oldest_wait_minutes=round(oldest_wait_min, 2),
+            )
+
+        # Continuous Weibull-like glance hazard (smooth from eff_r=0.10 upward; zero harsh cliff or fixed count!)
+        r_excess = max(0.0, eff_r - 0.08)
+        tau_base_min = 0.35 + 24.0 * (r_excess ** 1.85)
+        tau_eff_min = max(0.35, tau_base_min * math.exp(-1.35 * penetration_s))
+        step_min = max(1.0, float(step_seconds)) / 60.0
+        time_shape = 0.45 + 1.25 * ((oldest_wait_min / tau_eff_min) ** 0.45)
+        hazard = (step_min / tau_eff_min) * time_shape
+        if penetration_s > eff_r:
+            excess = penetration_s - eff_r
+            hazard += (step_min / 0.35) * (1.0 - math.exp(-2.2 * excess))
+        p_glance = max(0.0, min(1.0, 1.0 - math.exp(-max(0.0, hazard))))
+        sample = (
+            max(0.0, min(0.999999, float(rng_sample)))
+            if rng_sample is not None
+            else (secrets.randbelow(100000) / 100000.0)
+        )
+        deliver = sample < p_glance
+        return SensoryArrivalDecision(
+            deliver_now=deliver,
+            reason="sensory_penetrated" if deliver else "absorbed_in_activity",
+            effective_resistance=eff_r,
+            penetration_pressure=penetration_s,
+            glance_probability=round(p_glance, 5),
+            oldest_wait_minutes=round(oldest_wait_min, 2),
+        )
 
     # -------------------- Observability Snapshot (Health & Gardenia Dashboard) --------------------
     def snapshot(self, now: datetime | None = None) -> dict[str, Any]:
@@ -534,6 +650,7 @@ __all__ = [
     "DEFAULT_HALF_LIFE_HOURS",
     "GovernorDecision",
     "OutreachGovernor",
+    "SensoryArrivalDecision",
     "TIER_AMBIENT_RIPPLE",
     "TIER_AFTERGLOW",
     "TIER_DIRECT",
