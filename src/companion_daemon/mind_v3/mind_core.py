@@ -51,6 +51,7 @@ MAX_UNDERCURRENTS = 4
 MAX_COUNTERPART_THREADS = 4
 EVOLVING_CHRONICLE_KV_KEY = "evolving_self_chronicle"
 MAX_EVOLVING_CHRONICLE_CHARS = 950
+ACTIVE_INNER_THREAD_KV_KEY = "active_inner_thread"
 
 
 def render_evolving_chronicle(data: dict[str, Any] | None) -> str:
@@ -154,10 +155,10 @@ _CONSOLIDATION_SYSTEM_PROMPT = """你是沈知栀的内心记忆与人格成长�
 
 1. `evolving_chronicle`（对象或 null —— 仅当提示明确允许更新 Tier 1 慢周期常驻成长续篇时填写；否则必须填 null。⚠️**所有条目必须严格用第一人称“我”的粗糙具体大白话来写（即使下方世界事件是第三人称“她”，也必须转成沈知栀自己的第一人称口吻，严禁出现“她/沈知栀”），绝不写成“原来……”“发现自己很吃……”“把A和B分开看”这类心理咨询师剖析体或散文金句**；并且**每个非 null 的子列表必须输出完整的留存列表（保留仍有价值的旧条目并融合新条目），未改动的子列表填 null，填 [] 会清空该子列表**）：
    - `post20_chapters`（最多 6 条，每条 <= 90 字，第一人称“我”且带年月坐标如“2026年12月…”）：封存 20 岁后真正留下印记的人生阶段里程碑（如考完期末、寒假返乡帮父母守书店、某段关系的真实转折，绝不写日常流水账）；
-   - `active_strivings`（最多 3 条，每条 <= 76 字，第一人称“我”，**McAdams Layer 2 当下向前的动机主体**）：此刻真正在乎、往前走或拿自己做的小实验（如“试着不再一紧张就先替别人找借口”“想在暑假前弄清自己适不适合留沪做编辑”“最近在认真攒一组上海阴天老房子的照片”），随现实成功/受挫自然演进替换；
-   - `evolving_traits_and_tastes`（最多 6 条，每条 <= 72 字，第一人称“我”）：近期被真实经历（无论来自书影、学业、亲友还是聊天）雕刻出的稳定新观点、审美品味、生活习惯或社交边界；
+   - `active_strivings`（最多 3 条，每条 <= 76 字，第一人称“我”，**McAdams Layer 2 当下向前的动机与未解人生考题**）：此刻真正悬在心上、往前走或拿自己做的小实验（如“试着不再一紧张就先替别人找借口”“一直还没想明白毕业到底该留沪做编辑还是回小城帮家里”“最近在认真攒一组上海阴天老房子的照片”——写活人心里真正挂着的问题与方向，绝不写成干巴巴的日程待办清单）；
+   - `evolving_traits_and_tastes`（最多 6 条，每条 <= 72 字，第一人称“我”）：近期被真实经历（无论来自书影、学业、亲友还是聊天）雕刻出的**鲜活个人视角、偏爱与审美直觉、坦率偏见、敏感雷区或社交边界**（例如对某种书/人/说话方式的真实好恶，能让她在聊起世事时自带视角与棱角）；
    - `key_life_ties`（最多 4 条，每条 <= 78 字，第一人称“我”）：一视同仁记录此刻对我最重要的人的阶段关系底色（父母、室友/挚友、QQ 聊天对象等，只留有真实变化或分量的）。
-2. `semantic_repertoire_updates`（数组，最多 3 条）：把本阶段周边见闻、书影、亲友碰撞或聊天里值得长期内化进脑回路的**个人观点、幽默角度或审美梗**蒸馏成平实去时空外壳的语义语料（绝不带“某月某日”前缀，不端金句腔；若更新或推翻了下方某条已有旧看法，务必填 `replaces` 关键词将其替换升级）：每项为 `{"takeaway": "去时空外壳的一句看法或幽默视角(<=110字)", "origin_hint": "极简模糊来源(<=30字，可空)", "replaces": "被替代的旧看法关键词(<=24字，未替代则空字符串)"}`；没有则 `[]`。
+2. `semantic_repertoire_updates`（数组，最多 3 条）：把本阶段周边见闻、书影、亲友碰撞或聊天里值得长期内化进脑回路的**个人观点、幽默角度或审美梗**蒸馏成平实去时空外壳的语义语料（绝不带“某月某日”前缀，不端金句腔；若更新或推翻了下方某条已有旧看法，务必填 `replaces` 关键词将其替换升级）：每项为 `{"takeaway": "去时空外壳的一句看法或幽默视角(<=110字)", "origin_hint": "极简模糊来源(<=30字，可空)", "replaces": "被替代的旧看法关键词(<=24字，未替代则空字符串)", "shared_with_user": false}`（**仅当该看法确系本阶段与 QQ 对方来回聊着聊着一起想明白的共同默契/观点时 `shared_with_user` 才填 true，独处/亲友/书影得来的私下看法必填 false**）；没有则 `[]`。
 3. `stable_portrait`（最多 10 条，每条 <= 58 字，严格第一人称写“他/对方”以及“我们之间的相处规律”，绝不用第三人称写沈知栀自己）：
    - 保留对方稳定的个人画像与两人之间跨越多天反复出现的相处模式（含脆弱与喜悦资本化的被接住/落空规律）；若无新聊天变化可原样保留。
 4. `idioculture`（最多 8 条）：只保留温暖/好玩的共同老梗、专属称呼或共同白日梦。
@@ -232,23 +233,26 @@ _KNOWN_PLAIN_TAG_KEYS = frozenset(
     }
 )
 
-_POSITIVE_VOICE_ANCHOR = """- 同龄自然口语与拇指打字感：21 岁在沪读书的女生普通 QQ 聊天——平等、松弛、带真实活人毛边，不端长辈/客服/心理咨询师架子，不写小说动作旁白，也不把心里那点事剖析成工整散文金句；自然使用日常标点（逗号、问号等）。
-- 去工整、去主持感（绝不当没话硬接的捧哏）：心里 `<想>` 可以细一点，但落到 `<说>` 里就是真人在手机上随手敲的字——答完眼下这一句就可以自然停住，**不必每轮都在末尾礼貌回抛“你呢”或顺手安抚**；刚才前两轮自己已经提过的近况、计划或桥段，绝不再重讲一遍；面对没信息量、话题明显聊不下去的敷衍短回，要么**直接不回（不写 <说>，让死话题自然结束）**，要么换个新话头，绝不原地复读或强行捧哏。
-- 节奏与表达随真实兴致拉开：平常闲聊、发闷、疲惫或关系还浅时经常一句半句就够了（偶尔含糊、词穷、嘴硬都正常）；真撞见离谱好笑、兴奋上头想分享时，再像活人聊嗨那样随手连敲几条碎片短泡（按第一人称当下注意力只挑最抓眼球的一两点讲，不必憋成工整三段式）。"""
+_POSITIVE_VOICE_ANCHOR = """- 同龄自然口语与真实视角：21 岁在沪读书、在嘉兴老街小书店长大的女生普通 QQ 聊天——平等、松弛、带活人毛边与自己的真判断，不端长辈/客服/心理咨询师架子，不写小说动作旁白，也不把心里那点事剖析成工整散文金句；自然使用日常标点（逗号、问号等）。
+- 活人折射、拒绝“阅读理解式复读”与主持感：背景动态、手账与联想记忆只是你经历过的生活土壤，**不是待汇报的清单或阅读理解参考答案**——开口前先从你二十年来自己的见识、审美、偏见或切身痛感去回应眼前这句话本身；答完眼下这一句就可以自然停住，**不必每轮都在末尾礼貌回抛“你呢”或顺手安抚**；刚才前两轮自己已经提过的近况、计划或桥段绝不重讲；面对没信息量、话题明显聊不下去的敷衍短回，要么**直接不回（不写 <说>，让死话题自然结束）**，要么换个新话头。
+- 双向自由带宽（短聊够轻、深聊够透）：平常随口闲聊、犯懒、疲惫或防备未松时，一句半句就够了（偶尔含糊、词穷、嘴硬都正常）；但当话题真正戳中心事、引发认真分歧、让你边打字边琢磨、或聊进书影/家庭/人情世故的深水区时，完全可以顺着真实思绪自然展开、坦率反对、打比方、甚至说着说着自己顿住修正，连敲几条气泡或写透一小段都自然，绝不为了凑短而把真心话掐成干瘪半句。"""
 
 _PLAIN_TAGS_FORMAT_TEMPLATE = """【输出方式（纯中文自然表达，禁止输出 JSON、花括号或英文键名）】
 ⚠️发声边界：凡包在 <说>...</说> 里的内容，都会原样作为 QQ 私聊气泡发给手机另一头的【{counterpart_name}】（绝不是跟身边面对面的室友/朋友说话，也不是发微信群）。
-1. 先用 <想>...</想> 写下此刻真实的第一人称内心念头（只给自己看，绝不会发给对方）：普通随口闲聊一短句即可；碰到心里压着事、关系还浅、隐私犹豫或分寸拿不准时，按真人习惯多想一两句（比如权衡对方是不是只随口一问、这事跟此刻的他合不合适说、还是先把情绪按住），想清楚再决定怎么开口。
-2. 如果此刻真要给【{counterpart_name}】发 QQ 文字气泡，把每条气泡各占一行包在 <说> 和 </说> 之间（条数和长短随当下情绪自然参差：平常答完就行，不用每轮结尾顺手反问或安抚，前面刚讲过的事别重念，不写小说动作旁白；若真想分享手机里刷到的某个 B 站视频，直接放原视频 https://www.bilibili.com/video/BV... 链接，绝不编造 BV 号）。如果你此刻是在回应身边人/微信群、话题已经聊死没必要硬接、双方已经道过晚安、用语音代替打字、或直觉对方话还没说完，就**直接不写 <说> 块**。
-自然节奏参考（按真实心境与兴致自然落笔，非固定句式）：
+1. 先用 <想>...</想> 写下此刻真实的第一人称内心反应（只给自己看，绝不会发给对方——**绝不是规则检查单，而是你真实的思考空间**）：
+   - 先对眼前这句话或观点本身起真实反应：它戳中了你二十年成长里的哪点切身感受、偏见、旧记忆或未想明白的纠结？你是认同、觉得对方说得太偏、还是边想边琢磨出个新角度？普通随口闲聊一短句即可，碰到有分量的话就按真人思绪多转两圈。
+   - 再按此刻彼此的亲疏、当下心力与对方的接话态度，自己拿捏愿意敞开多少、留几分分寸或怎么顺手带过。
+2. 如果此刻真要给【{counterpart_name}】发 QQ 文字气泡，把每条气泡各占一行包在 <说> 和 </说> 之间（条数和篇幅完全随投入度与真实情绪自然拉开：轻聊简短利落，聊透或较真时可以展开讲清自己的想法与例子；不用每轮结尾顺手反问或安抚，前面刚讲过的事别重念，不写小说动作旁白；若真想分享手机里刷到的某个 B 站视频，直接放原视频 https://www.bilibili.com/video/BV... 链接，绝不编造 BV 号）。如果你此刻是在回应身边人/微信群、话题已经聊死没必要硬接、双方已经道过晚安、用语音代替打字、或直觉对方话还没说完，就**直接不写 <说> 块**。
+自然节奏参考（按真实心境与思绪自然落笔，绝非固定句式）：
 <想>听着有点惨，随口接一句</想>
 <说>
 这也太惨了，换我当场想关机
 </说>
 
-<想>直接答就行，前面说过的事不用重念，也没必要顺手反问</想>
+<想>这话听着有点太绝对了，老片子慢归慢，但五分钟解说压根剪不出那种停顿和气氛，跟直接看片子完全不是一回事</想>
 <说>
-大概直接回去吧，懒得再多跑一趟
+这不能这么算吧，有些老电影的好全在那些慢镜头和没说破的停顿里
+拿解说一捋故事是讲完了，可看完脑子里一点余味都没留住
 </说>
 
 <想>被夸得有点发虚，嘴上随口带过就行</想>
@@ -284,6 +288,7 @@ _BOOKKEEPER_SYSTEM_PROMPT = """你是沈知栀的后台静默手账归档员（�
 - 体面与互动回声：分享与靠近的冲动常与社交体面、边界及打扰顾虑相互牵制；表达的热情与克制会随互动回声自然起伏，既可能因默契承接而更敞开，也可能顾及体面或察觉落差而自然收束。
 - 自我表露的双重拉扯与试探性露半截：真实的人很少一次性把原生家庭牵挂、隐秘自卑或深层困惑全盘倒出，往往是在现实重压、深夜卸防或对方也先露出真实裂缝时，心里同时拉扯着“想被人真正听懂”的冲动与“怕交浅言深/怕显得矫情”的收手本能，先试探性地露一条很轻的小缝（顺嘴带半句），暗自观察对方反应；也可能说出口后突然发窘想缩回壳里。
 - 被接住与落空（伴侣回应感知 & 喜悦资本化）：凡她刚露过一点真心、脆弱或认真看法，核心试金石不是对方给没给建议，而是对方有没有**真正看见她话背后的处境与情绪、不评判不敷衍**；同样地，当她兴冲冲分享一个开心发现、幽默吐槽或小成就时，被对方一起乐着接住也会实打实放大亲近与安全感，被冷淡泼冷水同样会带来微妙失落；若被敷衍打发，如实记下那一下发冷与收壳回弹。
+- 叙事共构、重构与修复（Pasupathi & Shared Reality）：当她在深度长聊里真的把一个缠绕许久的疙瘩或半成形想法说出口、并且被对方认真接住或顺着一起琢磨时，这件事在她心里的重量和看问题的角度本身会真实松动重构；同样地，当两人把误会或别扭摊开聊透并获得真诚回应时，如实记录松动与修复，绝不把已解开的旧伤永久焊死。
 - 依恋基线与情绪稳态：单次短回、停顿或冷场要结合两人长期相处底色来解读（安全感稳固时自然归因于对方在忙，不过敏；反复失衡后才容易勾起警觉与不安）；同时情绪有生理回弹——睡过一觉、自己动手做成一件事带来踏实感，或遇到轻快松弛的日常小事，都会真实冲淡持续几天的低气压，不必把一次沉重永久锁死。
 - 对方活态处境与言外之意：熟人相处会逐渐形成对彼此日常语调与节奏的隐性基线，同时也会客观记得对方最近正经历的压力、烦心事或未落地计划（纯记忆背景，绝不预设回访义务）；落在常态时自然顺着字面相处，明显偏离基线时则可能触动对弦外之音或背后心绪的觉察。
 
@@ -300,7 +305,7 @@ _BOOKKEEPER_SYSTEM_PROMPT = """你是沈知栀的后台静默手账归档员（�
     "resolved_counterpart_keyword": "如对方之前提过的某件未落地处境已经解决或翻篇，填关键词清除，否则 null",
     "add_idioculture": "仅当双方互动里真正来回接住、或者多次重复出现的专属默契/称呼/共同白日梦才记一句（⚠️绝不把她自己刚单方面随口损过一次或刚提过一次的词立刻写成固定称呼/老梗），否则 null",
     "add_self_narrative": "仅在真正沉淀出关于自己的长期新认识或明确变化时，才偶尔用 1 句平实大白话记下（绝大多数单轮情绪起伏务必填 null，不要每轮硬写，也不要套“原来……”之类的感悟体金句）",
-    "update_undercurrent": "如有正在持续发酵的真实焦虑、藏着的遗憾/羞耻、带棱角的新观点，或跨越多次相处逐渐滚雪球成形的深层关系暗流记一句（<=160字）；⚠️演化叠层原则：若当前手账暗流里已有同主题条目，不要用平淡的近义词覆盖掉前史，而是写成极简的因果演进链（如“起点 → 中途反复/自己怎么消化或让步的 → 此刻滚到了哪一步”），让积累的重量清清楚楚留下来，同时绝不把其他长期生活暗流（如论文/父母书店）挤掉；无明显变化填 null",
+    "update_undercurrent": "如有正在持续发酵的真实焦虑、藏着的遗憾/羞耻、带棱角的新观点，或跨越多次相处逐渐滚雪球成形（或在深聊后真实松动重构）的深层生活/关系暗流记一句（<=160字）；⚠️演化叠层原则：若当前手账暗流里已有同主题条目，不要用平淡的近义词覆盖掉前史，而是写成极简的因果演进链（如“起点 → 中途反复/深聊后松动或改观 → 此刻到了哪一步”），让积累或松动后的真实重量留下来，同时绝不把其他长期生活暗流（如论文/父母书店）挤掉；无明显变化填 null",
     "resolved_undercurrent_keyword": "如当前某条长期暗流（例如悬而未决的邀约/核实/学业节点，或已得到真诚交代与实际修复的关系疑虑）已尘埃落定，填关键词立刻清除，否则 null",
     "world_lead_from_user": "如对方安利了某家店/书/电影/活动/建议值得以后自己决定去不去，填一句，否则 null",
     "external_unknown_check": "如聊到外部尚不知情的事（某人近况/快递/书店等）想回头了解，填一句，否则 null",
@@ -310,7 +315,7 @@ _BOOKKEEPER_SYSTEM_PROMPT = """你是沈知栀的后台静默手账归档员（�
   "aftermath_seconds": "仅在极少数刚发冲了、说重了后悔，或情绪极高涨/话没说完几十秒后可能撤回或忍不住追发几句的瞬间才填 25~95 的整数；普通闲聊和常规拌嘴务必填 null",
   "afterglow": "仅当这段互动结束后在她心里仍留着明显没落地的余波（例如：刚收到对方心意/外卖/转账但对方随后安静没说话、刚才话说冲了隐约觉得有点过分、热聊悬在半空、或心里还挂着没问出口的在意）时填 {\"wait_minutes\": 8~140 的整数, \"thought\": \"一句简短第一人称未落地念头（<=50字）\", \"stage\": 1或2}（近程 8~25 分钟填 stage=1；中程 55~140 分钟如忙完/喝完奶茶后回过味来填 stage=2）；平时普通收尾或已平静翻篇务必填 null",
   "picked_up_slang": "【单向活词采集，严禁学沈知栀自己说过的话】仅当本批【对方原话】里出现自然鲜活、符合当代年轻人口语且过得了她审美的词/小表达时填 {\"term\": \"词(2~12字)\", \"vibe\": \"极简语感(<=16字)\"}；绝大多数回合或对方无新发言时填 null",
-  "semantic_takeaway": "【静默语义语料沉淀】若本批互动/经历里碰撞出一个值得她长期留在脑子里的幽默角度、书影看法或生活视角（剥离具体时间地点，平实口语不端金句，绝非普通聊天流水账），填 {\"takeaway\": \"去时空外壳的一句看法或梗(<=110字)\", \"origin_hint\": \"极简模糊来源(<=30字，可空)\", \"replaces\": \"若更新或推翻了已有旧看法填旧看法关键词(可空)\"}；绝大多数平淡回合填 null"
+  "semantic_takeaway": "【静默语义语料沉淀】若本批互动/经历里碰撞出一个值得她长期留在脑子里的幽默角度、书影看法、生活视角或双方一起想明白的新共识（剥离具体时间地点，平实口语不端金句，绝非普通聊天流水账），填 {\"takeaway\": \"去时空外壳的一句看法或梗(<=110字)\", \"origin_hint\": \"极简模糊来源(<=30字，可空)\", \"replaces\": \"若更新或推翻了已有旧看法填旧看法关键词(可空)\", \"shared_with_user\": false}（**仅当该看法确系本批与对方在聊天里真说出口并一起想明白的共识时 `shared_with_user` 才填 true；只是她 <想> 里的私下领悟或本轮未回复时必填 false**）；绝大多数平淡回合填 null"
 }"""
 
 
@@ -964,6 +969,42 @@ class MindCore:
         )
         return self.evolving_chronicle_block
 
+    @staticmethod
+    def _collect_active_chat_chain(
+        recent_qq_messages: list[Any] | None,
+        *,
+        now_cst: datetime | None,
+        max_step_gap_min: float = 25.0,
+        max_total_age_min: float = 60.0,
+    ) -> list[tuple[datetime, str]]:
+        """Walk backwards through an uninterrupted conversation session chain.
+
+        Preserves topic continuity across slow, thoughtful deep conversations (e.g. 30-55m spans
+        with 6-15m gaps between reflective turns) while strictly breaking across >25m silences or
+        >60m lookbacks so stale sessions never bleed into fresh standalone greetings.
+        """
+        if not recent_qq_messages or now_cst is None:
+            return []
+        chain_rev: list[tuple[datetime, str]] = []
+        prev_anchor_dt = now_cst
+        for msg in reversed(recent_qq_messages[-24:]):
+            msg_at = to_shanghai(getattr(msg, "at", None))
+            if msg_at is None:
+                continue
+            total_age_min = (now_cst - msg_at).total_seconds() / 60.0
+            if total_age_min < -1.0:
+                continue
+            step_gap_min = (prev_anchor_dt - msg_at).total_seconds() / 60.0
+            if total_age_min > max_total_age_min or step_gap_min > max_step_gap_min:
+                break
+            prev_anchor_dt = min(prev_anchor_dt, msg_at)
+            txt = str(getattr(msg, "text", "") or "").strip()
+            if not txt or len(txt) < 5 or _LOW_INFO_RE.match(txt):
+                continue
+            chain_rev.append((msg_at, txt))
+        chain_rev.reverse()
+        return chain_rev
+
     def _build_multicue_recall_query(
         self,
         *,
@@ -977,9 +1018,10 @@ class MindCore:
         """Assemble Berntsen IAM multi-cue recall query WITHOUT polluting BGE or bypassing low-info gates.
 
         - Preserves `_LOW_INFO_RE` short-circuit on standalone empty/filler replies ("嗯"/"哈哈"/"晚安")
-          when there is no recent (<=15m) substantive conversation topic to inherit.
-        - Inherits up to 2 recent (<=15m) substantive prior turns on brief in-thread reactions ("笑死"/"真的假的")
-          without duplicating bubbles already present in a merged inbound burst.
+          when there is no active continuous session chain to inherit.
+        - Uses session-chain continuity (`step_gap <= 25m`, `total_age <= 60m`) so slow reflective
+          deep chats keep their root topic anchor across multi-turn pronoun follow-ups ("那后来呢？"),
+          while strictly rejecting >25m disconnected or multi-day-old chats.
         - Extracts ONLY genuinely scarce calendar/holiday/exam/birthday cues (`- 今天是` / `- 明天是` / `- 正值`),
           NEVER static always-on `当前人生阶段：` campus boilerplate!
         """
@@ -987,49 +1029,58 @@ class MindCore:
         base_is_low_info = (not base_q) or len(base_q) < 4 or bool(_LOW_INFO_RE.match(base_q))
         base_lines = {ln.strip() for ln in base_q.splitlines() if ln.strip()}
 
-        # Collect strictly recent (<=15 min when timestamps available) substantive prior turns
+        # Collect chronological substantive prior turns within the active continuous session chain
         substantive_tail: list[str] = []
+        want_three = base_is_low_info or len(base_q) < 16
         if recent_qq_messages is not None and now_cst is not None:
-            for msg in reversed(recent_qq_messages[-8:]):
-                txt = str(getattr(msg, "text", "") or "").strip()
-                if not txt or len(txt) < 5 or _LOW_INFO_RE.match(txt):
-                    continue
+            chain = self._collect_active_chat_chain(recent_qq_messages, now_cst=now_cst)
+            filtered_chain: list[str] = []
+            for _, txt in chain:
                 if txt == base_q or txt in base_lines or (base_q and txt in base_q):
                     continue
-                msg_at = to_shanghai(getattr(msg, "at", None))
-                if msg_at is not None:
-                    age_min = (now_cst - msg_at).total_seconds() / 60.0
-                    if age_min < -1.0 or age_min > 15.0:
-                        continue
-                if txt not in substantive_tail:
-                    substantive_tail.append(txt[:90])
-                if len(substantive_tail) >= 2:
-                    break
+                clipped = txt[:90]
+                if clipped not in filtered_chain:
+                    filtered_chain.append(clipped)
+            if want_three and len(filtered_chain) >= 3:
+                # Preserve earliest topic-opening anchor + 2 most recent turns so slow deep chats
+                # never lose their root theme to pronoun drift ("那后来呢？" / "他怎么想的？")!
+                substantive_tail = list(
+                    dict.fromkeys([filtered_chain[0], filtered_chain[-2], filtered_chain[-1]])
+                )
+            elif want_three:
+                substantive_tail = filtered_chain[-3:]
+            else:
+                substantive_tail = filtered_chain[-2:]
         else:
-            for raw_t in reversed(recent_qq_texts[-4:]):
+            max_tail = 3 if want_three else 2
+            rev_tail: list[str] = []
+            for raw_t in reversed(recent_qq_texts[-6:]):
                 txt = str(raw_t or "").strip()
                 if not txt or len(txt) < 5 or _LOW_INFO_RE.match(txt):
                     continue
                 if txt == base_q or txt in base_lines or (base_q and txt in base_q):
                     continue
-                if txt not in substantive_tail:
-                    substantive_tail.append(txt[:90])
-                if len(substantive_tail) >= 2:
+                clipped = txt[:90]
+                if clipped not in rev_tail:
+                    rev_tail.append(clipped)
+                if len(rev_tail) >= max_tail:
                     break
+            rev_tail.reverse()
+            substantive_tail = rev_tail
 
-        # Standalone low-info filler ("嗯", "哈哈", "早安") with no recent <=15m topic -> return base_q
+        # Standalone low-info filler ("嗯", "哈哈", "早安") with no active continuous session -> return base_q
         # untouched so `spontaneous_recall`'s `_LOW_INFO_RE` short-circuits with 0 BGE noise!
         if base_is_low_info:
             if not (is_inbound and substantive_tail):
                 return base_q[:160]
-            parts: list[str] = list(reversed(substantive_tail))
+            parts: list[str] = list(substantive_tail)
         else:
             parts = [base_q[:160]]
             if is_inbound and substantive_tail:
                 if len(base_q) < 28:
-                    parts.extend(reversed(substantive_tail))
+                    parts.extend(substantive_tail)
                 else:
-                    parts.append(substantive_tail[0])
+                    parts.append(substantive_tail[-1])
 
         # Extract ONLY scarce holiday/birthday/exam/calendar cues (NEVER static `当前人生阶段：`)
         for ln in (world_block or "").splitlines():
@@ -1037,12 +1088,106 @@ class MindCore:
             if s.startswith(("- 今天是", "- 明天", "- 后天（4月12日）", "- 当前正值", "- 正值")):
                 parts.append(s.lstrip("- ").strip()[:40])
                 break
-        return " ".join(parts).strip()[:320]
+        return " ".join(parts).strip()[:360]
 
     def set_pending_inner_thoughts(self, thoughts: list[str]) -> None:
         """Keep rapid-fire unbooked inner thoughts visible inside the next turn's sensory context."""
-        cleaned = [str(t).strip()[:120] for t in (thoughts or []) if str(t).strip()]
+        cleaned = [str(t).strip()[:180] for t in (thoughts or []) if str(t).strip()]
         self._pending_inner_thoughts = cleaned[-4:]
+
+    def _latest_sleep_reset_at(self) -> datetime | None:
+        """Return the latest physical sleep-wake boundary across kv_state and world_meta."""
+        cands: list[datetime] = []
+        s1 = to_shanghai(self.store.load_kv("last_sleep_reset_at"))
+        if s1 is not None:
+            cands.append(s1)
+        world_meta = self.store.load_kv("world_meta")
+        if isinstance(world_meta, dict):
+            s2 = to_shanghai(world_meta.get("last_woke_up_at"))
+            if s2 is not None:
+                cands.append(s2)
+        return max(cands) if cands else None
+
+    def record_inner_thought_thread(self, thought: str, *, now: datetime) -> None:
+        """Persist short-lived (45m) conversational inner-thought working memory across bookkeeper flushes.
+
+        Allows unspoken multi-turn intent/hesitation from Turn N (e.g. tentatively opening up about
+        something heavy while gauging partner responsiveness) to survive past the 45s bookkeeper flush.
+        """
+        clean = " ".join(str(thought or "").split()).strip()[:180]
+        if len(clean) < 4:
+            return
+        now_cst = to_shanghai(now) or now_shanghai()
+        raw = self.store.load_kv(ACTIVE_INNER_THREAD_KV_KEY)
+        kept: list[dict[str, str]] = []
+        if isinstance(raw, list):
+            for item in raw:
+                if not isinstance(item, dict):
+                    continue
+                th = str(item.get("thought") or "").strip()
+                at_dt = to_shanghai(item.get("at"))
+                if not th or at_dt is None:
+                    continue
+                age_min = (now_cst - at_dt).total_seconds() / 60.0
+                if age_min < -1.0 or age_min > 45.0:
+                    continue
+                if _is_near_duplicate_thought(th, clean):
+                    continue
+                kept.append({"at": at_dt.isoformat(), "thought": th[:180]})
+        kept.append({"at": now_cst.isoformat(), "thought": clean})
+        self.store.save_kv(ACTIVE_INNER_THREAD_KV_KEY, kept[-3:], at=now_cst)
+
+    def _render_active_inner_thread(
+        self,
+        *,
+        now_cst: datetime,
+        existing_texts: list[str] | None = None,
+    ) -> str:
+        """Render non-expired (<=45m, post-sleep) unspoken conversational inner thoughts (deduped)."""
+        raw = self.store.load_kv(ACTIVE_INNER_THREAD_KV_KEY)
+        if not isinstance(raw, list) or not raw:
+            return ""
+        sleep_reset = self._latest_sleep_reset_at()
+
+        clean_existing = [str(ex or "").strip() for ex in (existing_texts or []) if str(ex or "").strip()]
+        existing_pool: list[tuple[str, set[str]]] = []
+        for ex in clean_existing:
+            s = _strip_prompt_line_tags(ex)
+            if len(s) >= 4:
+                existing_pool.append((s, _thought_bigrams(s)))
+
+        lines: list[str] = []
+        for item in reversed(raw[-4:]):
+            if not isinstance(item, dict):
+                continue
+            th = str(item.get("thought") or "").strip()
+            at_dt = to_shanghai(item.get("at"))
+            if not th or at_dt is None:
+                continue
+            age_min = (now_cst - at_dt).total_seconds() / 60.0
+            if age_min < 0.0 or age_min > 45.0:
+                continue
+            if sleep_reset is not None and at_dt < sleep_reset:
+                continue
+            if existing_pool and _line_covered_by_existing(th, existing_pool):
+                continue
+            if any(
+                (ex in th or th in ex or _is_near_duplicate_thought(th, ex))
+                for ex in clean_existing
+                if len(ex) >= 6
+            ):
+                continue
+            age_label = "刚才" if age_min < 1.5 else f"约 {int(round(age_min))} 分钟前"
+            lines.append(f"- [{age_label}] {th}")
+            if len(lines) >= 3:
+                break
+        if not lines:
+            return ""
+        lines.reverse()
+        return (
+            "\n近四十五分钟聊天里自己心里还没说完的私下念头（只你自己记得，对方看不到）：\n"
+            + "\n".join(lines)
+        )
 
     def apply_sleep_homeostasis(
         self,
@@ -1052,11 +1197,13 @@ class MindCore:
     ) -> bool:
         """Pure physical sleep-consolidation reset (ZERO bp math).
 
-        Records the sleep boundary so pre-sleep acute reflections naturally fade, softens stale
-        >=36h acute `dominant_tide` back into `undercurrents`, and refreshes pre-sleep acute mood.
+        Records the sleep boundary so pre-sleep acute reflections and active conversational threads
+        naturally clear, softens stale >=36h acute `dominant_tide` back into `undercurrents`, and
+        refreshes pre-sleep acute mood.
         """
         now_cst = to_shanghai(now) or now_shanghai()
         self.store.save_kv("last_sleep_reset_at", now_cst.isoformat(), at=now_cst)
+        self.store.save_kv(ACTIVE_INNER_THREAD_KV_KEY, [], at=now_cst)
         changed = False
 
         if (self.notebook.dominant_tide or "").strip():
@@ -1094,10 +1241,7 @@ class MindCore:
         raw = self.store.load_kv("solitary_reflections")
         if not isinstance(raw, list) or not raw:
             return ""
-        sleep_reset = to_shanghai(self.store.load_kv("last_sleep_reset_at"))
-        world_meta = self.store.load_kv("world_meta")
-        if sleep_reset is None and isinstance(world_meta, dict):
-            sleep_reset = to_shanghai(world_meta.get("last_woke_up_at"))
+        sleep_reset = self._latest_sleep_reset_at()
 
         existing_pool: list[tuple[str, set[str]]] = []
         for ex in existing_texts or []:
@@ -1276,8 +1420,6 @@ class MindCore:
 
                 if all(_ends_with_question(bs) for bs in recent_self_turns[-2:]):
                     cues.append("最近连续两轮你都在结尾顺手反问了对方，平时聊 QQ 也不必每轮收尾都抛回问题")
-                if all(len(bs) >= 3 and sum(len(x) for x in bs) >= 85 for bs in recent_self_turns[-2:]):
-                    cues.append("最近连续两轮都发了三条较长的气泡，普通接着聊其实随手一两句带过也挺自然")
         except Exception:
             pass
         try:
@@ -1573,15 +1715,17 @@ class MindCore:
 
         recent_qq_msgs = [
             m
-            for m in self.store.recent_messages(limit=10)
-            if m.modality == "text" and not (m.recalled and not m.seen_before_recall) and m.text.strip()
+            for m in self.store.recent_messages(limit=24)
+            if m.modality in {"text", "voice"}
+            and not (m.recalled and not m.seen_before_recall)
+            and m.text.strip()
         ]
         recent_qq_visible = [m.text for m in recent_qq_msgs]
         nb_block = render_notebook(
             self.notebook,
             counterpart_name=self.config.counterpart_name,
             now_cst=now_cst,
-            recent_qq_texts=recent_qq_visible,
+            recent_qq_texts=recent_qq_visible[-12:],
         )
         fresh_residue = self._render_fresh_solitary_residue(
             now_cst=now_cst,
@@ -1592,6 +1736,21 @@ class MindCore:
         if self._pending_inner_thoughts:
             pending_lines = "\n".join(f"- {t}" for t in self._pending_inner_thoughts[-4:])
             nb_block += f"\n刚刚几秒内还没归档的即时内心念头（供保持连续感）：\n{pending_lines}"
+        fresh_residue_items = [
+            ln.strip() for ln in fresh_residue.splitlines() if ln.strip().startswith("- ")
+        ]
+        inner_thread = self._render_active_inner_thread(
+            now_cst=now_cst,
+            existing_texts=[
+                *self._pending_inner_thoughts,
+                *fresh_residue_items,
+                self.notebook.dominant_tide,
+                *self.notebook.lingering_thoughts,
+                *self.notebook.undercurrents,
+            ],
+        )
+        if inner_thread:
+            nb_block += inner_thread
         sections.append(f"【我的内心手账】\n{nb_block}")
 
         if (world_block or "").strip():
@@ -1612,6 +1771,24 @@ class MindCore:
             recent_qq_messages=recent_qq_msgs,
             now_cst=now_cst,
         )
+        # Dynamic deep-water recall bandwidth driven purely by structural cues (ZERO keyword lists!):
+        # short casual pings stay lightweight (`prehistory_max_chars=220`), while substantive turns,
+        # ongoing deep session chains, active affect, dominant tide, or long silences open full
+        # autobiographical prehistory arcs (`prehistory_max_chars=460`, `top_k_prehistory=2`).
+        active_chain = self._collect_active_chat_chain(recent_qq_msgs, now_cst=now_cst)
+        chain_substantive_count = sum(1 for _, txt in active_chain if len(txt) >= 22)
+        is_substantive_deep_turn = (
+            (not is_inbound)
+            or len((query_hint or "").strip()) >= 24
+            or chain_substantive_count >= 2
+            or bool(affect_dims)
+            or bool((self.notebook.dominant_tide or "").strip())
+            or silence_h >= 18.0
+        )
+        recall_k_pre = 2 if is_substantive_deep_turn else 1
+        recall_k_epi = 3 if is_substantive_deep_turn else 2
+        recall_k_sem = 3 if is_substantive_deep_turn else 2
+        recall_pre_chars = 460 if is_substantive_deep_turn else 220
         try:
             recalled = await self.memory.spontaneous_recall(
                 recall_query,
@@ -1620,10 +1797,10 @@ class MindCore:
                 unresolved_texts=self.notebook.lingering_thoughts,
                 active_affect_dims=affect_dims,
                 relational_asymmetry=bool(texture_cue),
-                top_k_prehistory=1 if is_inbound else 2,
-                top_k_episodic=2 if is_inbound else 3,
-                top_k_semantic=2,
-                prehistory_max_chars=180 if is_inbound else 360,
+                top_k_prehistory=recall_k_pre,
+                top_k_episodic=recall_k_epi,
+                top_k_semantic=recall_k_sem,
+                prehistory_max_chars=recall_pre_chars,
             )
         except TypeError:
             recalled = await self.memory.spontaneous_recall(
@@ -1705,7 +1882,10 @@ class MindCore:
                 if _line_covered_by_existing(r, covered_pool):
                     continue
                 if recent_self_pool and _line_covered_by_existing(r, recent_self_pool):
-                    if r.startswith("[脑海里一直留着的个人看法/梗]") and "（模糊印象：" in r:
+                    if (
+                        r.startswith(("[脑海里一直留着的个人看法/梗]", "[之前聊着聊着一起想明白的看法/梗]"))
+                        and "（模糊印象：" in r
+                    ):
                         orig_part = r.split("（模糊印象：", 1)[1].rstrip("）").strip()
                         if orig_part and not _line_covered_by_existing(orig_part, recent_self_pool):
                             uniq_recalled.append(f"[刚才聊到的看法模糊印象] {orig_part}")
@@ -1794,9 +1974,10 @@ class MindCore:
         if is_inbound:
             sections.append(
                 "【此刻唤醒情境】\n"
-                f"手机弹出{cp}刚发来的 QQ 消息（见末尾最新消息）。按你此刻真实的时间、处境与心境决定怎么反应："
-                f"想接就自然随手回（条数随话头自然参差，不写小说动作旁白）；"
-                f"如果对方发的只是没信息量、话题明显聊不下去的敷衍短回，或者已经道过晚安/对方话没说完，直接不写 <说> 块结束这段话题（或真有别的事再另起新话头），绝不没话硬接。"
+                f"手机弹出{cp}刚发来的 QQ 消息（见末尾最新消息）。"
+                f"先直面他话里的内容与背后情绪，从你二十年来的切身生活、审美、真实看法与此刻心境去回应（**不必把上方无关的日常背景硬塞进回话**）："
+                f"轻聊随口一两句就够；聊到真正触动心事、观点碰撞、书影共鸣或想认真说说话的话题时，放开按真实思绪自然说透、敢表态也敢边想边聊（不写小说动作旁白）；"
+                f"如果对方发的只是没信息量、话题明显聊不下去的敷衍短回，或者已经道过晚安/对方话没说完，直接{silent_cue}结束这段话题（或真有别的事再另起新话头），绝不没话硬接。"
             )
         elif "come_back" in wk:
             sections.append(
@@ -2144,6 +2325,7 @@ class MindCore:
                 **extra_kw,
             )
             action, parse_ok = parse_plain_tag_action(raw_text, reasoning)
+            final_parse_ok = parse_ok
             if not parse_ok and (raw_text.strip() or (is_inbound and not action.messages)):
                 retry_prompt = (
                     f"{prompt}\n\n"
@@ -2164,11 +2346,32 @@ class MindCore:
                 action2, parse_ok2 = parse_plain_tag_action(raw_text2, reasoning2)
                 if parse_ok2:
                     action = action2
+                    final_parse_ok = True
                 tel = tel2
             # Plain-tag foreground keeps notebook writes async via bookkeep_turns(),
             # only applying inline updates if explicitly emitted.
-            if action.notebook_update and not (action.web_search_query and not (web_search_result or "").strip()):
+            is_pass1_search = bool(action.web_search_query and not (web_search_result or "").strip())
+            if action.notebook_update and not is_pass1_search:
                 await self._apply_notebook_update(action, now_cst=now_cst, wakeup_kind=wakeup_kind)
+            wk_l = (wakeup_kind or "").strip().lower()
+            is_conversational_wake = (
+                is_inbound
+                or bool(action.messages)
+                or bool(action.voice_text)
+                or any(
+                    k in wk_l
+                    for k in (
+                        "afterglow",
+                        "aftermath",
+                        "hot_lull",
+                        "quiet_rumination",
+                        "come_back",
+                        "solitary_spillover",
+                    )
+                )
+            )
+            if final_parse_ok and is_conversational_wake and action.inner_thought and not is_pass1_search:
+                self.record_inner_thought_thread(action.inner_thought, now=now_cst)
             return action, tel
 
         raw_out, tel = await self.llm.complete_json(
@@ -2179,10 +2382,31 @@ class MindCore:
             image_data_urls=image_data_urls,
             max_tokens=1500,
         )
+        json_parse_ok = isinstance(raw_out, dict) and "parse_error" not in raw_out
         action = parse_mind_action(raw_out)
         # Skip Pass 1 notebook mutation when a 2-step web search is about to re-run this exact turn.
-        if not (action.web_search_query and not (web_search_result or "").strip()):
+        is_pass1_search = bool(action.web_search_query and not (web_search_result or "").strip())
+        if not is_pass1_search:
             await self._apply_notebook_update(action, now_cst=now_cst, wakeup_kind=wakeup_kind)
+            wk_l = (wakeup_kind or "").strip().lower()
+            is_conversational_wake = (
+                is_inbound
+                or bool(action.messages)
+                or bool(action.voice_text)
+                or any(
+                    k in wk_l
+                    for k in (
+                        "afterglow",
+                        "aftermath",
+                        "hot_lull",
+                        "quiet_rumination",
+                        "come_back",
+                        "solitary_spillover",
+                    )
+                )
+            )
+            if json_parse_ok and is_conversational_wake and action.inner_thought:
+                self.record_inner_thought_thread(action.inner_thought, now=now_cst)
         return action, tel
 
     async def bookkeep_turns(
@@ -2341,25 +2565,38 @@ class MindCore:
                     "stage": ag_stage,
                 }
 
-        # Silent TTT semanticization: absorb genuinely memorable angle/joke/perspective into dormant repertoire
+        any_self_spoke = any(
+            bool(t.get("self_messages")) or bool(t.get("voice_text"))
+            for t in turns
+        )
+        any_spoken_inbound = any(
+            "inbound" in str(t.get("wakeup_kind") or "").lower()
+            and (bool(t.get("self_messages")) or bool(t.get("voice_text")))
+            for t in turns
+        )
+        # Silent TTT semanticization: absorb genuinely memorable angle/joke/perspective into dormant repertoire.
+        # Fail-closed Higgins & Rossignac-Milon Shared Reality Theory-of-Mind: views receive
+        # `known_by={"self", "user"}` ONLY when an actual inbound turn received a spoken reply AND the
+        # bookkeeper explicitly opts in with `"shared_with_user": true` (boolean); omitted, silent, or
+        # private thoughts strictly fail closed to `{"self"}`.
         raw_sem = raw_out.get("semantic_takeaway")
         if isinstance(raw_sem, dict) and hasattr(self.memory, "add_semantic_repertoire"):
-            tk = str(raw_sem.get("takeaway") or "").strip()
-            orig = str(raw_sem.get("origin_hint") or "").strip()
-            rep = str(raw_sem.get("replaces") or "").strip()
+            tk = _opt_str(raw_sem.get("takeaway")) or ""
+            orig = _opt_str(raw_sem.get("origin_hint")) or ""
+            rep = _opt_str(raw_sem.get("replaces")) or ""
+            shared_flag = raw_sem.get("shared_with_user") is True
+            sem_known_by = {"self", "user"} if (any_spoken_inbound and shared_flag) else {"self"}
             if tk:
                 await self.memory.add_semantic_repertoire(
                     takeaway=tk,
                     occurred_at=now_cst,
                     origin_hint=orig,
                     replaces_keyword=rep,
+                    known_by=sem_known_by,
                     embed=True,
                 )
 
-        any_shared_msg = any(
-            bool(t.get("self_messages")) or bool(t.get("voice_text")) or ("inbound" in str(t.get("wakeup_kind") or ""))
-            for t in turns
-        )
+        any_shared_msg = any_self_spoke or has_inbound
         synth_action = MindAction(
             messages=["(bookkept)"] if any_shared_msg else [],
             life_intention=life_intent,
@@ -2755,16 +2992,20 @@ class MindCore:
                 self.store.save_kv(EVOLVING_CHRONICLE_KV_KEY, merged_ec, at=now_cst)
                 self.evolving_chronicle_block = new_block
 
-        # TTT Semantic Repertoire schema updates from consolidation
+        # TTT Semantic Repertoire schema updates from consolidation (fail-closed Shared Reality ToM)
+        self_new_count = sum(1 for m in new_msgs if m.speaker == "self")
         raw_sem_list = raw_out.get("semantic_repertoire_updates")
         if isinstance(raw_sem_list, list) and hasattr(self.memory, "add_semantic_repertoire"):
             for item in raw_sem_list[:3]:
                 if isinstance(item, dict):
-                    tk = str(item.get("takeaway") or "").strip()
-                    orig = str(item.get("origin_hint") or "").strip()
-                    rep = str(item.get("replaces") or "").strip()
+                    tk = _opt_str(item.get("takeaway")) or ""
+                    orig = _opt_str(item.get("origin_hint")) or ""
+                    rep = _opt_str(item.get("replaces")) or ""
+                    shared_flag = bool(
+                        item.get("shared_with_user") is True and user_new_count > 0 and self_new_count > 0
+                    )
                 elif isinstance(item, str):
-                    tk, orig, rep = item.strip(), "", ""
+                    tk, orig, rep, shared_flag = (_opt_str(item) or ""), "", "", False
                 else:
                     continue
                 if tk:
@@ -2773,6 +3014,7 @@ class MindCore:
                         occurred_at=now_cst,
                         origin_hint=orig,
                         replaces_keyword=rep,
+                        known_by={"self", "user"} if shared_flag else {"self"},
                         embed=True,
                     )
 
@@ -3138,6 +3380,7 @@ class MindCore:
 
 
 __all__ = [
+    "ACTIVE_INNER_THREAD_KV_KEY",
     "EVOLVING_CHRONICLE_KV_KEY",
     "MAX_CONCRETE_ANCHORS",
     "MAX_COUNTERPART_THREADS",

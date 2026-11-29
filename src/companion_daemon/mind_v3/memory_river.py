@@ -506,6 +506,7 @@ class MemoryRiver:
         occurred_at: datetime,
         origin_hint: str = "",
         replaces_keyword: str = "",
+        known_by: set[str] | None = None,
         embed: bool = True,
     ) -> EpisodicMemory | None:
         """Persist a decontextualized personal view/humor angle/taste (TTT Semanticization + Schema Updating).
@@ -516,6 +517,8 @@ class MemoryRiver:
           (b) BGE-M3 dense cosine >= 0.74 (near-paraphrase same-topic refinement), OR
           (c) CJK bigram lexical overlap.
         - Preserves an optional faint `origin_hint` dual-track for honest source recall if directly asked.
+        - Preserves Shared Reality Theory-of-Mind via `known_by` (`{"self"}` for private views vs
+          `{"self", "user"}` for insights genuinely co-constructed in two-way conversation).
         """
         clean_body = (takeaway or "").strip()[:140]
         if len(clean_body) < 4:
@@ -563,12 +566,13 @@ class MemoryRiver:
         stored_text = (
             f"{clean_body}{_SEMANTIC_ORIGIN_SEP}{final_origin}" if final_origin else clean_body
         )
+        final_known_by = (set(known_by) | {"self"}) if known_by else {"self"}
         mem = EpisodicMemory(
             mem_id=f"mem:{uuid.uuid4().hex[:12]}",
             kind="semantic_repertoire",
             text=stored_text,
             occurred_at=occ_cst,
-            known_by={"self"},
+            known_by=final_known_by,
             embedding=emb,
             prospective_at=None,
             superseded_by=None,
@@ -578,7 +582,13 @@ class MemoryRiver:
             self.store.supersede_memory(old.mem_id, mem.mem_id)
         return mem
 
-    def format_with_fading(self, rec: EpisodicMemory, now: datetime) -> str:
+    def format_with_fading(
+        self,
+        rec: EpisodicMemory,
+        now: datetime,
+        *,
+        prehistory_max_chars: int = 360,
+    ) -> str:
         """Dual-track presentation: semanticized repertoire stays crisp (NO [:48] truncation & NO SOP tail!),
         while raw episodic memories undergo natural 3-tier Ebbinghaus fading without mutating source records.
         """
@@ -589,11 +599,17 @@ class MemoryRiver:
 
         if rec.kind == "semantic_repertoire":
             body, origin = _split_semantic_repertoire(rec.text)
+            prefix = (
+                "[之前聊着聊着一起想明白的看法/梗]"
+                if "user" in rec.known_by
+                else "[脑海里一直留着的个人看法/梗]"
+            )
             if origin:
-                return f"[脑海里一直留着的个人看法/梗] {body}（模糊印象：{origin}）"
-            return f"[脑海里一直留着的个人看法/梗] {body}"
+                return f"{prefix} {body}（模糊印象：{origin}）"
+            return f"{prefix} {body}"
         if rec.kind == "prehistory":
-            body = rec.text if len(rec.text) <= 360 else (rec.text[:359] + "…")
+            cap = max(80, int(prehistory_max_chars))
+            body = rec.text if len(rec.text) <= cap else (rec.text[: cap - 1] + "…")
             return f"[过往记忆·{occ_cst.year}年]{who_tag} {body}"
         if rec.kind == "life_chapter":
             stamp = occ_cst.strftime("%Y年%m月" if age_days > 45.0 else "%m月%d日")
@@ -816,9 +832,9 @@ class MemoryRiver:
         pre_scored.sort(key=lambda x: -x[0])
         cap = max(80, int(prehistory_max_chars))
         for _, rec in pre_scored[:top_k_prehistory]:
-            formatted = self.format_with_fading(rec, now_cst)
-            if len(formatted) > cap + 30:
-                formatted = formatted[: cap + 29] + "…"
+            formatted = self.format_with_fading(rec, now_cst, prehistory_max_chars=cap)
+            if len(formatted) > cap + 48:
+                formatted = formatted[: cap + 47] + "…"
             out.append(formatted)
 
         # Deduplicate while preserving order

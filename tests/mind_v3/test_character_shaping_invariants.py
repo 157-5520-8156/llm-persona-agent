@@ -38,6 +38,7 @@ from companion_daemon.mind_v3.config import MindV3Config
 from companion_daemon.mind_v3.llm_client import build_openrouter_payload
 from companion_daemon.mind_v3.memory_river import MemoryRiver, infer_active_affect_dims
 from companion_daemon.mind_v3.mind_core import (
+    ACTIVE_INNER_THREAD_KV_KEY,
     EVOLVING_CHRONICLE_KV_KEY,
     MAX_EVOLVING_CHRONICLE_CHARS,
     MindCore,
@@ -49,6 +50,7 @@ from companion_daemon.mind_v3.models import (
     CallTelemetry,
     ChatMessage,
     EmbodiedState,
+    EpisodicMemory,
     WorldEvent,
 )
 from companion_daemon.mind_v3.runtime import MindV3Runtime
@@ -97,7 +99,7 @@ class _ScriptedLLM:
         self,
         *,
         json_replies: list[dict[str, Any]] | None = None,
-        text_replies: list[str] | None = None,
+        text_replies: list[str | tuple[str, str]] | None = None,
     ) -> None:
         self.provider = "tokenhub"
         self.model = "hy4"
@@ -140,8 +142,12 @@ class _ScriptedLLM:
         self.calls.append(
             {"mode": "text", "purpose": purpose, "system_prompt": system_prompt, "user_prompt": user_prompt}
         )
-        reply = self._text_replies.pop(0) if self._text_replies else "<想>安静想想。</想>"
-        return reply, "", CallTelemetry(
+        reply_item = self._text_replies.pop(0) if self._text_replies else "<想>安静想想。</想>"
+        if isinstance(reply_item, tuple):
+            reply, reasoning = reply_item
+        else:
+            reply, reasoning = reply_item, ""
+        return reply, reasoning, CallTelemetry(
             recorded_at=_cst(2026, 12, 1, 12, 0),
             provider="tokenhub",
             model="hy4",
@@ -1274,3 +1280,562 @@ async def test_two_tier_prefix_slow_cycle_guard_balanced_truncation_openrouter_c
 
     store.close()
     store_w.close()
+
+
+@pytest.mark.asyncio
+async def test_deep_conversation_infrastructure_bandwidth_thread_chain_shared_reality_and_no_length_choking(
+    tmp_path: Path,
+) -> None:
+    """Anti-lazy invariant suite for universal deep/extended human conversation upgrades:
+    1. Dynamic prehistory recall bandwidth (short casual <=220 chars vs substantive/deep-chain 460 chars
+       preserving the emotional climax in the second half of a 420-char 20y autobiographical memory!).
+    2. 45-minute cross-flush `active_inner_thread` working memory surviving `_pending_inner_thoughts`
+       clearing, deduping cleanly before flush, expiring after >45m, and resetting on sleep homeostasis.
+    3. Session-chain continuity (`step_gap <= 25m`, `total_age <= 60m`) preserving earliest topic anchor
+       across a 34-minute slow reflective conversation while strictly rejecting >25m disconnected gaps.
+    4. Shared Reality `known_by={"self", "user"}` vs private `{"self"}` ToM across spoken/silent/private_only
+       `bookkeep_turns` + solo consolidation guard + recent-self dedup on Shared Reality prefix.
+    5. Removal of `3泡>=85字` length-choking mirror so high-involvement deep turns are NEVER compressed.
+    """
+    cfg = _make_cfg(tmp_path)
+    store = MindV3Store(cfg.db_path)
+    topic_vecs = {
+        "老街书店": [0.98, 0.20, 0.0, 0.0],
+        "房租": [0.96, 0.28, 0.0, 0.0],
+        "阁楼": [0.97, 0.24, 0.0, 0.0],
+    }
+    river = _StubDenseMemoryRiver(cfg, store, topic_vecs)
+
+    # 1. Dynamic prehistory recall bandwidth (casual <=220 chars vs deep water 460 chars,
+    #    specifically placing the climax PAST the old 360-char hard clamp in `format_with_fading`!)
+    long_prehistory_text = (
+        "高中那几年嘉兴老街书店的生意已经明显淡下来了，临街一排老铺子陆陆续续换成了奶茶店、炸串摊和抓娃娃机，"
+        "平时下完雨青石板上冷冷清清的，偶尔才有几个老街坊撑着伞路过进来聊两句。爸妈嘴上总说熟客还在、勉强够交水电房租和进货钱，"
+        "店里那盏暖黄色吊灯每天还是照常开到晚上九点半，我也一直以为家里只是挣得比以前少点、日子还能安安稳稳往下过。"
+        "放学回家我帮着理书架、擦柜台，妈妈总是笑呵呵催我上楼复习别操心店里的事，连过年前盘点库存都不肯让我搭手。"
+        "冬天下湿冷小雨时老街游客稀稀拉拉的，隔壁几个铺面一年换了两三任老板，我爸却坚持把玻璃窗擦得干干净净，说老街坊路过看见灯亮着心里踏实。"
+        "直到高二那年除夕晚上停电前，我端着热茶推开二楼阁楼库房门，看见爸爸一个人裹着旧棉袄蹲在纸箱堆旁边核对旧账本，"
+        "冻得手指关节发红，听见我脚步声那一刻却慌忙把账本合上，笑着跟我说今年生意其实还行、让我回屋看春晚，后来我去上海读大学每次打电话都先听他声音累不累。"
+    )
+    assert 380 <= len(long_prehistory_text) <= 455
+    assert long_prehistory_text.index("听他声音累不累") > 360
+    river.prehistory.append(
+        EpisodicMemory(
+            mem_id="pre:bookstore-nyeve",
+            kind="prehistory",
+            text=long_prehistory_text,
+            occurred_at=_cst(2022, 1, 31, 22, 30),
+            known_by={"self"},
+            embedding=[0.98, 0.20, 0.0, 0.0],
+        )
+    )
+
+    llm = _ScriptedLLM(
+        text_replies=[
+            "<想>其实最压心口的是上个月听说老街书店房租涨了三成，但刚才才刚聊起个头，先只顺嘴提一句家里事多，看他是不是真愿意听</想>\n"
+            "<说>\n嗯，最近家里书店那边确实有点事缠着\n</说>"
+        ]
+    )
+    mind = MindCore(cfg, store, river, llm)  # type: ignore[arg-type]
+    t0 = _cst(2026, 12, 12, 21, 0)
+
+    # Control A: short casual inbound (9 chars < 24, calm mood, 0 prior turns) -> clipped <=220 chars!
+    sensory_casual = await mind._build_sensory_prompt(
+        now_cst=t0,
+        wakeup_kind="inbound_qq",
+        world_block="",
+        qq_feed_block="",
+        query_hint="老街书店今天开门吗",
+    )
+    assert "高中那几年嘉兴老街书店" in sensory_casual
+    assert "蹲在纸箱堆旁边核对旧账本" not in sensory_casual
+
+    # Case B: substantive deep inbound (>=24 chars) -> expands to 460 chars preserving full second-half climax!
+    sensory_deep = await mind._build_sensory_prompt(
+        now_cst=t0 + timedelta(minutes=2),
+        wakeup_kind="inbound_qq",
+        world_block="",
+        qq_feed_block="",
+        query_hint="你从小在嘉兴老街书店长大，家里书店这些年是不是一直扛着不少外人不知道的难处",
+    )
+    assert "蹲在纸箱堆旁边核对旧账本" in sensory_deep
+    assert "听他声音累不累" in sensory_deep
+
+    # 2. 45-minute cross-flush `active_inner_thread` working memory + negative controls + real runtime E2E
+    t_chat = _cst(2026, 12, 13, 21, 0)
+    action1, _ = await mind.think(
+        now=t_chat,
+        wakeup_kind="inbound_qq",
+        world_block="",
+        qq_feed_block="",
+        query_hint="感觉你这几天好像有点累，家里没事吧",
+    )
+    assert "房租涨了三成" in action1.inner_thought
+    # Before bookkeeper flush: `_pending_inner_thoughts` holds the same thought -> MUST appear ONLY ONCE!
+    mind.set_pending_inner_thoughts([action1.inner_thought])
+    sensory_before_flush = await mind._build_sensory_prompt(
+        now_cst=t_chat + timedelta(seconds=30),
+        wakeup_kind="inbound_qq",
+        world_block="",
+        qq_feed_block="",
+        query_hint="方便说说吗",
+    )
+    assert sensory_before_flush.count("房租涨了三成") == 1
+
+    # Simulate 45-second bookkeeper flush wiping `_pending_inner_thoughts` completely!
+    mind.set_pending_inner_thoughts([])
+    sensory_after_flush = await mind._build_sensory_prompt(
+        now_cst=t_chat + timedelta(minutes=8),
+        wakeup_kind="inbound_qq",
+        world_block="",
+        qq_feed_block="",
+        query_hint="怎么了，是家里书店客流还是房租的事？不方便也没关系",
+    )
+    assert "近四十五分钟聊天里自己心里还没说完的私下念头" in sensory_after_flush
+    assert "房租涨了三成" in sensory_after_flush
+
+    # P0-1 & P1-2 Negative Controls (strictly non-tautological!):
+    # (a) `parse_ok == False` raw meta-CoT reasoning on CONVERSATIONAL wakeups (`afterglow_w1` AND
+    #     `inbound_qq` where BOTH Pass 1 and retry fail!) MUST NEVER enter `active_inner_thread`!
+    # (b) Pass-1 `web_search_query` stub MUST NEVER enter `active_inner_thread`!
+    # (c) Silent non-chat `circadian_wake` / `world_event` MUST NEVER pollute or evict `active_inner_thread`!
+    neg_llm = _ScriptedLLM(
+        text_replies=[
+            ("", "根据系统提示词和输出格式要求，这里应该不写<说>块只输出内心活动"),  # afterglow_w1 parse_ok=False!
+            ("", "根据系统提示词格式分析，本轮需要决定是否回复"),  # inbound_qq Pass 1 parse_ok=False!
+            ("", "重试仍然只输出了系统提示词元思考而没有合法标签"),  # inbound_qq retry parse_ok2=False!
+            "<想>先联网查一下嘉兴这周天气再回</想>\n[联网查] 嘉兴天气",  # Pass-1 web search stub!
+            "<想>刚睡醒先去洗漱喝口热水，不发QQ</想>",  # Silent circadian_wake!
+            "<想>今天图书馆三楼人好多，先去四楼找座</想>",  # Silent world_event!
+        ]
+    )
+    mind_neg = MindCore(cfg, store, river, neg_llm)  # type: ignore[arg-type]
+    await mind_neg.think(
+        now=t_chat + timedelta(minutes=10),
+        wakeup_kind="afterglow_w1",
+        world_block="",
+        qq_feed_block="",
+        query_hint="刚才聊完还有点回味",
+    )
+    await mind_neg.think(
+        now=t_chat + timedelta(minutes=10, seconds=30),
+        wakeup_kind="inbound_qq",
+        world_block="",
+        qq_feed_block="",
+        query_hint="怎么不说话了",
+    )
+    await mind_neg.think(
+        now=t_chat + timedelta(minutes=11),
+        wakeup_kind="inbound_qq",
+        world_block="",
+        qq_feed_block="",
+        query_hint="嘉兴这周下雨吗",
+    )
+    await mind_neg.think(
+        now=t_chat + timedelta(minutes=12),
+        wakeup_kind="circadian_wake",
+        world_block="",
+        qq_feed_block="",
+        query_hint="刚醒",
+    )
+    await mind_neg.think(
+        now=t_chat + timedelta(minutes=13),
+        wakeup_kind="world_event",
+        world_block="",
+        qq_feed_block="",
+        query_hint="图书馆找座",
+    )
+    thread_after_neg = store.load_kv(ACTIVE_INNER_THREAD_KV_KEY)
+    assert isinstance(thread_after_neg, list) and len(thread_after_neg) == 1
+    assert "房租涨了三成" in thread_after_neg[0]["thought"]
+    assert all(
+        "输出格式" not in it["thought"] and "元思考" not in it["thought"] and "洗漱" not in it["thought"]
+        for it in thread_after_neg
+    )
+
+    # P1-3 Dedup: identical reflection already present in `solitary_reflections` (`fresh_residue`)
+    # MUST NOT double-render inside `active_inner_thread`!
+    dup_thought = "刚才读完那篇旧书店报道心里有点发酸，先记在心里"
+    store.save_kv(
+        "solitary_reflections",
+        [{"at": (t_chat + timedelta(minutes=14)).isoformat(), "thought": dup_thought}],
+        at=t_chat + timedelta(minutes=14),
+    )
+    mind.record_inner_thought_thread(dup_thought, now=t_chat + timedelta(minutes=14))
+    sensory_sol_dedup = await mind._build_sensory_prompt(
+        now_cst=t_chat + timedelta(minutes=16),
+        wakeup_kind="inbound_qq",
+        world_block="",
+        qq_feed_block="",
+        query_hint="你在看啥",
+    )
+    assert sensory_sol_dedup.count("读完那篇旧书店报道") == 1
+
+    # Expiry past 45 minutes: MUST NOT appear at +46m!
+    sensory_expired = await mind._build_sensory_prompt(
+        now_cst=t_chat + timedelta(minutes=46),
+        wakeup_kind="inbound_qq",
+        world_block="",
+        qq_feed_block="",
+        query_hint="还在吗",
+    )
+    assert "房租涨了三成" not in sensory_expired
+
+    # Sleep homeostasis MUST explicitly clear `active_inner_thread` even within 45m!
+    mind.record_inner_thought_thread("睡前还在惦记明天要不要给家里打个视频电话", now=t_chat + timedelta(minutes=50))
+    assert store.load_kv(ACTIVE_INNER_THREAD_KV_KEY)
+    mind.apply_sleep_homeostasis(now=t_chat + timedelta(minutes=60), slept_well=True)
+    assert store.load_kv(ACTIVE_INNER_THREAD_KV_KEY) == []
+    sensory_post_sleep = await mind._build_sensory_prompt(
+        now_cst=t_chat + timedelta(minutes=65),
+        wakeup_kind="inbound_qq",
+        world_block="",
+        qq_feed_block="",
+        query_hint="早安醒了吗",
+    )
+    assert "明天要不要给家里打个视频电话" not in sensory_post_sleep
+
+    # End-to-end MindV3Runtime path: `handle_inbound_burst` -> `flush_bookkeeper_now` wipes
+    # `_pending_inner_thoughts`, yet Turn 2 `handle_inbound_burst` 8m later STILL sees Turn 1's `<想>`!
+    class _StubQQ:
+        def render_sensory_feed(self, _now: datetime, *, is_inbound: bool = False) -> str:
+            return ""
+
+        async def deliver_action(self, action: Any, *, now: datetime, **_kw: Any) -> list[str]:
+            for txt in action.messages:
+                store_rt.add_message(ChatMessage(id=None, speaker="self", text=txt, at=now))
+            return ["text"] if action.messages else []
+
+    store_rt = MindV3Store(tmp_path / "rt_inner_thread.sqlite")
+    river_rt = MemoryRiver(cfg, store_rt)
+    rt_llm = _ScriptedLLM(
+        text_replies=[
+            "<想>其实我最在意的是下个月实习答复还没下来，先含糊提一句最近有点忙，看他会不会细问</想>\n"
+            "<说>\n最近事情确实有点挤在一块\n</说>",
+            "<想>他真的细问了，那顺口说说实习的事吧</想>\n<说>\n其实在等一家出版社的实习回复呢\n</说>",
+        ],
+        json_replies=[{"notebook_update": {}}],
+    )
+    we_rt = WorldEngine(cfg, store_rt, llm=rt_llm, feeds=_NoopFeeds())  # type: ignore[arg-type]
+    t_rt = _cst(2026, 12, 13, 22, 0)
+    we_rt.save_embodied(EmbodiedState(asleep=False, awake_hours=12.0, updated_at=t_rt))
+    mind_rt = MindCore(cfg, store_rt, river_rt, rt_llm)  # type: ignore[arg-type]
+    rt_e2e = MindV3Runtime(
+        cfg,
+        store=store_rt,
+        memory=river_rt,
+        llm=rt_llm,
+        feeds=_NoopFeeds(),
+        world=we_rt,
+        mind=mind_rt,
+        qq=_StubQQ(),  # type: ignore[arg-type]
+        pacing_enabled=False,
+    )  # type: ignore[arg-type]
+    m1 = ChatMessage(id=None, speaker="user", text="你这两天是不是挺忙的", at=t_rt)
+    m1.id = store_rt.add_message(m1)
+    await rt_e2e.handle_inbound_burst([m1], now=t_rt)
+    flushed = await rt_e2e.flush_bookkeeper_now()
+    assert flushed is True
+    assert mind_rt._pending_inner_thoughts == []  # Real bookkeeper flush wiped pending list!
+    t_rt2 = t_rt + timedelta(minutes=8)
+    m2 = ChatMessage(id=None, speaker="user", text="是学业还是实习的事呀，方便说说吗", at=t_rt2)
+    m2.id = store_rt.add_message(m2)
+    await rt_e2e.handle_inbound_burst([m2], now=t_rt2)
+    t2_prompt = [c for c in rt_llm.calls if c["mode"] == "text"][-1]["user_prompt"]
+    assert "下个月实习答复还没下来" in t2_prompt
+    store_rt.close()
+
+    # 3. Session-chain continuity (16-row multi-bubble + voice bridge over 38m, real persisted ordering)
+    #    vs >25m disconnected gap (0 BGE embed calls!) vs >60m total-age cutoff!
+    t_slow = _cst(2026, 12, 14, 22, 38)
+    slow_msgs = [
+        ChatMessage(id=1, speaker="user", text="你上次说嘉兴老街书店年底房租可能要大涨，心里是不是一直悬着", at=t_slow - timedelta(minutes=38)),
+        ChatMessage(id=2, speaker="self", text="嗯，我爸嘴上硬撑着说能续下来", at=t_slow - timedelta(minutes=36)),
+        ChatMessage(id=3, speaker="self", text="其实听语气我能感觉出他发虚", at=t_slow - timedelta(minutes=35)),
+        ChatMessage(id=4, speaker="self", text="每次挂了电话心里都堵得慌", at=t_slow - timedelta(minutes=34)),
+        ChatMessage(id=5, speaker="user", text="你妈平时不是管账的吗，她也没跟你透底？", at=t_slow - timedelta(minutes=27)),
+        ChatMessage(id=6, speaker="self", text="她更不肯在电话里说难处，每次问都只说账上够用", at=t_slow - timedelta(minutes=24)),
+        ChatMessage(id=7, speaker="self", text="还总反过来催我在学校别省着吃", at=t_slow - timedelta(minutes=23)),
+        ChatMessage(id=8, speaker="user", text="哎，长辈报喜不报忧确实让人干着急", at=t_slow - timedelta(minutes=18), modality="voice"),
+        ChatMessage(id=9, speaker="self", text="对，最难受的就是明知道不对劲又插不上手", at=t_slow - timedelta(minutes=15)),
+        ChatMessage(id=10, speaker="self", text="寒假想早点回去帮忙理理库房", at=t_slow - timedelta(minutes=14)),
+        ChatMessage(id=11, speaker="self", text="哪怕少跑几趟外边也比干坐着强", at=t_slow - timedelta(minutes=13)),
+        ChatMessage(id=12, speaker="user", text="那你这周有再跟家里通电话吗", at=t_slow - timedelta(minutes=9)),
+        ChatMessage(id=13, speaker="self", text="昨晚打了一通，还是老样子打太极", at=t_slow - timedelta(minutes=6)),
+        ChatMessage(id=14, speaker="self", text="我就顺嘴问了句隔壁铺子续约没", at=t_slow - timedelta(minutes=5)),
+        ChatMessage(id=15, speaker="self", text="他那边沉默了两秒才岔开话题", at=t_slow - timedelta(minutes=4)),
+    ]
+    # Real runtime ordering: persist all 15 prior rows PLUS the just-arrived `"那后来呢？"` (16th row!)
+    for m in slow_msgs:
+        store.add_message(ChatMessage(id=None, speaker=m.speaker, text=m.text, at=m.at, modality=m.modality))
+    store.add_message(ChatMessage(id=None, speaker="user", text="那后来呢？", at=t_slow))
+
+    q_slow = mind._build_multicue_recall_query(
+        query_hint="那后来呢？",
+        recent_qq_texts=[m.text for m in slow_msgs],
+        world_block="",
+        is_inbound=True,
+        recent_qq_messages=slow_msgs,
+        now_cst=t_slow,
+    )
+    # Earliest topic anchor (38m ago, 15 rows back!) AND latest turn (4m ago) BOTH preserved across voice bridge!
+    assert "嘉兴老街书店年底房租" in q_slow
+    assert "沉默了两秒才岔开话题" in q_slow
+
+    # Case C of dynamic prehistory bandwidth under real 16-row multi-bubble persistence:
+    # short 5-char follow-up ("那后来呢？") STILL retrieves T-38m topic AND unlocks 460-char prehistory!
+    sensory_chain_followup = await mind._build_sensory_prompt(
+        now_cst=t_slow,
+        wakeup_kind="inbound_qq",
+        world_block="",
+        qq_feed_block="",
+        query_hint="那后来呢？",
+    )
+    assert "蹲在纸箱堆旁边核对旧账本" in sensory_chain_followup
+    assert "听他声音累不累" in sensory_chain_followup
+
+    # >60m total-age cutoff even when chained in 15m steps!
+    chain_70m = [
+        ChatMessage(id=1, speaker="user", text="七十分钟前聊到极光摄影器材参数", at=t_slow - timedelta(minutes=70)),
+        ChatMessage(id=2, speaker="self", text="五十五分钟前聊到普通校园午饭安排", at=t_slow - timedelta(minutes=55)),
+        ChatMessage(id=3, speaker="user", text="四十分钟前聊到下午图书馆占座情况", at=t_slow - timedelta(minutes=40)),
+        ChatMessage(id=4, speaker="self", text="二十五分钟前聊到傍晚操场散步吹风", at=t_slow - timedelta(minutes=25)),
+        ChatMessage(id=5, speaker="user", text="十分钟前聊到回宿舍冲杯热桂花茶", at=t_slow - timedelta(minutes=10)),
+    ]
+    q_60m = mind._build_multicue_recall_query(
+        query_hint="那后来呢？",
+        recent_qq_texts=[m.text for m in chain_70m],
+        world_block="",
+        is_inbound=True,
+        recent_qq_messages=chain_70m,
+        now_cst=t_slow,
+    )
+    assert "极光摄影" not in q_60m
+    assert "普通校园午饭" in q_60m
+
+    # Negative Control: >25m disconnected gap (single message 30m ago, no bridge) MUST break chain AND make 0 BGE calls!
+    disconnected = [
+        ChatMessage(id=10, speaker="user", text="你上次说嘉兴老街书店年底房租可能要大涨", at=t_slow - timedelta(minutes=30))
+    ]
+    q_disc = mind._build_multicue_recall_query(
+        query_hint="嗯",
+        recent_qq_texts=[disconnected[0].text],
+        world_block="",
+        is_inbound=True,
+        recent_qq_messages=disconnected,
+        now_cst=t_slow,
+    )
+    assert q_disc == "嗯" and "嘉兴老街书店" not in q_disc
+    river.embed_calls.clear()
+    assert await river.spontaneous_recall(q_disc, now=t_slow) == []
+    assert river.embed_calls == []
+
+    # 4. Fail-closed Shared Reality `known_by={"self", "user"}` vs private `{"self"}` ToM across ALL paths
+    store_sr = MindV3Store(tmp_path / "shared_reality.sqlite")
+    river_sr = MemoryRiver(cfg, store_sr)
+    bk_sr_llm = _ScriptedLLM(
+        json_replies=[
+            # Call 1: Spoken 2-way deep chat + explicit boolean `shared_with_user: True` -> `{"self", "user"}`!
+            {
+                "notebook_update": {},
+                "semantic_takeaway": {
+                    "takeaway": "小城老街书店留着的不光是卖书生意，更像街坊互相认得出彼此的一盏灯",
+                    "origin_hint": "深夜聊起小城实体店时一起捋出来的想法",
+                    "shared_with_user": True,
+                },
+            },
+            # Call 2: Mixed batch `[proactive spoken world_event, SILENT inbound]` + `shared_with_user: True`
+            #         -> per-turn `any_spoken_inbound == False`, MUST fail closed to `{"self"}`!
+            {
+                "notebook_update": {},
+                "semantic_takeaway": {
+                    "takeaway": "有时候别人随口一句大实话反而会照出自己一直没敢面对的胆怯",
+                    "origin_hint": "心里暗自琢磨的",
+                    "shared_with_user": True,
+                },
+            },
+            # Call 3: Spoken inbound turn where LLM OMITS `shared_with_user` -> fail closed to `{"self"}`!
+            {
+                "notebook_update": {},
+                "semantic_takeaway": {
+                    "takeaway": "我其实特别怕被人当面说我家书店撑不了几年",
+                    "origin_hint": "聊天时藏在心里没说出口的念头",
+                },
+            },
+            # Call 4: Spoken inbound turn with string `"true"` (non-bool!) -> fail closed to `{"self"}`!
+            {
+                "notebook_update": {},
+                "semantic_takeaway": {
+                    "takeaway": "人累过头的时候反而会对亲近的人发脾气",
+                    "origin_hint": "心里默默反思的",
+                    "shared_with_user": "true",
+                },
+            },
+            # Call 5: Solo consolidation (0 user msgs) where adversarial LLM sets `shared_with_user: True` -> gated to `{"self"}`!
+            {
+                "evolving_chronicle": None,
+                "semantic_repertoire_updates": [
+                    {
+                        "takeaway": "下雨天在图书馆顶楼听雨声比戴降噪耳机更能让人静下心看书",
+                        "origin_hint": "独自在图书馆待了一下午",
+                        "replaces": "",
+                        "shared_with_user": True,
+                    }
+                ],
+                "stable_portrait": [],
+                "idioculture": [],
+                "self_narrative": [],
+                "keep_lingering_thoughts": [],
+                "keep_undercurrents": [],
+                "keep_counterpart_threads": [],
+            },
+            # Call 6: Genuine two-way consolidation (`user_new_count > 0` & `self_new_count > 0`) + `shared_with_user: True` -> `{"self", "user"}`!
+            {
+                "evolving_chronicle": None,
+                "semantic_repertoire_updates": [
+                    {
+                        "takeaway": "好电影的结尾留白比直白煽情更让人惦记很久",
+                        "origin_hint": "一起聊电影结尾时对上的共鸣",
+                        "replaces": "",
+                        "shared_with_user": True,
+                    }
+                ],
+                "stable_portrait": [],
+                "idioculture": [],
+                "self_narrative": [],
+                "keep_lingering_thoughts": [],
+                "keep_undercurrents": [],
+                "keep_counterpart_threads": [],
+            },
+        ]
+    )
+    mind_sr = MindCore(cfg, store_sr, river_sr, bk_sr_llm)  # type: ignore[arg-type]
+    t_sr = _cst(2026, 12, 15, 22, 0)
+
+    await mind_sr.bookkeep_turns(
+        [
+            {
+                "at": t_sr.isoformat(),
+                "wakeup_kind": "inbound_qq",
+                "user_text": "照你这么说，老街书店确实更像街坊的落脚点",
+                "inner_thought": "聊着聊着好像把我自己以前模糊的感觉说清了",
+                "self_messages": ["对，它留着的不光是卖书生意，更像街坊互相认得出彼此的一盏灯"],
+            }
+        ]
+    )
+    await mind_sr.bookkeep_turns(
+        [
+            {
+                "at": (t_sr + timedelta(minutes=4)).isoformat(),
+                "wakeup_kind": "world_event",
+                "user_text": "",
+                "inner_thought": "随口分享个校门口趣事",
+                "self_messages": ["今天校门口橘猫又躺报刊亭上了"],
+            },
+            {
+                "at": (t_sr + timedelta(minutes=5)).isoformat(),
+                "wakeup_kind": "inbound_qq",
+                "user_text": "早点睡吧别多想",
+                "inner_thought": "其实别人随口一句大实话反而照出我一直没敢面对的胆怯",
+                "self_messages": [],
+            },
+        ]
+    )
+    await mind_sr.bookkeep_turns(
+        [
+            {
+                "at": (t_sr + timedelta(minutes=10)).isoformat(),
+                "wakeup_kind": "inbound_qq",
+                "user_text": "书店以后打算怎么办",
+                "inner_thought": "我其实特别怕被人当面说我家书店撑不了几年，先含糊带过",
+                "self_messages": ["先看看寒假回去再说吧"],
+            }
+        ]
+    )
+    await mind_sr.bookkeep_turns(
+        [
+            {
+                "at": (t_sr + timedelta(minutes=15)).isoformat(),
+                "wakeup_kind": "inbound_qq",
+                "user_text": "别太累着自己",
+                "inner_thought": "人累过头的时候反而会对亲近的人发脾气",
+                "self_messages": ["没事儿，早点休息"],
+            }
+        ]
+    )
+    store_sr.add_world_event(
+        WorldEvent(
+            event_id="we:rain-lib",
+            occurred_at=t_sr + timedelta(days=1),
+            causal_weight="causal",
+            summary="下雨天独自在图书馆顶楼看了一下午书。",
+        )
+    )
+    await mind_sr.consolidate_long_term_memory(now=t_sr + timedelta(days=2), force=True)
+
+    # Now add genuine two-way chat messages and run consolidation Call 6
+    store_sr.add_message(ChatMessage(id=None, speaker="user", text="你觉得好电影结尾是不是都挺克制的", at=t_sr + timedelta(days=3)))
+    store_sr.add_message(ChatMessage(id=None, speaker="self", text="对，留白比直白煽情更让人惦记很久", at=t_sr + timedelta(days=3, minutes=2)))
+    await mind_sr.consolidate_long_term_memory(now=t_sr + timedelta(days=4), force=True)
+
+    sems_sr = store_sr.all_active_memories_by_kind(("semantic_repertoire",), limit=20)
+    by_snippet = {
+        "一盏灯": next(m for m in sems_sr if "一盏灯" in m.text),
+        "胆怯": next(m for m in sems_sr if "胆怯" in m.text),
+        "撑不了几年": next(m for m in sems_sr if "撑不了几年" in m.text),
+        "发脾气": next(m for m in sems_sr if "发脾气" in m.text),
+        "图书馆顶楼": next(m for m in sems_sr if "图书馆顶楼" in m.text),
+        "结尾留白": next(m for m in sems_sr if "结尾留白" in m.text),
+    }
+    assert by_snippet["一盏灯"].known_by == {"self", "user"}
+    assert river_sr.format_with_fading(by_snippet["一盏灯"], t_sr).startswith("[之前聊着聊着一起想明白的看法/梗]")
+    assert by_snippet["胆怯"].known_by == {"self"}
+    assert river_sr.format_with_fading(by_snippet["胆怯"], t_sr).startswith("[脑海里一直留着的个人看法/梗]")
+    assert by_snippet["撑不了几年"].known_by == {"self"}  # Omitted key -> fail-closed!
+    assert by_snippet["发脾气"].known_by == {"self"}  # String "true" -> fail-closed!
+    assert by_snippet["图书馆顶楼"].known_by == {"self"}  # Solo consolidation gated!
+    assert by_snippet["结尾留白"].known_by == {"self", "user"}  # Genuine 2-way consolidation opt-in!
+
+    # Recent-self dedup ALSO works on Shared Reality `[之前聊着聊着一起想明白的看法/梗]` prefix!
+    store_sr.add_message(
+        ChatMessage(
+            id=None,
+            speaker="self",
+            text="小城老街书店留着的不光是卖书生意，更像街坊互相认得出彼此的一盏灯",
+            at=t_sr + timedelta(minutes=1),
+        )
+    )
+    sensory_sr_dedup = await mind_sr._build_sensory_prompt(
+        now_cst=t_sr + timedelta(minutes=3),
+        wakeup_kind="inbound_qq",
+        world_block="",
+        qq_feed_block="",
+        query_hint="小城老街书店那盏灯这比喻真好",
+    )
+    assert "[之前聊着聊着一起想明白的看法/梗]" not in sensory_sr_dedup
+    assert "深夜聊起小城实体店时一起捋出来的想法" in sensory_sr_dedup
+
+    # 5. Removal of `3泡>=85字` length-choking mirror: 2 consecutive deep 3-bubble turns (no trailing ?)
+    #    MUST NOT trigger any length-compression cue!
+    store_len = MindV3Store(tmp_path / "no_length_choke.sqlite")
+    river_len = MemoryRiver(cfg, store_len)
+    mind_len = MindCore(cfg, store_len, river_len, _ScriptedLLM())  # type: ignore[arg-type]
+    t_len = _cst(2026, 12, 16, 22, 0)
+    # Turn 1: 3 substantive bubbles, ~110 chars total, no trailing question
+    store_len.add_message(ChatMessage(id=None, speaker="user", text="说说你对那部片子结尾的看法", at=t_len))
+    store_len.add_message(ChatMessage(id=None, speaker="self", text="头一回瞧那场车站告别，我还困惑导演干嘛非要把机位架得那么远", at=t_len + timedelta(minutes=1)))
+    store_len.add_message(ChatMessage(id=None, speaker="self", text="隔半年二刷才明白，要是硬切近景逼主角嚎啕大哭，整部戏的余韵反倒散了", at=t_len + timedelta(minutes=1, seconds=10)))
+    store_len.add_message(ChatMessage(id=None, speaker="self", text="如今想起绿皮车缓缓驶离月台的空镜，比任何撕心裂肺的对白都戳心窝", at=t_len + timedelta(minutes=1, seconds=20)))
+    # Turn 2: 3 substantive bubbles, ~115 chars total, no trailing question, distinct wording/openers
+    store_len.add_message(ChatMessage(id=None, speaker="user", text="确实，很多好作品都舍得留白", at=t_len + timedelta(minutes=4)))
+    store_len.add_message(ChatMessage(id=None, speaker="self", text="对呀，汪曾祺笔下的小城吃食与寻常人情，也极少把悲欢直接摊开在纸面上", at=t_len + timedelta(minutes=5)))
+    store_len.add_message(ChatMessage(id=None, speaker="self", text="经常只轻描淡写提一句霜降天冷或者老铺盘出，翻过两页读者自己突然发愣", at=t_len + timedelta(minutes=5, seconds=10)))
+    store_len.add_message(ChatMessage(id=None, speaker="self", text="这种收着劲的叙事手法比大段煽情狠得多，读完心里能晃悠整整好几天", at=t_len + timedelta(minutes=5, seconds=20)))
+    rep_after_deep = mind_len._measure_self_repetition_cue(now=t_len + timedelta(minutes=6)) or ""
+    assert "三条较长的气泡" not in rep_after_deep
+    assert "随手一两句带过" not in rep_after_deep
+    assert rep_after_deep == ""
+
+    store.close()
+    store_sr.close()
+    store_len.close()

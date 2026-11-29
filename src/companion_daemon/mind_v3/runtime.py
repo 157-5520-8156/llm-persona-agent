@@ -453,6 +453,7 @@ class MindV3Runtime:
             except TypeError:
                 world_block = self.world.render_present_world(turn_now)
             qq_feed_block = self.qq.render_sensory_feed(turn_now, is_inbound=True)
+            prev_inner_thread = self.store.load_kv("active_inner_thread")
 
             action, _tel = await self.mind.think(
                 now=turn_now,
@@ -483,8 +484,14 @@ class MindV3Runtime:
             if max_seen_id > prev_seen_id:
                 self.store.save_kv("last_processed_user_msg_id", max_seen_id, at=turn_now)
 
-            # Mid-turn preemption: if counterpart sent newer messages while LLM was thinking, drop stale reply!
+            # Mid-turn preemption: if counterpart sent newer messages while LLM was thinking, drop stale reply
+            # AND roll back any `active_inner_thread` written by the aborted turn!
             if self._ingress_epoch > turn_epoch:
+                self.store.save_kv(
+                    "active_inner_thread",
+                    prev_inner_thread if isinstance(prev_inner_thread, list) else [],
+                    at=turn_now,
+                )
                 logger.info(
                     "Preempted stale outbound turn (epoch %d -> %d); yielding to newer inbound messages",
                     turn_epoch,
