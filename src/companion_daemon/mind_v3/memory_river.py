@@ -353,17 +353,69 @@ def _split_semantic_repertoire(raw: str) -> tuple[str, str]:
     return text, ""
 
 
+def _close_unbalanced_delimiters(text: str) -> str:
+    """Return LIFO closing brackets/quotes for any unclosed Chinese/ASCII opener (Wave-4 Scar guard)."""
+    pairs = {
+        "（": "）",
+        "(": ")",
+        "【": "】",
+        "[": "]",
+        "「": "」",
+        "『": "』",
+        "“": "”",
+        "‘": "’",
+        "《": "》",
+    }
+    closers = set(pairs.values())
+    stack: list[str] = []
+    for ch in text:
+        closer = pairs.get(ch)
+        if closer is not None:
+            stack.append(closer)
+        elif ch in closers:
+            if stack and stack[-1] == ch:
+                stack.pop()
+            elif ch in stack:
+                for idx in range(len(stack) - 1, -1, -1):
+                    if stack[idx] == ch:
+                        del stack[idx:]
+                        break
+    return "".join(reversed(stack))
+
+
 def _soft_hazy_clip(text: str, *, max_chars: int = 64) -> str:
-    """Fade distant (>30d) raw episodic prose along natural clause boundaries instead of mid-word [:48] slicing."""
+    """Clip prose cleanly on natural boundaries without 50% budget collapse or unclosed quotes."""
     s = (text or "").strip()
     if len(s) <= max_chars:
         return s
     window = s[:max_chars]
-    for sep in ("。", "！", "？", "；", "，", "、"):
+    # Cut BEFORE sentence/clause punctuation so we never slice between `。` and `”`/`）` (producing `。…”`),
+    # and always end truncated strings with balanced `…{closing}` to preserve the fading contract.
+    cut_pos = -1
+    sent_floor = int(max_chars * 0.70)
+    for sep in ("。", "！", "？"):
         idx = window.rfind(sep)
-        if idx >= int(max_chars * 0.45):
-            return window[:idx] + "…"
-    return window + "…"
+        if idx >= sent_floor:
+            cut_pos = max(cut_pos, idx)
+    if cut_pos < 0:
+        clause_floor = int(max_chars * 0.62)
+        for sep in ("；", "，", "、"):
+            idx = window.rfind(sep)
+            if idx >= clause_floor:
+                cut_pos = max(cut_pos, idx)
+    if cut_pos < 0 and max_chars <= 80:
+        for sep in ("。", "！", "？", "；", "，", "、"):
+            idx = window.rfind(sep)
+            if idx >= int(max_chars * 0.45):
+                cut_pos = idx
+                break
+    prefix = (window[:cut_pos] if cut_pos > 0 else window[: max(1, max_chars - 1)]).rstrip(
+        "。！？，；、 （([【「『“‘《"
+    )
+    if not prefix:
+        prefix = window[: max(1, max_chars - 1)]
+    closing = _close_unbalanced_delimiters(prefix)
+    return f"{prefix}…{closing}"
 
 
 class MemoryRiver:
@@ -609,7 +661,7 @@ class MemoryRiver:
             return f"{prefix} {body}"
         if rec.kind == "prehistory":
             cap = max(80, int(prehistory_max_chars))
-            body = rec.text if len(rec.text) <= cap else (rec.text[: cap - 1] + "…")
+            body = _soft_hazy_clip(rec.text, max_chars=cap)
             return f"[过往记忆·{occ_cst.year}年]{who_tag} {body}"
         if rec.kind == "life_chapter":
             stamp = occ_cst.strftime("%Y年%m月" if age_days > 45.0 else "%m月%d日")
@@ -665,7 +717,12 @@ class MemoryRiver:
                 relational_asymmetry=relational_asymmetry,
                 unresolved_texts=tuple(unresolved_texts or ()),
             )
-            for arc in arcs[:2]:
+            # Because all 9 causal arcs are already resident verbatim in `static_prefix`, surface
+            # at most 1 strongly resonant arc (`score_bp >= 1400`) clipped cleanly on a clause
+            # boundary (eliminates weak unrelated arc bleed & mid-word `[:140]` truncation!).
+            for arc in arcs:
+                if int(arc.get("score_bp") or 0) < 1400:
+                    continue
                 title = str(arc.get("title") or "").strip()
                 summary = str(
                     arc.get("choice_cost_aftermath")
@@ -674,12 +731,17 @@ class MemoryRiver:
                     or ""
                 ).strip()
                 if title:
+                    # All 9 causal arcs' `choice_cost_aftermath` are 146-234 chars (Sentence 1 = past
+                    # backstory, Sentence 2 = present-day psychological dilemma); `max_chars=240`
+                    # preserves Sentence 2 intact while guarding any future oversized entry cleanly.
+                    clean_sum = _soft_hazy_clip(summary, max_chars=240) if summary else ""
                     line = (
-                        f"[20年过往共鸣·{title}] {summary[:140]}"
-                        if summary
+                        f"[20年过往共鸣·{title}] {clean_sum}"
+                        if clean_sum
                         else f"[20年过往共鸣] {title}"
                     )
                     out.append(line)
+                    break
         except Exception:
             pass
 

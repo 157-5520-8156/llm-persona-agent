@@ -1698,6 +1698,12 @@ class WorldEngine:
         # Atomic staleness quarantine: when an awake embodied snapshot is >=75m old, suppress ALL five
         # transient scene fields (location, current_activity, co_presence, physical_feel, physical_friction)
         # together so no model ever acts out a 2-hour-old canteen crowd or library desk as happening right now.
+        _DEFAULT_APPEARANCE_STRS = {
+            "",
+            "穿干净舒服的日常卫衣",
+            "穿干净舒服的日常卫衣，自然黑色中长发松松披着或扎低马尾",
+        }
+        is_default_appearance = (e.appearance or "").strip() in _DEFAULT_APPEARANCE_STRS
         if is_stale_scene and e.updated_at is not None:
             prev_hm = e.updated_at.astimezone(SHANGHAI_TZ).strftime("%H:%M")
             h_ago = round(stale_min / 60.0, 1)
@@ -1708,11 +1714,17 @@ class WorldEngine:
                 f"请按此刻 {local.strftime('%H:%M')}（{wday}·{daypart}）的真实大学日常自然衔接，切勿把几小时前的旧地点说成正在发生）"
             )
             env_line = e.weather
-            appearance_line = f"{e.appearance}（{status_clause}）"
+            if compact_inbound and is_default_appearance:
+                appearance_row = f"此刻状态：{status_clause}"
+            else:
+                appearance_row = f"外观与体感：{e.appearance}（{status_clause}）"
         else:
             loc_act_line = f"地点与活动：{e.location}｜{e.current_activity}"
             env_line = f"{e.weather}；{e.co_presence}" if e.co_presence else e.weather
-            appearance_line = f"{e.appearance}；{e.physical_feel}（{status_clause}）"
+            if compact_inbound and is_default_appearance:
+                appearance_row = f"此刻体感：{e.physical_feel}（{status_clause}）"
+            else:
+                appearance_row = f"外观与体感：{e.appearance}；{e.physical_feel}（{status_clause}）"
 
         # Test/deterministic check: check existing `test_render_present_world_cst_and_calendar_cues`
         # expects "2026-04-12 14:15 (周日·下午，北京时间)" exact substring — keep exact format!
@@ -1721,7 +1733,7 @@ class WorldEngine:
             f"当前人生阶段：{bio['age']} 岁｜{bio['season']}{bio['decade']}｜{bio['life_stage']}",
             loc_act_line,
             f"天气与身边环境：{env_line}",
-            f"外观与体感：{appearance_line}",
+            appearance_row,
         ]
         if horizon.get("current_base_note"):
             lines.append(f"近期生活据点：{horizon['current_base_note']}")
@@ -1829,7 +1841,7 @@ class WorldEngine:
                 for ev in events
             )
             if is_stale_scene or all_past_hour:
-                lines.append("\n今天早些时候已经过去的事（以下均已结束，绝非此刻正在做的事）：")
+                lines.append("\n今天早些时候的事（已结束）：")
             else:
                 lines.append("\n今天与近期真实发生的事：")
             ev_total = len(events)
@@ -1881,36 +1893,44 @@ class WorldEngine:
                 if len(bg_txt) > 42:
                     bg_txt = bg_txt[:41] + "…"
                 bg_snippets.append(f"{bg_hm} {bg_txt}")
-            lines.append(
-                "\n今日日常足迹（纯背景时间线，如实知道自己今天过过什么即可）："
-                + "；".join(bg_snippets)
-            )
+            lines.append("\n今日日常足迹：" + "；".join(bg_snippets))
 
         npcs = self.store.all_npcs()
         if npcs:
             if compact_inbound:
-                context_blob = " ".join(
+                default_npc_states = {row[0]: row[3] for row in _CORE_NPCS}
+                q_str = str(query_hint or "")
+                scene_blob = " ".join(
                     [
-                        str(query_hint or ""),
                         "" if is_stale_scene else str(e.co_presence or ""),
                         "" if is_stale_scene else str(e.current_activity or ""),
                     ]
                 )
-                active_npcs = [
-                    npc
-                    for npc in npcs
-                    if (npc.name and npc.name in context_blob)
-                    or any(
-                        alias in context_blob and target_id == npc.npc_id
+
+                def _npc_hit(npc_obj: Any, blob: str) -> bool:
+                    return bool(npc_obj.name and npc_obj.name in blob) or any(
+                        alias in blob and target_id == npc_obj.npc_id
                         for alias, target_id in _NPC_RELATION_ALIASES.items()
                     )
-                ]
+
+                active_npcs = []
+                for npc in npcs:
+                    if _npc_hit(npc, q_str):
+                        active_npcs.append(npc)
+                    elif _npc_hit(npc, scene_blob):
+                        # Only expand background co-present NPC bio on compact_inbound when they have
+                        # active open_notes or an evolved recent_state (skip untouched static bios!).
+                        has_updates = (
+                            npc.npc_id not in default_npc_states
+                            or bool(npc.open_notes)
+                            or (npc.recent_state or "").strip() != default_npc_states[npc.npc_id]
+                        )
+                        if has_updates:
+                            active_npcs.append(npc)
             else:
                 active_npcs = list(npcs)
             if active_npcs:
-                lines.append(
-                    f"\n身边熟悉的人（现实熟人，除非曾聊过否则{cp}并不认识）："
-                )
+                lines.append(f"\n身边熟悉的人（除非聊过否则{cp}并不认识）：")
                 for npc in active_npcs:
                     extra = (
                         f"；近期挂念：{' / '.join(npc.open_notes[-3:])}"
@@ -1933,15 +1953,13 @@ class WorldEngine:
                 else:
                     shown = _select_prompt_feed_items(passive_feed, limit=5)
                     max_c = 84
-                lines.append(
-                    f"\n手机后台随手滑到过的内容（{len(shown)}/{len(passive_feed)} 条，仅作非强制背景见闻，合兴致可随手分享，不必硬提）："
-                )
+                lines.append(f"\n手机后台随手滑到过的内容（{len(shown)}/{len(passive_feed)} 条，仅作非强制背景见闻）：")
                 for item in shown:
                     lines.append(f"- {_compact_feed_item_for_prompt(item, max_chars=max_c)}")
 
         leads = self.get_user_leads()
         if leads:
-            lines.append("\n之前聊天里对方随口提过/安利过的线索（去不去全看自己兴致）：")
+            lines.append("\n之前聊天里对方提过/安利过的线索：")
             for ld in leads[-5:]:
                 lines.append(f"- {ld}")
 

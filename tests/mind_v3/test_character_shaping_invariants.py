@@ -2055,3 +2055,187 @@ async def test_live_eval_fixes_prehistory_dedup_cross_turn_20y_suppression_and_s
     )
     assert len(llm_non_in.calls) == 1 and a_non.messages == []
     store.close()
+
+
+@pytest.mark.asyncio
+async def test_context_hygiene_single_point_projection_compact_world_and_clean_arc_clipping(
+    tmp_path: Path,
+) -> None:
+    """Anti-lazy invariant suite for context-hygiene optimization:
+    1. Single-point projection: an event already in `undercurrents` or `world_block` is NOT echoed
+       again via `concrete_anchors`, while distinct dated anchors remain intact.
+    2. Compact inbound world hygiene: default static appearance & untouched co-present NPC bio are
+       omitted on `compact_inbound=True`, while custom appearance, queried NPCs, or NPCs with
+       `open_notes` ARE rendered cleanly.
+    3. Causal-arc recall cap & clause clipping: `spontaneous_recall` Step 1 emits at most 1 strong
+       `[20年过往共鸣]` (`score_bp >= 1400`) without mid-word truncation (never `"白水挂"`).
+    4. `active_inner_thread` voiced vs unspoken filtering: a thought already spoken verbatim in
+       recent `<说>` is suppressed from echoing into Turn 2's prompt, while unspoken hesitation stays.
+    """
+    cfg = _make_cfg(tmp_path)
+    store = MindV3Store(cfg.db_path)
+    river = MemoryRiver(cfg, store)
+    we = WorldEngine(cfg, store, feeds=_NoopFeeds())  # type: ignore[arg-type]
+    mind = MindCore(cfg, store, river, _ScriptedLLM())  # type: ignore[arg-type]
+    t0 = _cst(2026, 12, 19, 21, 10)
+
+    # 1 & 2. Single-point projection + compact world hygiene
+    we.save_embodied(
+        EmbodiedState(
+            location="华东师大宿舍",
+            current_activity="泡了杯热大麦茶靠椅子上刷手机",
+            co_presence="周祺在阳台晾衣服",
+            physical_feel="清醒放松",
+            asleep=False,
+            awake_hours=12.0,
+            updated_at=t0,
+        )
+    )
+    store.add_world_event(
+        WorldEvent(
+            event_id="we:rent-call",
+            occurred_at=t0 - timedelta(hours=3),
+            causal_weight="causal",
+            summary="傍晚跟家里通视频，听妈妈无意间漏嘴说老街书店年底续租房东要涨三成房租，爸爸打圆场说没事。",
+        )
+    )
+    mind.notebook.undercurrents = [
+        "家里嘉兴老街书店年底续租可能要涨三成房租，爸妈报喜不报忧，心里发沉"
+    ]
+    mind.notebook.concrete_anchors = [
+        "[12-19·私下未提] 傍晚跟家里视频，妈妈漏嘴说老街书店年底续租可能涨三成房租",
+        # P0-1 & P1-1 Adversarial negative controls (MUST ALL SURVIVE despite sharing proper nouns/dates/locations!):
+        "[12-19] 约好周五下午三点在华东师大宿舍楼下拿顺丰快递",
+        "[12-21] 2026-12-25 截止提交现代文学期末论文提纲",
+        "[12-20] 下周三要帮嘉兴老街书店寄一箱二手绝版散文集回去",
+        "[12-20] 嘉兴老街书店明天停水",
+        "[12-22] 周二下午两点半要去图书馆三楼还那本借来的散文集",
+    ]
+    store.save_notebook(mind.notebook, at=t0)
+
+    wb_compact = we.render_present_world(t0, compact_inbound=True, query_hint="今天降温好冷")
+    # Default static clothing/hair copy & untouched co-present NPC bio omitted on compact_inbound!
+    assert "穿干净舒服的日常卫衣" not in wb_compact
+    assert "此刻体感：清醒放松" in wb_compact
+    assert "大一报到在贩卖机前拼冰可乐" not in wb_compact
+    assert "周祺在阳台晾衣服" in wb_compact  # Co-presence scene stays intact!
+
+    # Custom outfit & explicitly queried NPC & unqueried co-present NPC WITH `open_notes` STILL render!
+    we.save_embodied(
+        EmbodiedState(
+            location="华东师大宿舍",
+            current_activity="刚出门逛展回来",
+            co_presence="周祺在阳台晾衣服",
+            appearance="换了条杏色长裙、刚吹完头发",
+            physical_feel="轻松",
+            asleep=False,
+            awake_hours=12.0,
+            updated_at=t0,
+        )
+    )
+    wb_custom = we.render_present_world(t0, compact_inbound=True, query_hint="周祺今天忙啥呢")
+    assert "换了条杏色长裙" in wb_custom
+    assert "周祺（大学同寝室友" in wb_custom
+
+    zhouqi = next(n for n in store.all_npcs() if n.name == "周祺")
+    zhouqi.open_notes.append("周四下午要一起去校门口拿团购蛋糕")
+    store.upsert_npc(zhouqi)
+    wb_npc_note = we.render_present_world(t0, compact_inbound=True, query_hint="今晚吃点啥")
+    assert "周祺（大学同寝室友" in wb_npc_note and "团购蛋糕" in wb_npc_note
+
+    # Single-point projection inside `_build_sensory_prompt`:
+    # - With private-tagged `world_block` bullet present -> duplicate `·私下未提]` rent anchor suppressed!
+    # - ALL 5 distinct anchors (including terse 10-char "嘉兴老街书店明天停水") PRESERVED!
+    sensory = await mind._build_sensory_prompt(
+        now_cst=t0,
+        wakeup_kind="inbound_qq",
+        world_block=wb_compact,
+        qq_feed_block="",
+        query_hint="我觉得现在小城开实体书店纯属自我感动",
+    )
+    assert "[12-19·私下未提] 傍晚跟家里视频" not in sensory
+    assert "华东师大宿舍楼下拿顺丰快递" in sensory
+    assert "2026-12-25 截止提交现代文学期末论文提纲" in sensory
+    assert "下周三要帮嘉兴老街书店寄一箱二手绝版散文集回去" in sensory
+    assert "嘉兴老街书店明天停水" in sensory
+    assert "周二下午两点半要去图书馆三楼还那本借来的散文集" in sensory
+
+    # When `world_block` is empty (only untagged `undercurrents` exists), the `·私下未提]` anchor MUST stay
+    # so the explicit epistemic privacy marker is never silently lost!
+    sensory_no_wb = await mind._build_sensory_prompt(
+        now_cst=t0,
+        wakeup_kind="inbound_qq",
+        world_block="",
+        qq_feed_block="",
+        query_hint="今天降温好冷",
+    )
+    assert "[12-19·私下未提] 傍晚跟家里视频" in sensory_no_wb
+
+    # 3. Non-vacuous Causal-Arc cap (`>=2` strong arcs >=1400 -> strictly 1 emitted!) & FULL Sentence-2
+    #    aftermath preserved (zero 140-char Sentence-2 amputation!), PLUS balanced quote clipping on prehistory!
+    strong_multi_q = "家里老街书店账本手头紧报喜不报忧，又跟许桥冷战晾着怕主动贴上去"
+    strong_recalled = await river.spontaneous_recall(
+        strong_multi_q,
+        now=t0,
+        active_affect_dims=("hurt", "anxiety"),
+        top_k_prehistory=0,
+        top_k_episodic=0,
+        top_k_semantic=0,
+    )
+    arc_lines = [ln for ln in strong_recalled if ln.startswith("[20年过往共鸣")]
+    assert len(arc_lines) == 1  # Strictly capped at 1 strong arc even when >=2 arcs cross 1400!
+    assert len(arc_lines[0]) > 140  # Preserves Sentence-2 psychological dilemma (not chopped at Sentence 1!)
+    assert "啃白水挂面心疼半天。" in arc_lines[0] and not arc_lines[0].endswith("啃白水挂")
+
+    # Prehistory balanced-quote clipping (Wave-4 Scar guard): clipping mid-quote MUST close `“`, no 50% collapse!
+    quoted_pre = EpisodicMemory(
+        mem_id="pre:quoted-clip",
+        kind="prehistory",
+        text=(
+            "那天在文学社筹备校园旧书市集的时候大家意见闹得很僵，从场地布置吵到定价方式，折腾到天黑还没定案。"
+            "散场后宿舍楼下刮着冷风，我一路低头没说话，走到楼梯口时周祺拉住我袖子说：“我其实不是想替你拍板，只是看你一个人把所有表格和搬书的活全往自己肩上扛着，心里替你着急才多说了两句重话，你别往心里去行不行。”"
+            "听完那句我一下子愣在原地。"
+        ),
+        occurred_at=_cst(2025, 10, 12, 21, 0),
+        known_by={"self"},
+    )
+    # Prehistory TRUE mid-quote clipping (`“` at idx 84, `”` at idx 147, cap=130 strictly inside!):
+    # MUST close `“`, NEVER collapse to half-budget, and NEVER produce `。…”` double-punctuation!
+    clipped_pre = river.format_with_fading(quoted_pre, t0, prehistory_max_chars=130)
+    assert clipped_pre.count("“") >= 1 and clipped_pre.count("“") == clipped_pre.count("”")
+    assert "。…" not in clipped_pre and clipped_pre.endswith("…”")
+    assert len(clipped_pre) >= 100  # Never collapses to half-budget!
+
+    # 4. `active_inner_thread`: voiced open-chat thought suppressed, while cover-story unspoken secrets
+    #    (where spoken bubble is a literal substring of `<想>`!) stay 100% PRESERVED!
+    t_v = _cst(2026, 12, 20, 22, 0)
+    voiced_thought = "《一一》厉害在把日常边角缝隙留着不急着替人把话说圆，正好顺着聊两句"
+    cover_secret = "其实房租涨了三成，先只说最近家里有点事，看他会不会细问"
+    mind.record_inner_thought_thread(voiced_thought, now=t_v)
+    mind.record_inner_thought_thread(cover_secret, now=t_v + timedelta(minutes=1))
+    store.add_message(
+        ChatMessage(
+            id=None,
+            speaker="self",
+            text="《一一》厉害在把日常边角缝隙留着，不急着替人把话说圆",
+            at=t_v + timedelta(seconds=10),
+        )
+    )
+    store.add_message(
+        ChatMessage(
+            id=None,
+            speaker="self",
+            text="最近家里有点事",
+            at=t_v + timedelta(minutes=1, seconds=10),
+        )
+    )
+    sensory_v = await mind._build_sensory_prompt(
+        now_cst=t_v + timedelta(minutes=5),
+        wakeup_kind="inbound_qq",
+        world_block="",
+        qq_feed_block="",
+        query_hint="怎么了，发生啥了",
+    )
+    assert "其实房租涨了三成" in sensory_v
+    assert "正好顺着聊两句" not in sensory_v
+    store.close()
