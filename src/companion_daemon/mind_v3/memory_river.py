@@ -954,11 +954,15 @@ class MemoryRiver:
         pre_scored: list[tuple[float, EpisodicMemory]] = []
         eff_k_pre = min(top_k_prehistory, 1) if low_bandwidth else top_k_prehistory
         if eff_k_pre > 0 and len(q) >= 8 and len(q_bi) >= 4:
+            corpus_has_dense = bool(q_emb) and any(
+                bool(r.embedding) and len(r.embedding) == len(q_emb) for r in self.prehistory
+            )
             for rec in self.prehistory:
                 has_dense = bool(q_emb and rec.embedding and len(q_emb) == len(rec.embedding))
                 dense = _cosine(q_emb, rec.embedding) if has_dense else 0.0  # type: ignore[arg-type]
                 r_bi = _cjk_bigrams(rec.text)
-                lex = len(q_bi & r_bi) / max(1, min(len(q_bi), 8)) if (q_bi and r_bi) else 0.0
+                shared_ov = len(q_bi & r_bi) if (q_bi and r_bi) else 0
+                lex = shared_ov / max(1, min(len(q_bi), 8)) if (q_bi and r_bi) else 0.0
                 score = (0.72 * dense + 0.28 * lex) if has_dense else lex
                 if has_dense:
                     # Evaluate dense cosine directly alongside hybrid score so pure semantic recall
@@ -972,10 +976,17 @@ class MemoryRiver:
                         or (score >= fused_floor and dense >= lex_dense_floor)
                         or (
                             lex >= (0.45 if low_bandwidth else 0.35)
-                            and len(q_bi & r_bi) >= 3
+                            and shared_ov >= 3
                             and dense >= lex_dense_floor
                         )
                     )
+                elif corpus_has_dense:
+                    # Mixed corpus (BGE live, this individual prehistory row missing an embedding):
+                    # prevent unembedded essays from bypassing all BGE floors on 2 generic bigrams!
+                    min_ov = 5 if low_bandwidth else 4
+                    min_lex = 0.60 if low_bandwidth else 0.50
+                    passes = shared_ov >= min_ov and lex >= min_lex
+                    score = lex * 0.80
                 else:
                     passes = score >= (0.30 if low_bandwidth else 0.16)
                 if passes:

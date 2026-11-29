@@ -1429,10 +1429,16 @@ class QQChannelPlugin:
             delivered.append(f"aftermath:{clamped_aft}s")
 
         # 12. Short-horizon consciousness continuation (`short_continue`, 8-30s real 2nd KV-cached wake!)
+        # Transport anti-flood invariant: never queue an automated continuation wakeup right behind an
+        # already-multi-bubble (>=3) reply burst!
         cont_secs = getattr(action, "continue_seconds", None)
-        if cont_secs is not None and any(
-            item.startswith(("message:", "sticker:", "voice:", "photo:", "react:", "poke"))
-            for item in delivered
+        if (
+            cont_secs is not None
+            and len(clean_messages) <= 2
+            and any(
+                item.startswith(("message:", "sticker:", "voice:", "photo:", "react:", "poke"))
+                for item in delivered
+            )
         ):
             try:
                 clamped_cont = max(8, min(30, int(cont_secs)))

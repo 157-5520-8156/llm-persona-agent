@@ -1603,3 +1603,213 @@ async def test_track_b_direction_a_context_hygiene_anti_echo_and_tier1_promotion
         assert any("爽约" in t for t in mind.notebook.lingering_thoughts)
     finally:
         await rt.aclose()
+
+
+@pytest.mark.asyncio
+async def test_track_a_wave2_unembedded_prehistory_guard_logical_chain_bookkeeper_world_sync_and_continue_flood(
+    tmp_path: Path,
+) -> None:
+    """Locks 5 deterministic Track A Wave-2 engineering fixes:
+    1) Mixed-corpus unembedded `prehistory` rows cannot bypass BGE floors on 2 generic bigrams,
+       while exact high-overlap unembedded rows (>=4 bigrams, lex>=0.50) and fully offline corpora still work;
+    2) `_collect_logical_chat_turns` prevents Celia's own multi-bubble Turn-1 reply from self-tripping VAN
+       `ongoing_deep_chain`, and `_build_multicue_recall_query` never injects prior bubbles into `_LOW_INFO_RE` fillers;
+    3) `bookkeep_turns` receives recent <=24h `WorldEvent` progress so completed errands get resolved;
+    4) `_apply_notebook_update` supersedes semantically duplicate `undercurrents` (BGE cos>=0.72) in-place
+       without touching orthogonal topics, and accepts list `resolved_undercurrent_keyword`;
+    5) `channel_qq.deliver_action` suppresses `short_continue` behind >=3-bubble bursts while allowing <=2 bubbles.
+    """
+    import math as _math
+    from companion_daemon.mind_v3.models import EpisodicMemory, WorldEvent
+
+    cfg = _make_config(tmp_path)
+    llm = _StubPlainLLM()
+    target = _FakeReplyTarget()
+    rt = MindV3Runtime(config=cfg, llm=llm, reply_target_factory=lambda: target, pacing_enabled=False)
+    try:
+        store = rt.store
+        mem = rt.memory
+        mind = rt.mind
+        t0 = _cst(2026, 11, 28, 15, 0)
+
+        # 1) Mixed-corpus unembedded prehistory guard
+        async def _fake_embed_pre(_text: str) -> list[float]:
+            return [1.0, 0.0, 0.0, 0.0]
+
+        mem.embed_text = _fake_embed_pre  # type: ignore[method-assign]
+        mem.prehistory = [
+            EpisodicMemory(
+                mem_id="pre:emb_irrel",
+                kind="prehistory",
+                text="梅雨季在图书馆四楼窗边整理旧诗刊目录。",
+                occurred_at=_cst(2025, 6, 1, 10, 0),
+                known_by={"self"},
+                embedding=[0.40, _math.sqrt(1.0 - 0.16), 0.0, 0.0],
+            ),
+            EpisodicMemory(
+                mem_id="pre:unemb_2bi_noise",
+                kind="prehistory",
+                text="2021年妈妈固定每周抽一晚出门学跳舞，其实只是想放松一下心情。",
+                occurred_at=_cst(2021, 5, 1, 19, 0),
+                known_by={"self"},
+                embedding=None,
+            ),
+            EpisodicMemory(
+                mem_id="pre:unemb_exact",
+                kind="prehistory",
+                text="老街书店角落翻出表情包猫猫探头和旧诗集涂鸦本，逗得大家哈哈笑。",
+                occurred_at=_cst(2022, 8, 1, 14, 0),
+                known_by={"self"},
+                embedding=None,
+            ),
+        ]
+        # Query shares only 2 bigrams ("其实", "只是") with `unemb_2bi_noise` -> REJECTED in mixed corpus!
+        q_mixed = "我其实只是随口问问猫猫探头表情包和旧诗集涂鸦本的事"
+        hits_mixed = "\n".join(await mem.spontaneous_recall(q_mixed, now=t0, top_k_prehistory=3, low_bandwidth=False))
+        assert "学跳舞" not in hits_mixed
+        assert "旧诗集涂鸦本" in hits_mixed  # >=4 bigrams & lex>=0.50 still recalls!
+
+        # Pure offline mode (ZERO embeddings in corpus): lexical fallback >=0.16 still works unchanged
+        mem.prehistory = [r for r in mem.prehistory if r.embedding is None]
+        hits_offline = "\n".join(await mem.spontaneous_recall("其实只是随便聊聊妈妈学跳舞放松心情", now=t0, top_k_prehistory=2))
+        assert "学跳舞" in hits_offline
+
+        # 2) Self multi-bubble Turn 1 does NOT self-trip VAN; pure `_LOW_INFO_RE` filler stays clean!
+        t_chat = _cst(2026, 11, 28, 22, 40)
+        store.add_message(ChatMessage(id=None, speaker="user", text="刚洗完澡躺平了你干嘛呢", at=t_chat))
+        for idx, b in enumerate([
+            "我这边刚把论文文档最小化了，本来想喘口气结果刷到点离谱东西",
+            "刚才坐着盯屏幕太久了，感觉眼睛和脖子都有点发僵",
+            "准备待会儿收拾一下就早点上床躺着刷手机了",
+        ]):
+            store.add_message(ChatMessage(id=None, speaker="self", text=b, at=t_chat + timedelta(seconds=10 + idx * 5)))
+        t_next = t_chat + timedelta(minutes=5)
+        store.add_message(ChatMessage(id=None, speaker="user", text="行吧哈哈", at=t_next))
+
+        # `_LOW_INFO_RE` filler must return untouched without leaking prior self bubbles!
+        q_filler = mind._build_multicue_recall_query(
+            query_hint="行吧哈哈",
+            recent_qq_texts=[m.text for m in store.recent_messages(limit=10)],
+            world_block="",
+            is_inbound=True,
+            recent_qq_messages=store.recent_messages(limit=10),
+            now_cst=t_next,
+        )
+        assert q_filler == "行吧哈哈"
+
+        # Non-filler short follow-up ("那后来呢？") STILL inherits active session context cleanly!
+        q_follow = mind._build_multicue_recall_query(
+            query_hint="那后来呢？",
+            recent_qq_texts=[m.text for m in store.recent_messages(limit=10)],
+            world_block="",
+            is_inbound=True,
+            recent_qq_messages=store.recent_messages(limit=10),
+            now_cst=t_next,
+        )
+        assert "刚洗完澡躺平" in q_follow and "早点上床" in q_follow
+
+        # Spy on `spontaneous_recall`: drowsy Turn 2 with 1 prior user turn + 3 self bubbles stays `low_bandwidth=True`!
+        spy_log: list[dict[str, Any]] = []
+
+        async def _spy_rec(query: str, *, now: datetime, **kwargs: Any) -> list[str]:
+            spy_log.append({"query": query, **kwargs})
+            return []
+
+        mem.spontaneous_recall = _spy_rec  # type: ignore[method-assign]
+        mind.notebook.dominant_tide = ""
+        mind.notebook.current_mood = "平静放松"
+        await mind._build_sensory_prompt(
+            now_cst=t_next,
+            wakeup_kind="inbound_qq",
+            world_block="宿舍",
+            qq_feed_block="小林：行吧哈哈",
+            query_hint="行吧哈哈",
+            energy_level=0.20,
+            phasic_jolt=False,
+        )
+        assert spy_log[-1]["query"] == "行吧哈哈"
+        assert spy_log[-1]["low_bandwidth"] is True
+
+        # 3) Bookkeeper receives recent <=24h WorldEvents so completed tasks can resolve lingering thoughts
+        store.add_world_event(
+            WorldEvent(
+                event_id="we:whitefog-done",
+                occurred_at=t_next - timedelta(hours=2),
+                causal_weight="ambient",
+                summary="翻收藏夹找到了那家难喝咖啡馆叫「白雾」，已经截图发给对方确认完了。",
+                unknown_boundary="",
+            )
+        )
+        await mind.bookkeep_turns(
+            [
+                {
+                    "at": t_next,
+                    "wakeup_kind": "inbound_qq",
+                    "user_text": "刚拍到食堂三花猫",
+                    "inner_thought": "白雾刚才已经发完了，这次就聊聊猫",
+                    "self_messages": ["好胖一只猫"],
+                }
+            ]
+        )
+        assert llm.json_calls
+        bk_prompt = llm.json_calls[-1]["user_prompt"]
+        assert "近 24 小时已发生的客观现实进展" in bk_prompt
+        assert "白雾" in bk_prompt
+
+        # 4) Semantic undercurrent supersession (BGE cos>=0.72) + list `resolved_undercurrent_keyword`
+        vec_map = {
+            "u_grad": [1.0, 0.0, 0.0],
+            "u_grad_new": [0.78, _math.sqrt(1.0 - 0.78**2), 0.0],
+            "u_zhouqi": [0.0, 0.0, 1.0],
+        }
+
+        async def _fake_embed_u(text: str) -> list[float]:
+            if "周祺" in text:
+                return vec_map["u_zhouqi"]
+            if "今晚跟他摊了点" in text:
+                return vec_map["u_grad_new"]
+            return vec_map["u_grad"]
+
+        mem.embed_text = _fake_embed_u  # type: ignore[method-assign]
+        mind.notebook.undercurrents = [
+            "对明年到底读研还是直接找工作心里一直没底",
+            "替周祺保密押金被骗的事，隐约觉得大家都在撑体面",
+        ]
+        await mind._apply_notebook_update(
+            MindAction(
+                messages=[],
+                notebook_update={
+                    "update_undercurrent": "今晚跟他摊了点开题和读研去向的纠结，说出来松快不少",
+                },
+            ),
+            now_cst=t_next,
+            wakeup_kind="inbound_qq",
+        )
+        assert len(mind.notebook.undercurrents) == 2
+        assert any("说出来松快不少" in u for u in mind.notebook.undercurrents)
+        assert any("周祺" in u for u in mind.notebook.undercurrents)
+        assert all("心里一直没底" not in u for u in mind.notebook.undercurrents)
+
+        await mind._apply_notebook_update(
+            MindAction(messages=[], notebook_update={"resolved_undercurrent_keyword": ["说出来松快", "周祺"]}),
+            now_cst=t_next + timedelta(minutes=5),
+            wakeup_kind="inbound_qq",
+        )
+        assert mind.notebook.undercurrents == []
+
+        # 5) `short_continue` anti-flood: suppressed behind >=3 bubbles, still scheduled behind <=2 bubbles!
+        d_burst = await rt.qq.deliver_action(
+            MindAction(messages=["一", "二", "三"], continue_seconds=12, continue_note="还想补一句"),
+            now=t_next,
+        )
+        assert not any(x.startswith("short_continue:") for x in d_burst)
+        assert not any(w.kind == "short_continue" for w in store.pending_wakes())
+
+        d_short = await rt.qq.deliver_action(
+            MindAction(messages=["等等", "先别急"], continue_seconds=12, continue_note="接着说"),
+            now=t_next + timedelta(minutes=1),
+        )
+        assert any(x == "short_continue:12s" for x in d_short)
+        assert any(w.kind == "short_continue" for w in store.pending_wakes())
+    finally:
+        await rt.aclose()

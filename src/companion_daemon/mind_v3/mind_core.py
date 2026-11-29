@@ -29,6 +29,7 @@ from .llm_client import UnifiedLLMClient
 from .memory_river import (
     _LOW_INFO_RE,
     MemoryRiver,
+    _cosine,
     _soft_hazy_clip,
     extract_prospective_datetime,
     infer_active_affect_dims,
@@ -1255,6 +1256,52 @@ class MindCore:
         return self.evolving_chronicle_block
 
     @staticmethod
+    def _collect_logical_chat_turns(
+        recent_qq_messages: list[Any] | None,
+        *,
+        now_cst: datetime | None,
+        max_step_gap_min: float = 25.0,
+        max_total_age_min: float = 60.0,
+    ) -> list[tuple[datetime, str, str]]:
+        """Collapse consecutive same-speaker multi-bubble bursts (<=180s) into logical turns within the active chain.
+
+        Prevents a single multi-bubble self reply (e.g. 3 bubbles from Turn 1) from inflating
+        `chain_substantive_count` and self-triggering VAN `ongoing_deep_chain` on a casual 1-turn ping.
+        """
+        if not recent_qq_messages or now_cst is None:
+            return []
+        raw_rev: list[tuple[datetime, str, str]] = []
+        prev_anchor_dt = now_cst
+        for msg in reversed(recent_qq_messages[-24:]):
+            msg_at = to_shanghai(getattr(msg, "at", None))
+            if msg_at is None:
+                continue
+            total_age_min = (now_cst - msg_at).total_seconds() / 60.0
+            if total_age_min < -1.0:
+                continue
+            step_gap_min = (prev_anchor_dt - msg_at).total_seconds() / 60.0
+            if total_age_min > max_total_age_min or step_gap_min > max_step_gap_min:
+                break
+            prev_anchor_dt = min(prev_anchor_dt, msg_at)
+            txt = str(getattr(msg, "text", "") or "").strip()
+            if not txt or len(txt) < 5 or _LOW_INFO_RE.match(txt):
+                continue
+            spk = str(getattr(msg, "speaker", "") or "").strip() or "unknown"
+            raw_rev.append((msg_at, spk, txt))
+        raw_rev.reverse()
+        turns: list[tuple[datetime, str, str]] = []
+        for msg_at, spk, txt in raw_rev:
+            if (
+                turns
+                and turns[-1][1] == spk
+                and abs((msg_at - turns[-1][0]).total_seconds()) <= 180.0
+            ):
+                turns[-1] = (msg_at, spk, f"{turns[-1][2]} {txt}")
+            else:
+                turns.append((msg_at, spk, txt))
+        return turns
+
+    @staticmethod
     def _collect_active_chat_chain(
         recent_qq_messages: list[Any] | None,
         *,
@@ -1311,8 +1358,43 @@ class MindCore:
           NEVER static always-on `当前人生阶段：` campus boilerplate!
         """
         base_q = (query_hint or "").strip()
-        base_is_low_info = (not base_q) or len(base_q) < 4 or bool(_LOW_INFO_RE.match(base_q))
+        pure_filler = bool(base_q) and bool(_LOW_INFO_RE.match(base_q))
+        base_is_low_info = (not base_q) or len(base_q) < 4 or pure_filler
         base_lines = {ln.strip() for ln in base_q.splitlines() if ln.strip()}
+
+        # Explicit low-info fillers ("嗯", "行吧哈哈", "笑死", "好的"): NEVER let Celia's own prior
+        # multi-bubble turns defeat `_LOW_INFO_RE`! Only inherit a fresh (<=15m) substantive USER
+        # turn (>=12 chars) right before the reaction (e.g. user shared a joke 4m ago -> "笑死").
+        if pure_filler:
+            if is_inbound and recent_qq_messages is not None and now_cst is not None:
+                user_fresh: list[str] = []
+                for msg in reversed(recent_qq_messages[-12:]):
+                    if str(getattr(msg, "speaker", "") or "") != "user":
+                        continue
+                    msg_at = to_shanghai(getattr(msg, "at", None))
+                    if msg_at is None:
+                        continue
+                    age_m = (now_cst - msg_at).total_seconds() / 60.0
+                    if age_m < -1.0 or age_m > 15.0:
+                        continue
+                    txt = str(getattr(msg, "text", "") or "").strip()
+                    if (
+                        txt
+                        and txt != base_q
+                        and len(txt) >= 12
+                        and not _LOW_INFO_RE.match(txt)
+                    ):
+                        user_fresh.append(txt[:90])
+                        break
+                if user_fresh:
+                    parts_f = [user_fresh[0]]
+                    for ln in (world_block or "").splitlines():
+                        s = ln.strip()
+                        if s.startswith(("- 今天是", "- 明天", "- 后天（4月12日）", "- 当前正值", "- 正值")):
+                            parts_f.append(s.lstrip("- ").strip()[:40])
+                            break
+                    return " ".join(parts_f).strip()[:360]
+            return base_q[:160]
 
         # Collect chronological substantive prior turns within the active continuous session chain
         substantive_tail: list[str] = []
@@ -2247,9 +2329,20 @@ class MindCore:
             except (TypeError, ValueError):
                 eff_energy = 0.78
 
-        active_chain = self._collect_active_chat_chain(recent_qq_msgs, now_cst=now_cst)
-        chain_texts = [txt for _, txt in active_chain]
-        chain_substantive_count = sum(1 for txt in chain_texts if len(txt) >= 22)
+        logical_turns = self._collect_logical_chat_turns(recent_qq_msgs, now_cst=now_cst)
+        user_logical_turns = [txt for _, spk, txt in logical_turns if spk == "user"]
+        has_bilateral_exchange = len(user_logical_turns) >= 2
+        if has_bilateral_exchange:
+            chain_texts = [txt for _, _, txt in logical_turns]
+            chain_substantive_count = sum(1 for txt in chain_texts if len(txt) >= 22)
+            # Active multi-round bilateral dialogue (>=3 back-and-forth exchanges) counts as ongoing deep chain
+            # even when individual replies are brisk (<22 chars), while a 1-turn self monologue never does!
+            if len(logical_turns) >= 6 and len(user_logical_turns) >= 3:
+                chain_substantive_count = max(chain_substantive_count, 2)
+        else:
+            # Single-turn casual ping + Celia's own multi-bubble reply must NEVER self-trip VAN `ongoing_deep_chain`!
+            chain_texts = user_logical_turns
+            chain_substantive_count = 0
         has_acute_tension_affect = any(d in _ACUTE_TENSION_AFFECT_DIMS for d in affect_dims)
         van_tripped, _van_reason = compute_stimulus_salience(
             query_hint or "",
@@ -2713,19 +2806,32 @@ class MindCore:
                 self.notebook.self_narrative.append(clipped)
             self.notebook.self_narrative = self.notebook.self_narrative[-MAX_SELF_NARRATIVE:]
 
-        # Resolve settled undercurrents before adding/updating active ones
-        resolved_u_kw = _opt_str(upd.get("resolved_undercurrent_keyword"))
-        if resolved_u_kw:
+        # Resolve settled undercurrents before adding/updating active ones (accept string OR list)
+        raw_res_u = upd.get("resolved_undercurrent_keyword")
+        res_u_kws: list[str] = []
+        if isinstance(raw_res_u, list):
+            res_u_kws = [k for x in raw_res_u if (k := _opt_str(x)) is not None]
+        else:
+            single_ru = _opt_str(raw_res_u)
+            if single_ru:
+                res_u_kws = [single_ru]
+        if res_u_kws:
             self.notebook.undercurrents = [
-                u for u in self.notebook.undercurrents if resolved_u_kw not in u
+                u for u in self.notebook.undercurrents if not any(kw in u for kw in res_u_kws)
             ]
 
         new_under = _opt_str(upd.get("update_undercurrent") or upd.get("add_undercurrent"))
         if new_under:
             clipped_u = new_under[:180]
-            # Dedupe against near-duplicate or same-topic paraphrases (lower 0.28 overlap guard)
-            # so repeated venting on one topic never evicts orthogonal long-term undercurrents (e.g. family bookstore).
+            # Dedupe against near-duplicate or same-topic paraphrases (lexical >=0.28 OR BGE dense >=0.72)
+            # so repeated updates on one topic supersede in-place instead of piling up 4 contradictory slots.
             new_bi = _thought_bigrams(clipped_u)
+            new_emb: list[float] | None = None
+            if self.notebook.undercurrents and hasattr(self.memory, "embed_text"):
+                try:
+                    new_emb = await self.memory.embed_text(clipped_u)
+                except Exception:
+                    new_emb = None
             kept_unders: list[str] = []
             for old_u in self.notebook.undercurrents:
                 if _is_near_duplicate_thought(old_u, clipped_u):
@@ -2733,6 +2839,19 @@ class MindCore:
                 old_bi = _thought_bigrams(old_u)
                 if new_bi and old_bi and (len(new_bi & old_bi) / max(1, min(len(new_bi), len(old_bi)))) >= 0.28:
                     continue
+                if (
+                    new_emb is not None
+                    and new_bi
+                    and old_bi
+                    and len(new_bi & old_bi) >= 1
+                    and hasattr(self.memory, "embed_text")
+                ):
+                    try:
+                        old_emb = await self.memory.embed_text(old_u)
+                    except Exception:
+                        old_emb = None
+                    if old_emb and len(old_emb) == len(new_emb) and _cosine(new_emb, old_emb) >= 0.72:
+                        continue
                 kept_unders.append(old_u)
             kept_unders.append(clipped_u)
             self.notebook.undercurrents = kept_unders[-MAX_UNDERCURRENTS:]
@@ -3112,9 +3231,26 @@ class MindCore:
                     "\n\n【她脑海里已沉淀的部分观点/审美梗（若本批聊天撞上同主题并有升级，可在 semantic_takeaway 写新版融合）】\n"
                     + "\n".join(f"- {b}" for b in bk_bodies)
                 )
+        world_ev_section = ""
+        if hasattr(self.store, "recent_world_events"):
+            recent_evs = [
+                ev
+                for ev in self.store.recent_world_events(limit=6)
+                if 0.0 <= (now_cst - ev.occurred_at.astimezone(SHANGHAI_TZ)).total_seconds() <= 24.0 * 3600.0
+            ][-4:]
+            if recent_evs:
+                ev_lines = "\n".join(
+                    f"- [{ev.occurred_at.astimezone(SHANGHAI_TZ).strftime('%m-%d %H:%M')}] {ev.summary[:120]}"
+                    for ev in recent_evs
+                )
+                world_ev_section = (
+                    "\n\n【近 24 小时已发生的客观现实进展（若某条旧挂念/旧暗流已在此办妥落地，请同步用 resolved_*_keyword 清除）】\n"
+                    f"{ev_lines}"
+                )
         prompt = (
             f"当前时间：{now_cst.strftime('%Y-%m-%d %H:%M')}\n\n"
             f"【当前手账状态】\n{render_notebook(self.notebook, counterpart_name=cp, now_cst=now_cst)}"
+            f"{world_ev_section}"
             f"{chapter_section}"
             f"{sem_bk_section}"
             f"{texture_section}"
