@@ -22,6 +22,11 @@ _HEADER = (
     "仅在 my_stance 暗想而未说出口的往事切勿写入 world_claims；若要讲出未在本轮 citable_memory_shortcuts 出现的往事，先用 result_kind=\"recall\" 检索以获取 [Sxx] 引用："
 )
 
+_COMPACT_HEADER = (
+    "二十年自传体记忆核心主脉络（2005—2026，第一人称生活底色，其余具体细节随话题自然联想浮现）：\n"
+    "以下是你从嘉兴老街书店童年、初高中到上海华师大中文系这二十年最核心的九条人生脉络底稿，平时聊天时按当下心境与自己的日常说话习惯自然流露即可。"
+)
+
 
 @lru_cache(maxsize=4)
 def _load_cached(resolved_path: Path) -> dict[str, object]:
@@ -345,16 +350,26 @@ def score_living_understandings_resonance(
     return ranked
 
 
-def format_autobiographical_trace_block(path: Path | None = None) -> str | None:
-    """Format the full 20-year first-person trace map + causal arcs for the static identity prefix."""
+def format_autobiographical_trace_block(
+    path: Path | None = None,
+    *,
+    include_standalone: bool = True,
+) -> str | None:
+    """Format the 20-year first-person causal arcs (and optionally standalone sections) for static identity prefix."""
     payload = load_autobiographical_trace_payload(path)
     causal_arcs = payload.get("causal_arcs", ())
     standalone_sections = payload.get("standalone_sections", ())
     sections = payload.get("sections", ())
 
-    lines: list[str] = [_HEADER]
+    header = _HEADER if include_standalone else _COMPACT_HEADER
+    lines: list[str] = [header]
     if isinstance(causal_arcs, list) and causal_arcs:
-        lines.append("【一、贯穿二十年的九条长线因果脉络（含起承转合全细节，讲长故事或追溯前因后果时顺此展开）】")
+        arc_heading = (
+            "【一、贯穿二十年的九条长线因果脉络（含起承转合全细节，讲长故事或追溯前因后果时顺此展开）】"
+            if include_standalone
+            else "【贯穿二十年的九条核心人生脉络】"
+        )
+        lines.append(arc_heading)
         for arc in causal_arcs:
             if not isinstance(arc, dict):
                 continue
@@ -362,7 +377,7 @@ def format_autobiographical_trace_block(path: Path | None = None) -> str | None:
             narrative = str(arc.get("narrative_1p", "")).strip()
             if title and narrative:
                 lines.append(f"- {title}：{narrative}")
-        if isinstance(standalone_sections, list) and standalone_sections:
+        if include_standalone and isinstance(standalone_sections, list) and standalone_sections:
             lines.append("【二、二十年分期鲜活记忆全集（童年/初中/高中/大学其余百余件事全细节）】")
             for section in standalone_sections:
                 if not isinstance(section, dict):

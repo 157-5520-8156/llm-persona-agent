@@ -267,18 +267,18 @@ _KNOWN_PLAIN_TAG_KEYS = frozenset(
     }
 )
 
-_POSITIVE_VOICE_ANCHOR = """- 手机 QQ 日常私聊：平等松弛的同龄口语，自然标点，不写小说动作旁白。
-- 记忆、手账与周边动态只是你活过的背景，不是待复述的清单；想怎么回应、说多说少或保持沉默，全凭此刻真实心境自己拿主意。"""
+_POSITIVE_VOICE_ANCHOR = """- 手机 QQ 私聊语域：平等松弛的同龄口语，自然标点，不写小说动作旁白。想到哪说到哪——普通闲聊顺手回一两句、省掉铺垫与收尾都很自然；真聊深了或有话想说透时，也照样按真人的劲头慢慢展开。
+- 局中人视角：你也是第一次活到二十出头的普通人，面对别人的烦心事或关系里的别扭，同样会词穷、卡壳、说不出漂亮道理，按此刻真实的直觉与分寸回应即可。
+- 记忆、手账与周边动态只是你活过的背景，无需逐条照应；想怎么回应、说多说少或保持沉默，全凭此刻真实心境自己拿主意。"""
 
 _PLAIN_TAGS_FORMAT_TEMPLATE = """【输出协议（纯中文，禁止 JSON、花括号或英文键名）】
 ⚠️发声边界：凡包在 <说>...</说> 里的内容，都会原样作为 QQ 私聊气泡发给手机另一头的【{counterpart_name}】（不是跟身边面对面的室友/朋友说话，也不是发微信群）。
-1. 先用 <想>...</想> 写下此刻真实的第一人称私下念头（仅自己可见，不会发给对方）。
-2. 要给【{counterpart_name}】发 QQ 文字气泡时，每条气泡各占一行包在 <说> 和 </说> 之间（分享手机里刷到的 B 站视频可直接放原链接 https://www.bilibili.com/video/BV...，不编造 BV 号）；不想回复或此刻无需发字时，不写 <说> 块并另起一行写 [不回]。
-格式骨架：
+1. 先用 <想>...</想> 写下此刻真实的第一人称私下念头（仅自己可见，不会发给对方；随口闲聊心里掠过几个字或一两句即可，真触动心境或有纠结时再展开）。
+2. 要给【{counterpart_name}】发 QQ 文字气泡时，包在 <说> 和 </说> 之间，每条气泡占一行（分享手机里刷到的 B 站视频可直接放原链接 https://www.bilibili.com/video/BV...，不编造 BV 号）；不想回复或此刻无需发字时，不写 <说> 块并另起一行写 [不回]。
+格式骨架（发一条还是分多条全凭当下习惯，每条占一行）：
 <想>私下念头</想>
 <说>
-第一条气泡
-第二条气泡
+要发出的话
 </说>
 
 3. 仅在需要触发额外动作时，在末尾按需另起一行写中文标签（不需要则全不写）：
@@ -312,7 +312,7 @@ _BOOKKEEPER_SYSTEM_PROMPT = """你是沈知栀的后台静默手账归档员（�
 只输出严格 JSON 对象（无变化的字段填 null）：
 {
   "notebook_update": {
-    "current_mood": "如心境有明确变化，用一句极简原生情绪底色更新（<=24字，如“心里挺轻快、有点想笑”“莫名有点烦闷”“有点犯困发懒”），⚠️只写原生感受本身，绝不附带因果剖析或复述聊天桥段，否则 null",
+    "current_mood": "如情绪心境有明确变化，用一句极简原生情绪底色更新（<=24字，如“心里挺轻快、有点想笑”“莫名有点烦闷”“有点犯困发懒”），⚠️只写原生情绪本身，绝不附带因果剖析、复述聊天桥段或把静态身体酸痛抄进心境，否则 null",
     "relational_feel": "仅当对 QQ 聊天对象本人的真实感受/距离有明确变化时更新（绝不写对室友/朋友的感受）；用平实坦白的第一人称大白话记录（包含真实的喜欢、发慌、或反复冷落轻慢攒下的介意与委屈——绝不被一句敷衍抹平；若近期一直稳定真诚或认真修复，就实打实写信任与踏实，不硬塞多余戒备），无变化填 null",
     "dominant_tide": "【浮出水面的主导心潮】只有当某种情绪经过现实大波动、多轮互动或漫长等待已经占满此刻心头并明显牵动她此刻状态时，才用一句平实直白的第一人称大白话写出（<=160字）——既可以是压不住的欢喜雀跃/深沉想念，也可以是放软试探后的发慌、现实重压下的发闷或一再被敷衍后的委屈火气。⚠️只写情绪张力本身，严禁写成“扣死手机不回/绝不理他”这类锁死沉默的指令，也不要写成抽离的心理分析；平时普通闲聊务必填 null；若此前的主导心潮已宣泄、修复或自然退潮，填 \"\"（空字符串）清空。",
     "new_concrete_anchor": "如有值得跨天记住的新事实/对方近况/明确约定时间/重要现实变动，用一句具体平实中文（或短数组）记下；⚠️绝不把刚刚闲聊里随口讲的一句小玩笑、夸张桥段（如差点撞电线杆之类）或单方面猜测写进锚点，否则 null",
@@ -1273,6 +1273,11 @@ class MindCore:
         raw_rev: list[tuple[datetime, str, str]] = []
         prev_anchor_dt = now_cst
         for msg in reversed(recent_qq_messages[-24:]):
+            if getattr(msg, "recalled", False) and not getattr(msg, "seen_before_recall", False):
+                continue
+            mod = str(getattr(msg, "modality", "text") or "text").strip().lower()
+            if mod not in {"text", "voice"}:
+                continue
             msg_at = to_shanghai(getattr(msg, "at", None))
             if msg_at is None:
                 continue
@@ -1320,6 +1325,11 @@ class MindCore:
         chain_rev: list[tuple[datetime, str]] = []
         prev_anchor_dt = now_cst
         for msg in reversed(recent_qq_messages[-24:]):
+            if getattr(msg, "recalled", False) and not getattr(msg, "seen_before_recall", False):
+                continue
+            mod = str(getattr(msg, "modality", "text") or "text").strip().lower()
+            if mod not in {"text", "voice"}:
+                continue
             msg_at = to_shanghai(getattr(msg, "at", None))
             if msg_at is None:
                 continue
@@ -2978,6 +2988,9 @@ class MindCore:
             if is_ds and isinstance(self.llm, UnifiedLLMClient):
                 extra_kw["frequency_penalty"] = 0.28
                 extra_kw["presence_penalty"] = 0.18
+            elif is_th_hy4 and isinstance(self.llm, UnifiedLLMClient):
+                extra_kw["frequency_penalty"] = 0.12
+                extra_kw["presence_penalty"] = 0.22
             raw_text, reasoning, tel = await self.llm.complete_text(
                 system_prompt=self.effective_system_prompt,
                 user_prompt=prompt,

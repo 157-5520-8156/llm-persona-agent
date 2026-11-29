@@ -663,15 +663,25 @@ class MindV3Runtime:
             )
             nb_live = self.store.load_notebook()
             open_arc_sums = [e.summary for e in self.store.open_causal_events(limit=6)]
-            recent_chain_msgs = self.store.recent_messages(limit=12)
-            chain_texts = [
-                m.text.strip()
+            recent_chain_msgs = self.store.recent_messages(limit=24)
+            visible_chain_msgs = [
+                m
                 for m in recent_chain_msgs
                 if m.modality in {"text", "voice"}
                 and not (m.recalled and not m.seen_before_recall)
-                and m.text.strip()
-                and 0.0 <= (turn_now - m.at.astimezone(SHANGHAI_TZ)).total_seconds() <= 1500.0
+                and (m.text or "").strip()
             ]
+            if hasattr(self.mind, "_collect_logical_chat_turns"):
+                logical_rt = self.mind._collect_logical_chat_turns(visible_chain_msgs, now_cst=turn_now)
+                user_rt = [txt for _, spk, txt in logical_rt if spk == "user"]
+                chain_texts = [txt for _, _, txt in logical_rt] if len(user_rt) >= 2 else user_rt
+            else:
+                chain_texts = [
+                    m.text.strip()
+                    for m in visible_chain_msgs
+                    if m.speaker == "user"
+                    and 0.0 <= (turn_now - m.at.astimezone(SHANGHAI_TZ)).total_seconds() <= 1500.0
+                ]
             _acute_dims = {"hurt", "sadness", "loneliness", "anger", "resentment", "anxiety"}
             live_affect_dims = infer_active_affect_dims(nb_live.current_mood, nb_live.dominant_tide)
             has_acute_aff = any(d in _acute_dims for d in live_affect_dims)

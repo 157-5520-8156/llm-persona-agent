@@ -1813,3 +1813,348 @@ async def test_track_a_wave2_unembedded_prehistory_guard_logical_chain_bookkeepe
         assert any(w.kind == "short_continue" for w in store.pending_wakes())
     finally:
         await rt.aclose()
+
+
+@pytest.mark.asyncio
+async def test_track_b_wave2_tier0_spine_sensory_weather_tom_van_and_tokenhub_penalties(
+    tmp_path: Path,
+) -> None:
+    """Locks Track B Wave-2 architecture upgrades with ZERO vacuous mocks and full reverse boundaries:
+    1) Mind v3 mounts compact 9-arc Tier-0 spine (`include_standalone=False`, ~3.5k chars) while `world_v2`
+       default stays 100% compatible, AND uncovered `standalone_sections` are supplemented into `self.prehistory`
+       + short 6-char entity queries (`你外婆还在吗`) recall cleanly via BGE-M3 (zero amnesia!);
+    2) `_render_sensory_weather` handles decimals (`14.5°C`), Unicode `℃`, `当前约`, `嘉兴`, negatives,
+       and temp-free strings cleanly ONLY in `compact_inbound=True` (keeping `compact_inbound=False` exact);
+    3) Zero silent hiding across consecutive turns (`co_presence`, `current_activity`, `physical_friction`,
+       `今日日常足迹` all remain visible on Turn 2 of live chat);
+    4) Unseen recalled message (`recalled=True, seen_before_recall=False`) NEVER leaks into `chain_texts`
+       or trips VAN `phasic_jolt=True` in `MindV3Runtime.handle_inbound_burst` or `MindCore`;
+    5) Positive pragmatic voice + de-biased scaffold (ZERO forced 2-bubble example, ZERO '只...' deep-talk cap);
+    6) REAL `httpx.MockTransport` HTTP JSON body verification: `tokenhub/hy4` sends `frequency_penalty=0.12`
+       and `presence_penalty=0.22` ONLY on foreground `MindCore.think`, and OMITS both on Cold-Writer
+       `bookkeep_turns` and `solitary_reflect` (plus graceful 400 fallback);
+    7) Dorm anti-lockin nudge triggers ONLY when `consecutive_dorm_ticks >= 3` (NOT on tick 1 back in dorm!).
+    """
+    from dataclasses import replace as _dc_replace
+    import json as _json
+    import math as _math
+    import httpx
+    from companion_daemon.mind_v3.llm_client import UnifiedLLMClient
+    from companion_daemon.mind_v3.models import EpisodicMemory, WorldEvent
+    from companion_daemon.mind_v3.world_engine import _render_sensory_weather
+    from companion_daemon.world_v2.autobiographical_traces import format_autobiographical_trace_block
+
+    # 1) Tier-0 compact spine vs world_v2 default full block
+    full_atlas = format_autobiographical_trace_block() or ""
+    compact_spine = format_autobiographical_trace_block(include_standalone=False) or ""
+    assert len(full_atlas) > 8000
+    assert 1500 < len(compact_spine) < 4800
+    assert "嘉兴老街" in compact_spine and "许桥" in compact_spine and "周祺" in compact_spine
+    assert "二十年分期鲜活记忆全集" not in compact_spine
+    assert "全量常驻" not in compact_spine
+    assert "二十年分期鲜活记忆全集" in full_atlas
+
+    # 2) Sensory weather edge cases (decimals, ℃, 当前约, 嘉兴, negatives, temp-free)
+    assert _render_sensory_weather("上海多云，14°C，微风（今日11~16°C）") == "室外偏凉，多云，微风"
+    assert _render_sensory_weather("上海多云，14.5°C，微风") == "室外偏凉，多云，微风"
+    assert _render_sensory_weather("上海阴，14℃") == "室外偏凉，阴"
+    assert _render_sensory_weather("上海当前约13°C，多云，微风（今日10~16°C）") == "室外偏凉，多云，微风"
+    assert _render_sensory_weather("嘉兴小雨，8°C，微风") == "室外偏凉，小雨，微风"
+    assert _render_sensory_weather("上海多云，-2°C，微风（今日-5~3°C）") == "室外很冷，多云，微风"
+    assert _render_sensory_weather("室外阴凉，有微风") == "室外阴凉，有微风"
+
+    cfg = _make_config(tmp_path)
+    llm = _StubPlainLLM()
+    rt = MindV3Runtime(config=cfg, llm=llm, reply_target_factory=_FakeReplyTarget, pacing_enabled=False)
+    try:
+        # Standalone supplement populated even without legacy prehistory DB (zero amnesia!)
+        assert len(rt.memory.prehistory) > 50
+        assert any("外婆" in r.text for r in rt.memory.prehistory)
+
+        # BGE-offline / timeout reverse boundary: short casual phrases ("晚安，早点睡", "今天好累") NEVER dump 20y essays!
+        async def _offline_embed(_text: str) -> None:
+            return None
+
+        rt.memory.embed_text = _offline_embed  # type: ignore[method-assign]
+        for casual_short in ("晚安，早点睡", "今天好累", "吃晚饭了"):
+            offline_hits = await rt.memory.spontaneous_recall(
+                casual_short, now=_cst(2026, 11, 28, 22, 0), top_k_episodic=0, top_k_semantic=0
+            )
+            assert [h for h in offline_hits if h.startswith("[过往记忆·")] == []
+
+        # Short 6-char entity query (`你外婆还在吗`) recalls embedded prehistory cleanly via BGE-M3
+        async def _fake_embed_short(_text: str) -> list[float]:
+            return [1.0, 0.0, 0.0]
+
+        rt.memory.embed_text = _fake_embed_short  # type: ignore[method-assign]
+        rt.memory.prehistory = [
+            EpisodicMemory(
+                mem_id="pre:waipo",
+                kind="prehistory",
+                text="七月大中午外婆在竹榻上午睡，知栀光着凉鞋溜到南墙根捅无花果。",
+                occurred_at=_cst(2013, 7, 15, 13, 0),
+                known_by={"self"},
+                embedding=[0.57, _math.sqrt(1.0 - 0.57**2), 0.0],
+            )
+        ]
+        short_hits = "\n".join(await rt.memory.spontaneous_recall("你外婆还在吗", now=_cst(2026, 11, 28, 14, 0)))
+        assert "外婆" in short_hits
+
+        # 3) Compact vs non-compact weather + ZERO silent hiding on Turn 2 of live chat
+        t0 = _cst(2026, 11, 28, 13, 30)
+        rt.world.save_embodied(
+            EmbodiedState(
+                location="华东师大食堂二楼",
+                current_activity="刚跟周祺打完饭坐下",
+                physical_feel="精力正常",
+                physical_friction="食堂有点吵不方便语音",
+                weather="上海多云，14°C，微风（今日11~16°C）",
+                co_presence="室友周祺在对面",
+                awake_hours=5.0,
+                energy_level=0.75,
+                updated_at=t0,
+            )
+        )
+        rt.store.add_world_event(
+            WorldEvent(
+                event_id="we:amb-scroll",
+                occurred_at=t0 - timedelta(minutes=20),
+                causal_weight="ambient",
+                summary="午饭前摸鱼刷了会儿手机。",
+            )
+        )
+        w_compact = rt.world.render_present_world(t0 + timedelta(minutes=10), compact_inbound=True)
+        w_full = rt.world.render_present_world(t0 + timedelta(minutes=10), compact_inbound=False)
+        assert "室外偏凉" in w_compact and "14°C" not in w_compact and "上海多云" not in w_compact
+        assert "上海多云，14°C，微风" in w_full
+
+        t1 = _cst(2026, 11, 28, 14, 15)
+        await rt.handle_inbound_burst(
+            [ChatMessage(id=None, speaker="user", text="刚才路过食堂看见三花猫了", at=t1, platform_msg_id="hb-1")],
+            now=t1,
+        )
+        t2 = _cst(2026, 11, 28, 14, 21)
+        await rt.handle_inbound_burst(
+            [ChatMessage(id=None, speaker="user", text="你跟谁一起吃饭呢", at=t2, platform_msg_id="hb-2")],
+            now=t2,
+        )
+        p2 = llm.text_calls[-1]["user_prompt"]
+        assert "室友周祺在对面" in p2
+        assert "刚跟周祺打完饭坐下" in p2
+        assert "食堂有点吵不方便语音" in p2
+        assert "今日日常足迹" in p2
+
+        # 4) ToM privacy: unseen recalled urgent message NEVER leaks into chain_texts or trips VAN `phasic_jolt`!
+        t_drowsy = _cst(2026, 11, 29, 0, 40)
+        rt.world.save_embodied(
+            EmbodiedState(
+                location="华东师大宿舍",
+                current_activity="半躺着刷手机",
+                physical_feel="很困",
+                awake_hours=16.0,
+                energy_level=0.15,
+                updated_at=t_drowsy - timedelta(minutes=5),
+            )
+        )
+        rt.mind.notebook.dominant_tide = ""
+        rt.mind.notebook.current_mood = "平静放松"
+        rt.store.save_notebook(rt.mind.notebook, at=t_drowsy - timedelta(minutes=5))
+        rt.store.add_message(
+            ChatMessage(
+                id=None,
+                speaker="user",
+                text="天哪大事不好了快看看！！急死了！！我手机掉水里了！！",
+                at=t_drowsy - timedelta(minutes=2),
+                recalled=True,
+                seen_before_recall=False,
+            )
+        )
+        rt.store.add_message(
+            ChatMessage(
+                id=None,
+                speaker="user",
+                text="其实还有个很长很长的紧急情况要立刻找你核对一下材料！！",
+                at=t_drowsy - timedelta(minutes=1),
+                recalled=True,
+                seen_before_recall=False,
+            )
+        )
+        await rt.handle_inbound_burst(
+            [ChatMessage(id=None, speaker="user", text="睡了吗", at=t_drowsy, platform_msg_id="tom-1")],
+            now=t_drowsy,
+        )
+        p_drowsy = llm.text_calls[-1]["user_prompt"]
+        assert "惊醒" not in p_drowsy  # Unseen recalled messages MUST NOT trigger VAN phasic jolt!
+
+        # Direct unit test of `_collect_logical_chat_turns` & `_collect_active_chat_chain` defense-in-depth filter
+        unfiltered_probe = [
+            ChatMessage(
+                id=1,
+                speaker="user",
+                text="未看清撤回的紧急长消息内容绝不能透视出来",
+                at=t_drowsy - timedelta(minutes=3),
+                recalled=True,
+                seen_before_recall=False,
+            ),
+            ChatMessage(
+                id=2,
+                speaker="user",
+                text="[表情包: 猫猫探头表情包]",
+                at=t_drowsy - timedelta(minutes=2),
+                modality="sticker",
+            ),
+            ChatMessage(
+                id=3,
+                speaker="user",
+                text="正常的可见文本消息内容",
+                at=t_drowsy - timedelta(minutes=1),
+                modality="text",
+            ),
+        ]
+        assert [t for _, _, t in rt.mind._collect_logical_chat_turns(unfiltered_probe, now_cst=t_drowsy)] == [
+            "正常的可见文本消息内容"
+        ]
+        assert [t for _, t in rt.mind._collect_active_chat_chain(unfiltered_probe, now_cst=t_drowsy)] == [
+            "正常的可见文本消息内容"
+        ]
+
+        # 5) Positive pragmatic voice & de-biased scaffold
+        sp = rt.mind.static_prefix
+        assert "普通闲聊顺手回一两句" in sp
+        assert "真聊深了或有话想说透时" in sp
+        assert "局中人视角" in sp
+        assert "第一条气泡\n第二条气泡" not in sp
+        assert "只接眼前" not in sp
+
+        # 6) Real HTTP transport test for `tokenhub/hy4`: penalties ONLY on foreground `think`, NOT Cold-Writer,
+        #    with strict request-count progression AND real HTTP 400 -> 200 penalty-strip fallback!
+        sent_payloads: list[dict[str, Any]] = []
+        fail_next_with_400 = {"flag": False}
+
+        def _th_handler(req: httpx.Request) -> httpx.Response:
+            body = _json.loads(req.content.decode("utf-8"))
+            sent_payloads.append(body)
+            if fail_next_with_400["flag"] and "frequency_penalty" in body:
+                fail_next_with_400["flag"] = False
+                return httpx.Response(400, json={"error": "unsupported penalty"})
+            is_json = bool(body.get("response_format"))
+            content = (
+                '{"notebook_update": {}}'
+                if is_json
+                else "<想>随口接一句</想>\n<说>\n哈哈行\n</说>"
+            )
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{"message": {"content": content}}],
+                    "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+                },
+            )
+
+        hy4_cfg = _dc_replace(
+            cfg,
+            primary_provider="tokenhub",
+            tokenhub_model="hy4",
+            tokenhub_api_key="dummy-key",
+            tokenhub_base_url="https://mock.tokenhub.local/v1",
+        )
+        hy4_client = UnifiedLLMClient(hy4_cfg)
+        if hy4_client._http is not None:
+            await hy4_client._http.aclose()
+        hy4_client._http = httpx.AsyncClient(
+            base_url=hy4_cfg.tokenhub_base_url,
+            transport=httpx.MockTransport(_th_handler),
+        )
+        hy4_mind = MindCore(hy4_cfg, rt.store, rt.memory, hy4_client, bookkeeper_llm=hy4_client)
+        try:
+            await hy4_mind.think(
+                now=t2,
+                wakeup_kind="inbound_qq",
+                world_block="宿舍",
+                qq_feed_block="小林：哈哈",
+                query_hint="哈哈",
+            )
+            assert len(sent_payloads) == 1
+            assert sent_payloads[-1].get("frequency_penalty") == 0.12
+            assert sent_payloads[-1].get("presence_penalty") == 0.22
+
+            await hy4_mind.solitary_reflect(now=t2, world_block="宿舍", reason_hint="静静想会儿")
+            assert len(sent_payloads) == 2
+            assert "frequency_penalty" not in sent_payloads[-1]
+            assert "presence_penalty" not in sent_payloads[-1]
+
+            await hy4_mind.bookkeep_turns(
+                [{"at": t2, "wakeup_kind": "inbound_qq", "user_text": "哈哈", "inner_thought": "还行", "self_messages": ["哈哈行"]}]
+            )
+            assert len(sent_payloads) == 3
+            assert sent_payloads[-1].get("response_format") == {"type": "json_object"}
+            assert "frequency_penalty" not in sent_payloads[-1]
+            assert "presence_penalty" not in sent_payloads[-1]
+
+            # Real HTTP 400 fallback: strips penalties cleanly and retries to 200!
+            fail_next_with_400["flag"] = True
+            act_fb, _ = await hy4_mind.think(
+                now=t2 + timedelta(minutes=1),
+                wakeup_kind="inbound_qq",
+                world_block="宿舍",
+                qq_feed_block="小林：回退测试",
+                query_hint="回退测试",
+            )
+            assert len(sent_payloads) == 5
+            assert "frequency_penalty" in sent_payloads[-2]
+            assert "frequency_penalty" not in sent_payloads[-1]
+            assert "presence_penalty" not in sent_payloads[-1]
+            assert act_fb.messages == ["哈哈行"]
+        finally:
+            await hy4_client.aclose()
+
+        # 7) Dorm anti-lockin: real `tick()` accumulation + outside reset + overnight sleep reset!
+        t_day = _cst(2026, 11, 28, 15, 0)
+        dorm_emb = EmbodiedState(location="华东师大宿舍", current_activity="看书", updated_at=t_day - timedelta(hours=2))
+        rt.world.save_embodied(dorm_emb)
+        rt.store.save_kv("world_meta", {"consecutive_dorm_ticks": 1}, at=t_day)
+        prompt_streak_1 = rt.world._build_world_step_user_prompt(
+            t_day, just_woke_up=False, slept_hours=None, elapsed_hours=1.5, prev_location="华东师大宿舍"
+        )
+        assert "空间呼吸提示" not in prompt_streak_1
+
+        rt.store.save_kv("world_meta", {"consecutive_dorm_ticks": 3}, at=t_day)
+        prompt_streak_3 = rt.world._build_world_step_user_prompt(
+            t_day, just_woke_up=False, slept_hours=None, elapsed_hours=1.5, prev_location="华东师大宿舍"
+        )
+        assert "空间呼吸提示" in prompt_streak_3
+
+        # Verify real `tick()` increments dorm streak, resets on leaving dorm, and resets on sleep!
+        from companion_daemon.mind_v3.world_engine import compute_biographical_stage
+
+        rt.world.feeds = None
+        rt.world.llm = llm
+        rt.store.save_kv(
+            "macro_life_horizon",
+            {"last_stage": compute_biographical_stage(t_day)["life_stage"], "last_updated_at": t_day.isoformat()},
+            at=t_day,
+        )
+        llm.json_responses = [
+            {
+                "embodied_update": {"location": "华东师大宿舍", "current_activity": "写提纲", "asleep": False},
+                "event": {"causal_weight": "ambient", "summary": "在宿舍继续写提纲"},
+            },
+            {
+                "embodied_update": {"location": "华东师大图书馆四楼", "current_activity": "查资料", "asleep": False},
+                "event": {"causal_weight": "ambient", "summary": "出门去图书馆查资料"},
+            },
+        ]
+        rt.store.save_kv("world_meta", {"consecutive_dorm_ticks": 2}, at=t_day - timedelta(hours=3))
+        await rt.world.tick(now=t_day)
+        assert int(rt.world._load_meta().get("consecutive_dorm_ticks") or 0) == 3
+        await rt.world.tick(now=t_day + timedelta(hours=2))
+        assert int(rt.world._load_meta().get("consecutive_dorm_ticks") or 0) == 0
+        # Sleep path resets stale dorm streak too!
+        rt.store.save_kv("world_meta", {"consecutive_dorm_ticks": 3}, at=t_day + timedelta(hours=3))
+        rt.world.save_embodied(
+            EmbodiedState(location="华东师大宿舍", current_activity="睡觉中", asleep=True, awake_hours=0.0, updated_at=t_day + timedelta(hours=8))
+        )
+        await rt.world.tick(now=_cst(2026, 11, 29, 3, 0))
+        assert int(rt.world._load_meta().get("consecutive_dorm_ticks") or 0) == 0
+    finally:
+        await rt.aclose()

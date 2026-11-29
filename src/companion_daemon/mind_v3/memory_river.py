@@ -1,8 +1,8 @@
 """Mind v3 — Ring 1 Memory River (20-Year Autobiographical Atlas, BGE-M3 1024d, Ebbinghaus Fading & ToM).
 
 Key invariants:
-- Mounts the full 20-year autobiographical atlas (`autobiographical_traces.format_autobiographical_trace_block`)
-  for zero-amnesia resident identity inside the static KV-cacheable prefix.
+- Mounts the 9-arc core autobiographical spine (`autobiographical_traces.format_autobiographical_trace_block(include_standalone=False)`)
+  into the static KV-cacheable prefix while keeping all 261+ detailed episodes searchable in `self.prehistory`.
 - Reads prehistory documents & 1024-dim BGE-M3 vectors from `config.prehistory_db_path` STRICTLY
   read-only (`?mode=ro`). NEVER writes to `data/companion.epoch2.sqlite`.
 - ZERO 8-predicate fact whitelist: every episodic memory / counterpart fact / self detail is stored
@@ -494,12 +494,57 @@ class MemoryRiver:
         self.bge_matched_count: int = 0
 
         try:
-            raw_atlas = at.format_autobiographical_trace_block() or ""
+            # Mount the 9 core 20-year causal arcs (~3.5k chars) in Tier-0 while keeping all 261
+            # detailed prehistory stories searchable via BGE-M3 in `self.prehistory` (cuts ~6.5k
+            # chars of dense mini-essay prose prior from every turn with zero long-term amnesia!).
+            raw_atlas = at.format_autobiographical_trace_block(include_standalone=False) or ""
         except Exception:
             raw_atlas = ""
         self.core_life_atlas: str = _clean_atlas_text(raw_atlas)
 
         self._load_prehistory_readonly(config.prehistory_db_path)
+        self._supplement_uncovered_standalone_prehistory()
+
+    def _supplement_uncovered_standalone_prehistory(self) -> None:
+        """Append any `standalone_sections` traces missing from the legacy prehistory DB (zero amnesia)."""
+        try:
+            payload = at.load_autobiographical_trace_payload()
+        except Exception:
+            return
+        secs = payload.get("standalone_sections")
+        if not isinstance(secs, list) or not secs:
+            return
+        existing_bis = [_cjk_bigrams(r.text) for r in self.prehistory]
+        for sec_idx, sec in enumerate(secs):
+            if not isinstance(sec, dict):
+                continue
+            title = str(sec.get("title") or "")
+            ym = re.search(r"(20\d{2})", title)
+            sec_year = int(ym.group(1)) if ym else 2020
+            traces = sec.get("traces")
+            if not isinstance(traces, list):
+                continue
+            for item_idx, item in enumerate(traces):
+                if not isinstance(item, dict):
+                    continue
+                trace = _clean_prehistory_text(str(item.get("trace") or ""))
+                if not trace:
+                    continue
+                t_bi = _cjk_bigrams(trace)
+                if t_bi and any(len(t_bi & eb) >= 4 for eb in existing_bis):
+                    continue
+                item_id = str(item.get("id") or f"s{sec_idx}_{item_idx}")
+                self.prehistory.append(
+                    EpisodicMemory(
+                        mem_id=f"atlas:{item_id}",
+                        kind="prehistory",
+                        text=trace,
+                        occurred_at=datetime(sec_year, 6, 1, tzinfo=SHANGHAI_TZ),
+                        known_by={"self"},
+                        embedding=None,
+                    )
+                )
+                existing_bis.append(t_bi)
 
     def _load_prehistory_readonly(self, db_path: Path) -> None:
         """Load prehistory docs + 1024-dim BGE-M3 vectors from legacy DB strictly read-only."""
@@ -948,12 +993,12 @@ class MemoryRiver:
                 pass
 
         # 3. Read-only prehistory documents (1024d BGE-M3 dense + CJK bigram lexical fallback).
-        # Because the full 20-year autobiographical atlas is already resident in `static_prefix`,
-        # skip prehistory expansion on tiny generic turns (<=8 chars) and require a strong match
-        # so casual replies ("晚安，早点睡") never dump 400-char unrelated prehistory essays.
+        # Because Tier-0 mounts the 9 core arcs while detailed episodes live in `self.prehistory`,
+        # allow short entity probes (>=4 chars, >=2 bigrams like "你外婆还在吗") while keeping
+        # strict dense/hybrid floors so casual remarks never dump unrelated 20y essays.
         pre_scored: list[tuple[float, EpisodicMemory]] = []
         eff_k_pre = min(top_k_prehistory, 1) if low_bandwidth else top_k_prehistory
-        if eff_k_pre > 0 and len(q) >= 8 and len(q_bi) >= 4:
+        if eff_k_pre > 0 and len(q) >= 4 and len(q_bi) >= 2:
             corpus_has_dense = bool(q_emb) and any(
                 bool(r.embedding) and len(r.embedding) == len(q_emb) for r in self.prehistory
             )
@@ -969,7 +1014,7 @@ class MemoryRiver:
                     # works (even at lex=0 / low_bandwidth) while ungrounded lexical collisions
                     # with weak dense cosine (<0.56) never dump unrelated 20y essays on casual chat.
                     dense_only_floor = 0.68 if low_bandwidth else 0.60
-                    fused_floor = 0.62 if low_bandwidth else 0.55
+                    fused_floor = 0.60 if low_bandwidth else 0.54
                     lex_dense_floor = 0.60 if low_bandwidth else 0.56
                     passes = (
                         dense >= dense_only_floor
@@ -977,6 +1022,13 @@ class MemoryRiver:
                         or (
                             lex >= (0.45 if low_bandwidth else 0.35)
                             and shared_ov >= 3
+                            and dense >= lex_dense_floor
+                        )
+                        or (
+                            (not low_bandwidth)
+                            and len(q_bi) <= 4
+                            and shared_ov >= 1
+                            and lex >= 0.33
                             and dense >= lex_dense_floor
                         )
                     )
@@ -988,7 +1040,13 @@ class MemoryRiver:
                     passes = shared_ov >= min_ov and lex >= min_lex
                     score = lex * 0.80
                 else:
-                    passes = score >= (0.30 if low_bandwidth else 0.16)
+                    # Pure offline / BGE-timeout lexical fallback: preserve >=8-char & >=4-bigram guard
+                    # so casual short greetings ("晚安，早点睡", "今天好累") never dump unrelated 20y essays!
+                    passes = (
+                        len(q) >= 8
+                        and len(q_bi) >= 4
+                        and score >= (0.30 if low_bandwidth else 0.16)
+                    )
                 if passes:
                     pre_scored.append((score, rec))
 

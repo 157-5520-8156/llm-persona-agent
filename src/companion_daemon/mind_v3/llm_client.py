@@ -280,6 +280,8 @@ def build_tokenhub_payload(
     reasoning_effort: str = "off",
     json_mode: bool = False,
     history_messages: list[dict[str, Any]] | None = None,
+    frequency_penalty: float | None = None,
+    presence_penalty: float | None = None,
 ) -> dict[str, Any]:
     """Build Tencent Cloud TokenHub direct payload (`hy4` temp <= 0.80, omit `top_p`, native `thinking` + implicit cache)."""
     is_hy4 = "hy4" in (model or "").lower()
@@ -313,6 +315,10 @@ def build_tokenhub_payload(
     }
     if not is_hy4 and eff_temp > 1.05:
         payload["top_p"] = 0.78
+    if frequency_penalty is not None:
+        payload["frequency_penalty"] = max(-2.0, min(2.0, float(frequency_penalty)))
+    if presence_penalty is not None:
+        payload["presence_penalty"] = max(-2.0, min(2.0, float(presence_penalty)))
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
     if disable_think:
@@ -627,10 +633,16 @@ class UnifiedLLMClient:
                     reasoning_effort=th_effort,
                     json_mode=False,
                     history_messages=history_messages,
+                    frequency_penalty=frequency_penalty,
+                    presence_penalty=presence_penalty,
                 )
                 resp = await self._post_http(self._tokenhub_endpoint, payload)
-                if resp.status_code == 400 and "reasoning_effort" in payload:
+                if resp.status_code == 400 and any(
+                    k in payload for k in ("reasoning_effort", "frequency_penalty", "presence_penalty")
+                ):
                     payload.pop("reasoning_effort", None)
+                    payload.pop("frequency_penalty", None)
+                    payload.pop("presence_penalty", None)
                     resp = await self._post_http(self._tokenhub_endpoint, payload)
                 resp.raise_for_status()
                 data = resp.json()

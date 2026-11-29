@@ -149,7 +149,7 @@ _LIFE_TEXTURE_SEEDS: tuple[tuple[str, tuple[int, int], str], ...] = (
     (
         "culture_digest",
         (10, 24),
-        "真读进去一条活水精神食粮：从下方真实豆瓣书评、热映电影、知乎日报或B站热门视频里挑一条她花时间读完或看完的，写出具体哪句话/哪段让她不服气、发笑、审美触动或照见自己（若为B站视频顺手保留原BV链接；普通日常浏览标 ambient 并把值得留存的角度写进 semantic_takeaway，仅当真正震动观念或深刻牵动心境时标 causal）",
+        "精神食粮分层消化：从下方真实豆瓣书评、热映电影、知乎日报或B站热门视频里挑一条她花时间读完或看完的——①若只是顺手划过图一乐，event 保持平淡简洁（不写成百科科普摘抄）；②若有不服气、发笑或审美触动的个人角度，务必剥离“刷到某科普/某文章”外壳写进 semantic_takeaway 静默内化；③仅当真正震动观念、引出深度思考或很想连同原BV链接分享时标 causal",
     ),
     (
         "absurd_human",
@@ -159,7 +159,7 @@ _LIFE_TEXTURE_SEEDS: tuple[tuple[str, tuple[int, int], str], ...] = (
     (
         "tedious_boredom",
         (10, 23),
-        "枯燥发蔫/摸鱼走神：长时间写论文、上课或阴雨天窝着时精力发直、百无聊赖想摸鱼扯脑洞的真实状态（可顺手刷到冷知识或犯傻发呆）",
+        "枯燥犯懒/摸鱼走神：长时间写论文、上课或阴雨天窝着时精力提不起来、百无聊赖想摸鱼发呆的真实状态",
     ),
     (
         "sensory_echo",
@@ -367,7 +367,7 @@ _MACRO_HORIZON_SYSTEM_PROMPT = """你是沈知栀（Celia Shen）的宏观人生
 1. 结合当前客观传记阶段（年龄、季节、学期/寒暑假）、近期真实世界事件和旧的宏观主线，自然立起或推进 2~3 条跨周/跨月人生主线（`life_arcs`，例如学业论文与对未来的隐约犹疑、嘉兴老街父母书店的真实经营与父母身体牵挂、挚友周祺/许桥/陈嘉禾/苏汀的阶段变化或观念分歧、正在认真读进去的一本书）。
 2. 如果旧主线里有已经尘埃落定的重要阶段节点（例如考完期末、放寒假坐高铁回嘉兴、拿到或拒掉某个实习、过完春节返沪），写入 `settled_milestones`（不可逆传记坐标，只保留最具里程碑意义的简短句，最多 8 条）。
 3. 给出 `current_base_note`（当前生活重心所在城市与日常据点，例如“华东师大宿舍（上海）”或“嘉兴老街家里与父母小书店（寒假返乡）”）。
-4. 结合当下人生阶段的真实压力与底色，提炼 2~3 条沉在水下的长期心事暗流 `undercurrents`（如对未来去向或自身本事的隐隐发虚、对嘉兴父母书店生意的暗自挂念、或某个带棱角的长期看法/未竟遗憾；平实克制不鸡汤，每条 <= 56 字）。
+4. 结合当下人生阶段的真实压力与底色，提炼 2~3 条沉在水下的长期心事暗流 `undercurrents`（如对未来去向或自身本事的心里没底、对嘉兴父母书店生意的暗自挂念、或某个带棱角的长期看法/未竟遗憾；平实克制不鸡汤，每条 <= 56 字）。
 
 只输出严格 JSON：
 {
@@ -618,6 +618,44 @@ def _detect_single_thread_monotony(recent_events: list[WorldEvent]) -> bool:
     bb = {cb[i : i + 2] for i in range(len(cb) - 1)}
     overlap = len(ba & bb) / max(1, min(len(ba), len(bb)))
     return overlap >= 0.20
+
+
+def _render_sensory_weather(raw_weather: str) -> str:
+    """Convert raw meteorological API readout (`上海多云，14°C，微风（今日11~16°C）`) into plain lived sensory texture.
+
+    Handles integers, decimals (`14.5°C`), Unicode `℃`, `当前约`, and home/campus city prefixes
+    (`上海`/`嘉兴`), eliminating robotic weather-station parroting in foreground QQ chat while keeping
+    exact temperatures intact for WorldEngine outfit selection & non-compact views.
+    """
+    txt = (raw_weather or "").strip()
+    if not txt:
+        return ""
+    temp_m = re.search(r"(-?\d+(?:\.\d+)?)\s*(?:°\s*C|℃|度)", txt, flags=re.I)
+    feel = ""
+    if temp_m:
+        t = float(temp_m.group(1))
+        if t <= 6.0:
+            feel = "室外很冷"
+        elif t <= 14.5:
+            feel = "室外偏凉"
+        elif t <= 21.5:
+            feel = "室外微凉舒服"
+        elif t <= 27.5:
+            feel = "室外暖和"
+        else:
+            feel = "室外挺热"
+    # Strip daily range suffix `(今日11~16°C)` / `(今日10~16℃)`, exact temps, `当前约`, and city prefix
+    cleaned = re.sub(r"[（(][^（）()]*(?:°\s*C|℃|度)[^（）()]*[）)]", "", txt, flags=re.I)
+    cleaned = re.sub(r"(?:当前)?约?\s*-?\d+(?:\.\d+)?\s*(?:°\s*C|℃|度)", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"^(?:上海|嘉兴)(?:市)?", "", cleaned).strip()
+    tokens = [p.strip() for p in re.split(r"[，,、；;\s]+", cleaned) if p.strip() and p.strip() not in {"当前", "约", "当前约"}]
+    bits: list[str] = []
+    if feel:
+        bits.append(feel)
+    for tok in tokens:
+        if tok not in bits:
+            bits.append(tok)
+    return "，".join(bits) if bits else txt
 
 
 class WorldEngine:
@@ -1244,7 +1282,7 @@ class WorldEngine:
             return False, None
         if embodied.awake_hours >= 15.5 or ((0 <= local.hour < 6) and embodied.awake_hours >= 13.0):
             if "困" not in embodied.physical_feel and "累" not in embodied.physical_feel:
-                embodied.physical_feel = "夜深了，眼皮发沉有点犯困"
+                embodied.physical_feel = "夜深了，很困，眼皮直打架"
 
         return False, None
 
@@ -1450,13 +1488,12 @@ class WorldEngine:
                 "\n【本拍偶发生活发散切面（外部现实张力，打破温吞流水账，结合当下时间天气自然演进出客观具体的新事件，切忌连着几拍困在同一张书桌前）】\n"
                 f"- {texture_seed[1]}"
             )
-        # Anti-dorm-lockin nudge when recent awake ticks all stayed inside the dorm room
-        recent_evs_for_loc = recent_evs[-3:]
+        # Anti-dorm-lockin nudge ONLY when consecutive awake ticks truly stayed inside the dorm room (>=3)
+        dorm_streak = int(self._load_meta().get("consecutive_dorm_ticks") or 0)
         if (
             9 <= local.hour <= 21
-            and len(recent_evs_for_loc) >= 3
-            and "宿舍" in (prev_location or emb.location)
-            and "寝室" in (prev_location or emb.location or "")
+            and dorm_streak >= 3
+            and any(k in (prev_location or emb.location or "") for k in ("宿舍", "寝室"))
             and not pending_intent
         ):
             sections.append(
@@ -1807,6 +1844,9 @@ class WorldEngine:
         just_woke_up, slept_hours = self._update_circadian(embodied, meta, local)
         if just_woke_up:
             meta["last_woke_up_at"] = local.isoformat()
+            meta["consecutive_dorm_ticks"] = 0
+        elif embodied.asleep:
+            meta["consecutive_dorm_ticks"] = 0
 
         # 3. Poll fresh passive feeds when due (sleep-gated -> [] immediately if asleep)
         if self.feeds is not None:
@@ -2063,6 +2103,10 @@ class WorldEngine:
         if self.get_pending_intention():
             self.store.save_kv("pending_life_intention", "", at=local)
 
+        if not embodied.asleep and any(k in (embodied.location or "") for k in ("宿舍", "寝室")):
+            meta["consecutive_dorm_ticks"] = int(meta.get("consecutive_dorm_ticks") or 0) + 1
+        else:
+            meta["consecutive_dorm_ticks"] = 0
         meta["last_world_step_at"] = local.isoformat()
         self._save_meta(meta, at=local)
         return committed_event
@@ -2134,6 +2178,7 @@ class WorldEngine:
         }
         is_default_appearance = (e.appearance or "").strip() in _DEFAULT_APPEARANCE_STRS
         somatic_suffix = f"；{somatic_note}" if somatic_note else ""
+        weather_display = _render_sensory_weather(e.weather) if compact_inbound else e.weather
         if is_stale_scene and e.updated_at is not None:
             prev_hm = e.updated_at.astimezone(SHANGHAI_TZ).strftime("%H:%M")
             h_ago = round(stale_min / 60.0, 1)
@@ -2143,7 +2188,7 @@ class WorldEngine:
                 f"那段活动早已自然结束、人早已离开当时场所；此刻暂无新快照，"
                 f"请按此刻 {local.strftime('%H:%M')}（{wday}·{daypart}）的真实大学日常自然衔接，切勿把几小时前的旧地点说成正在发生）"
             )
-            env_line = e.weather
+            env_line = weather_display
             if compact_inbound and is_default_appearance:
                 appearance_row = (
                     f"此刻状态：{status_clause}{somatic_suffix}"
@@ -2154,7 +2199,7 @@ class WorldEngine:
                 appearance_row = f"外观与体感：{e.appearance}{somatic_suffix}（{status_clause}）"
         else:
             loc_act_line = f"地点与活动：{e.location}｜{e.current_activity}"
-            env_line = f"{e.weather}；{e.co_presence}" if e.co_presence else e.weather
+            env_line = f"{weather_display}；{e.co_presence}" if e.co_presence else weather_display
             feel_text = (e.physical_feel or "").strip()
             if somatic_note and somatic_note not in feel_text:
                 if feel_text in {"", "精力正常", "状态自然"}:

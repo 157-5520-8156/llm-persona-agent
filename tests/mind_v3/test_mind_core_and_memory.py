@@ -367,10 +367,14 @@ def test_readonly_prehistory_loader_and_atlas_cleanliness(tmp_path: Path) -> Non
 
     store = MindV3Store(":memory:")
     river = MemoryRiver(_make_config(prehistory_db=fake_legacy), store)
-    assert len(river.prehistory) == 1
+    legacy_db_recs = [r for r in river.prehistory if not r.mem_id.startswith("atlas:")]
+    assert len(legacy_db_recs) == 1
+    assert legacy_db_recs[0].mem_id == "pre:school-mag"
     assert river.bge_matched_count == 1
-    assert river.prehistory[0].embedding is not None
-    assert len(river.prehistory[0].embedding) == 1024
+    assert legacy_db_recs[0].embedding is not None
+    assert len(legacy_db_recs[0].embedding) == 1024
+    # Uncovered standalone atlas traces are cleanly supplemented with `atlas:` prefix (zero amnesia!)
+    assert any(r.mem_id.startswith("atlas:") for r in river.prehistory)
     # Core life atlas loaded and scrubbed of legacy v2 tool instructions
     assert len(river.core_life_atlas) > 1000
     assert "world_claims" not in river.core_life_atlas
