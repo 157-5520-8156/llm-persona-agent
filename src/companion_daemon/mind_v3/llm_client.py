@@ -130,15 +130,23 @@ def build_openrouter_payload(
 ) -> dict[str, Any]:
     """Build OpenRouter OpenAI-compatible payload with dual-breakpoint ephemeral caching & reasoning control."""
     eff_temp = max(0.0, float(temperature))
-    _TIER1_MARKER = "\n\n【二十岁之后的续写与当下成长"
+    _TIER1_MARKERS = (
+        "\n\n【二十岁之后的续写与当下成长",
+        "\n\n【近阶段跨周/跨月人生主线与已落定节点",
+    )
     if enable_prompt_cache and system_prompt:
-        if _TIER1_MARKER in system_prompt:
-            t0_text, t1_tail = system_prompt.split(_TIER1_MARKER, 1)
+        split_positions = [
+            pos for marker in _TIER1_MARKERS if (pos := system_prompt.find(marker)) >= 0
+        ]
+        if split_positions:
+            split_idx = min(split_positions)
+            t0_text = system_prompt[:split_idx]
+            t1_tail = system_prompt[split_idx:]
             sys_content: str | list[dict[str, Any]] = [
                 {"type": "text", "text": t0_text, "cache_control": {"type": "ephemeral"}},
                 {
                     "type": "text",
-                    "text": _TIER1_MARKER + t1_tail,
+                    "text": t1_tail,
                     "cache_control": {"type": "ephemeral"},
                 },
             ]

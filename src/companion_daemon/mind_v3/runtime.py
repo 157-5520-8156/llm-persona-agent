@@ -700,6 +700,8 @@ class MindV3Runtime:
                 rpw_kw["query_hint"] = query_hint
             if "phasic_jolt" in rpw_params:
                 rpw_kw["phasic_jolt"] = phasic_jolt
+            if "include_macro_horizon" in rpw_params:
+                rpw_kw["include_macro_horizon"] = False
             world_block = self.world.render_present_world(turn_now, **rpw_kw)
             qq_feed_block = self.qq.render_sensory_feed(turn_now, is_inbound=True)
             sensory_arrival_note = ""
@@ -881,6 +883,8 @@ class MindV3Runtime:
                 rpw_kw["query_hint"] = ""
             if "phasic_jolt" in rpw_params:
                 rpw_kw["phasic_jolt"] = phasic_jolt
+            if "include_macro_horizon" in rpw_params:
+                rpw_kw["include_macro_horizon"] = False
             world_block = self.world.render_present_world(turn_now, **rpw_kw)
             qq_feed_block = self.qq.render_sensory_feed(turn_now, is_inbound=False)
 
@@ -1769,7 +1773,11 @@ class MindV3Runtime:
                 return None
             source, auto_hint, dedupe_token = trig
 
-        world_block = self.world.render_present_world(turn_now)
+        rpw_sol_params = inspect.signature(self.world.render_present_world).parameters
+        rpw_sol_kw: dict[str, Any] = {}
+        if "include_macro_horizon" in rpw_sol_params:
+            rpw_sol_kw["include_macro_horizon"] = False
+        world_block = self.world.render_present_world(turn_now, **rpw_sol_kw)
         hint = (reason_hint or "").strip() or auto_hint
         async with self._turn_lock:
             result = await self.mind.solitary_reflect(

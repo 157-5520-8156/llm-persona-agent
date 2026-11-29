@@ -178,7 +178,7 @@ def test_borbely_physiology_and_zillmann_residual_affect_equal_treatment(tmp_pat
     assert float(snap["core_affect_arousal"]) >= 0.30
     assert float(snap["core_affect_valence"]) <= -0.30
     rendered = world.render_present_world(t1, compact_inbound=True)
-    assert "胸口莫名还残着点没散净的闷燥劲" in rendered
+    assert "心里莫名有点堵、不太痛快" in rendered
     assert "因为" not in rendered  # ZERO causal attribution triggering Schwarz & Clore discounting
     assert "敷衍" not in rendered and "冷淡" not in rendered  # ZERO behavioral directive
 
@@ -253,8 +253,8 @@ async def test_geoff_critical_scenario_low_energy_van_circuit_breaker_and_zero_c
             now=t0,
         )
         casual_prompt = llm.text_calls[-1]["user_prompt"]
-        assert "人已经很困发懵" in casual_prompt
-        assert "一个激灵清醒" not in casual_prompt
+        assert "很困，脑子转得慢" in casual_prompt
+        assert "惊醒" not in casual_prompt
         # Even in low-energy casual turn, prospective commitment itself is NEVER deleted from storage/cues!
         assert "核对毕业申请材料" in casual_prompt
 
@@ -274,7 +274,7 @@ async def test_geoff_critical_scenario_low_energy_van_circuit_breaker_and_zero_c
         )
         urgent_prompt = llm.text_calls[-1]["user_prompt"]
         # 1) VAN circuit-breaker snaps her awake (replaces flat sluggishness with physiological jolt!)
-        assert "一个激灵清醒了过来" in urgent_prompt
+        assert "本来挺困的，刚被这事一下惊醒了" in urgent_prompt
         # 2) Important commitment is 100% present (ZERO mechanical amnesia!)
         assert "核对毕业申请材料" in urgent_prompt
         assert "还没开始" in urgent_prompt
@@ -626,8 +626,8 @@ async def test_quote_reply_e2e_multimodal_unbinding_and_short_continue_interrupt
             core_affect_arousal=0.4,
             phasic_jolt=True,
         )
-        assert "一个激灵清醒了过来" in txt_jolt
-        assert "胸口莫名还残着点没散净的闷燥劲" in txt_jolt
+        assert "本来挺困的，刚被这事一下惊醒了" in txt_jolt
+        assert "心里莫名有点堵、不太痛快" in txt_jolt
     finally:
         await rt.aclose()
 
@@ -1315,3 +1315,291 @@ async def test_track_a_due_wakes_fractional_seconds_and_world_engine_raw_entity_
     assert "客观历史事实底账" in we_prompt
     assert "白雾" in we_prompt
     store.close()
+
+
+@pytest.mark.asyncio
+async def test_track_b_direction_a_context_hygiene_anti_echo_and_tier1_promotion(tmp_path: Path) -> None:
+    """Locks ALL Direction A structural context hygiene invariants (rollback-sensitive, ZERO vacuous checks):
+    1) Runtime single-point Tier-1 `macro_life_horizon` projection across inbound, proactive, and solitary
+       reflection (present in `system_prompt`, 0x duplicate in `user_prompt`) + OpenRouter Day-0 dual breakpoint;
+    2) `_render_active_inner_thread` & `set_pending_inner_thoughts` anti-echo caps + `_soft_hazy_clip`
+       leading-quote anti-decapitation;
+    3) `_render_fresh_solitary_residue` preserves Equal Treatment (<=2 compact traces, 18h synced with WorldEngine,
+       ZERO arbitrary QQ turn-count erasure) + leading-quote balanced clipping;
+    4) Rollback-sensitive `_measure_self_repetition_cue`: verified `locked_opener == ""` with non-empty
+       `repeated_bigrams` produces ZERO dynamic per-word nagging, while true `locked_opener` still fires;
+    5) `MemoryRiver.spontaneous_recall` Step 3 dense/hybrid/low-bandwidth math (pure semantic works even on
+       `low_bandwidth=True`, ungrounded lexical collisions with `dense < 0.56` rejected);
+    6) `is_substantive_deep_turn` (`has_acute_tension_affect`) prevents calm short pings from mis-expanding
+       prehistory while keeping mild hurt, long warm chat, and independent `low_bandwidth` intact;
+    7) `apply_sleep_homeostasis` preserves dated overnight grievances; list `resolved_thought_keyword` clears errands.
+    """
+    import math as _math
+    from companion_daemon.mind_v3.llm_client import build_openrouter_payload
+    from companion_daemon.mind_v3.models import EpisodicMemory
+    from companion_daemon.world_v2.character_interior.fuzzy_trace_hygiene import (
+        detect_opener_and_phrase_lockin,
+    )
+
+    cfg = _make_config(tmp_path)
+    llm = _StubPlainLLM()
+    rt = MindV3Runtime(config=cfg, llm=llm, reply_target_factory=_FakeReplyTarget, pacing_enabled=False)
+    try:
+        store = rt.store
+        mem = rt.memory
+        we = rt.world
+        mind = rt.mind
+        t0 = _cst(2026, 11, 27, 21, 0)
+
+        # 1) Runtime single-point Tier-1 `macro_life_horizon` across ALL 3 MindCore entry points + OpenRouter Day-0 split
+        store.save_kv(
+            "macro_life_horizon",
+            {
+                "life_arcs": [{"arc": "嘉兴老街书店秋冬流水", "stage": "月底想回去看看爸爸的腰", "next_inflection": "月底周末"}],
+                "settled_milestones": ["秋季校园征文已顺利提交"],
+            },
+            at=t0,
+        )
+        assert mind.evolving_chronicle_block == ""  # Day 0-6: no evolving_chronicle yet!
+        sys_prompt = mind.effective_system_prompt
+        assert "嘉兴老街书店秋冬流水" in sys_prompt and "秋季校园征文已顺利提交" in sys_prompt
+        # Standalone render_present_world defaults: compact_inbound=True omits, compact_inbound=False includes
+        assert "近期跨周/跨月人生主线" not in we.render_present_world(t0, compact_inbound=True)
+        assert "嘉兴老街书店秋冬流水" in we.render_present_world(t0, compact_inbound=False)
+
+        # OpenRouter dual-breakpoint preserves immutable Tier-0 static_prefix even on Day 0-6!
+        or_payload = build_openrouter_payload(
+            model="test-model",
+            system_prompt=sys_prompt,
+            user_prompt="hi",
+            temperature=0.7,
+        )
+        sys_blocks = or_payload["messages"][0]["content"]
+        assert isinstance(sys_blocks, list) and len(sys_blocks) == 2
+        assert sys_blocks[0]["text"] == mind.static_prefix
+        assert sys_blocks[0]["cache_control"] == {"type": "ephemeral"}
+        assert "嘉兴老街书店秋冬流水" in sys_blocks[1]["text"]
+        assert sys_blocks[1]["cache_control"] == {"type": "ephemeral"}
+
+        # All 3 runtime entry points (inbound, proactive living_checkin, solitary_reflection): 1x Tier-1, 0x user_prompt dup!
+        await rt.handle_inbound_burst(
+            [ChatMessage(id=None, speaker="user", text="今天挺凉的", at=t0, platform_msg_id="tb-1")],
+            now=t0,
+        )
+        await rt.run_living_checkin(now=t0 + timedelta(minutes=15), wakeup_kind="living_checkin", hint="日常走神")
+        await rt.run_solitary_reflection(now=t0 + timedelta(minutes=30), force=True, reason_hint="自己静静想一会儿")
+        assert len(llm.text_calls) >= 3
+        for call in llm.text_calls[-3:]:
+            assert "嘉兴老街书店秋冬流水" in call["system_prompt"]
+            assert "嘉兴老街书店秋冬流水" not in call["user_prompt"]
+
+        # 2) `set_pending_inner_thoughts` & `active_inner_thread`: capped to 1 compact thought + leading-quote safe!
+        long_quoted = "“" + "其实心里一直还在惦记月底回老街帮家里整理书架和看看爸爸复查的事，顺便把论文提纲再过一遍，" * 3 + "”"
+        mind.set_pending_inner_thoughts(["第一条早该被顶掉的念头", long_quoted])
+        assert len(mind._pending_inner_thoughts) == 1
+        assert mind._pending_inner_thoughts[0].startswith("“")
+        assert mind._pending_inner_thoughts[0].endswith("…”")
+        assert len(mind._pending_inner_thoughts[0]) <= 104
+
+        mind.record_inner_thought_thread("前两轮旧状态：吹风机还搁在腿边温温的，先慢慢把发尾吹干", now=t0)
+        mind.record_inner_thought_thread(long_quoted, now=t0 + timedelta(minutes=6))
+        rendered_thread = mind._render_active_inner_thread(now_cst=t0 + timedelta(minutes=10))
+        assert rendered_thread.count("\n- [") == 1
+        assert "吹风机还搁在腿边" not in rendered_thread
+        assert rendered_thread.endswith("…”")
+
+        # 3) `_render_fresh_solitary_residue`: 18h synced with WorldEngine (<=2 compact traces, ZERO QQ turn-count erasure!)
+        long_imp = "「" + "刚才听妈妈说老街书店门口雨棚修好了，爸爸的腰也缓和了不少，听完心里松了口气，" * 3 + "」"
+        store.save_kv(
+            "solitary_reflections",
+            [
+                {"at": (t0 - timedelta(hours=2)).isoformat(), "impression": "下午听完讲座顺路去书店翻到一本旧诗集"},
+                {"at": t0.isoformat(), "impression": long_imp},
+            ],
+            at=t0,
+        )
+        res = mind._render_fresh_solitary_residue(now_cst=t0 + timedelta(minutes=25))
+        assert res.count("\n- [") == 2
+        assert "旧诗集" in res
+        assert "老街书店门口雨棚" in res and res.endswith("…」")
+
+        # 4) Rollback-sensitive `_measure_self_repetition_cue`: distinct openers => locked_opener == "" & repeated_bigrams!
+        distinct_self_replies = [
+            "打印件那边今天我核对好格式了，回头发你确认文件",
+            "刚看了下打印件和这边文件，页码好像差了一页",
+            "嗯这边打印件我重新导出了一版文件，晚点再核对",
+        ]
+        lockin_check = detect_opener_and_phrase_lockin(distinct_self_replies)
+        assert lockin_check.locked_opener == ""
+        assert bool(lockin_check.repeated_bigrams)  # Proves old code WOULD have fired `elif lockin.repeated_bigrams:`!
+        for idx, txt in enumerate(distinct_self_replies):
+            base = t0 + timedelta(minutes=40 + idx * 5)
+            store.add_message(ChatMessage(id=None, speaker="user", text=f"聊{idx}", at=base))
+            store.add_message(ChatMessage(id=None, speaker="self", text=txt, at=base + timedelta(seconds=10)))
+        cue = mind._measure_self_repetition_cue(now=t0 + timedelta(minutes=60)) or ""
+        assert "起头" not in cue
+        assert "多次出现" not in cue
+        assert "换种说法" not in cue
+
+        # True `locked_opener` guard STILL fires cleanly!
+        for idx in range(3):
+            base = t0 + timedelta(minutes=70 + idx * 5)
+            store.add_message(ChatMessage(id=None, speaker="user", text=f"再聊{idx}", at=base))
+            store.add_message(
+                ChatMessage(
+                    id=None,
+                    speaker="self",
+                    text=f"哈哈其实吧第{idx}次说也是这样",
+                    at=base + timedelta(seconds=10),
+                )
+            )
+        cue_opener = mind._measure_self_repetition_cue(now=t0 + timedelta(minutes=90)) or ""
+        assert "起头" in cue_opener
+
+        # 5) MemoryRiver Step 3 dense/hybrid/low-bandwidth/noise-rejection math
+        def _unit_vec(cos_x: float) -> list[float]:
+            return [cos_x, _math.sqrt(max(0.0, 1.0 - cos_x * cos_x)), 0.0, 0.0]
+
+        async def _fake_embed(_text: str) -> list[float]:
+            return [1.0, 0.0, 0.0, 0.0]
+
+        mem.embed_text = _fake_embed  # type: ignore[method-assign]
+        mem.prehistory = [
+            EpisodicMemory(
+                mem_id="pre:pure63",
+                kind="prehistory",
+                text="小学同桌搬家前送我一枚铁皮铅笔盒，后来一直收在抽屉最里层。",
+                occurred_at=_cst(2016, 6, 1, 12, 0),
+                known_by={"self"},
+                embedding=_unit_vec(0.63),
+            ),
+            EpisodicMemory(
+                mem_id="pre:pure70",
+                kind="prehistory",
+                text="高三寒假蹲在老街柜台后头帮爸妈核对年底进书账本到半夜。",
+                occurred_at=_cst(2023, 1, 15, 22, 0),
+                known_by={"self"},
+                embedding=_unit_vec(0.70),
+            ),
+            EpisodicMemory(
+                mem_id="pre:lex_noise45",
+                kind="prehistory",
+                text="下午连着改了三版活动方案，像个打字机一样机械核对表格。",
+                occurred_at=_cst(2024, 5, 10, 15, 0),
+                known_by={"self"},
+                embedding=_unit_vec(0.45),
+            ),
+            EpisodicMemory(
+                mem_id="pre:hybrid58",
+                kind="prehistory",
+                text="下午改完三版方案后沿着方案展板走廊走了两圈才松口气。",
+                occurred_at=_cst(2024, 10, 10, 16, 0),
+                known_by={"self"},
+                embedding=_unit_vec(0.58),
+            ),
+        ]
+        probe_q = "下午连着改了三版方案感觉像打字机"
+        hits_normal = await mem.spontaneous_recall(probe_q, now=t0, top_k_prehistory=4, low_bandwidth=False)
+        hits_low = await mem.spontaneous_recall(probe_q, now=t0, top_k_prehistory=4, low_bandwidth=True)
+        joined_normal = "\n".join(hits_normal)
+        joined_low = "\n".join(hits_low)
+        assert "铁皮铅笔盒" in joined_normal  # pure dense=0.63 passes normal
+        assert "进书账本" in joined_normal  # pure dense=0.70 passes normal
+        assert "展板走廊" in joined_normal  # hybrid dense=0.58 + lex passes normal
+        assert "机械核对表格" not in joined_normal  # casual lex noise with dense=0.45 REJECTED!
+        assert "进书账本" in joined_low  # pure dense=0.70 passes even on low_bandwidth (was impossible before!)
+        assert "铁皮铅笔盒" not in joined_low and "机械核对表格" not in joined_low
+
+        # 6) `is_substantive_deep_turn` (`has_acute_tension_affect`) boundary + independent `low_bandwidth`
+        recall_kwargs_log: list[dict[str, Any]] = []
+
+        async def _spy_recall(query: str, *, now: datetime, **kwargs: Any) -> list[str]:
+            recall_kwargs_log.append(dict(kwargs))
+            return []
+
+        mem.spontaneous_recall = _spy_recall  # type: ignore[method-assign]
+        t_deep = t0 + timedelta(hours=3)
+        # Clear recent chain so chain_substantive_count == 0
+        mind.notebook.dominant_tide = ""
+        mind.notebook.current_mood = "平静轻松"
+        await mind._build_sensory_prompt(
+            now_cst=t_deep,
+            wakeup_kind="inbound_qq",
+            world_block="安静宿舍",
+            qq_feed_block="小林：今天风好大",
+            query_hint="今天风好大",
+            energy_level=0.80,
+            phasic_jolt=False,
+        )
+        assert recall_kwargs_log[-1]["top_k_prehistory"] == 1
+        assert recall_kwargs_log[-1]["prehistory_max_chars"] == 220
+        assert recall_kwargs_log[-1]["low_bandwidth"] is False
+
+        # Mild tension affect (`hurt`) unlocks full 460-char prehistory expansion
+        mind.notebook.current_mood = "心里有点委屈难受"
+        await mind._build_sensory_prompt(
+            now_cst=t_deep,
+            wakeup_kind="inbound_qq",
+            world_block="安静宿舍",
+            qq_feed_block="小林：今天风好大",
+            query_hint="今天风好大",
+            energy_level=0.80,
+            phasic_jolt=False,
+        )
+        assert recall_kwargs_log[-1]["top_k_prehistory"] == 2
+        assert recall_kwargs_log[-1]["prehistory_max_chars"] == 460
+        assert recall_kwargs_log[-1]["low_bandwidth"] is False
+
+        # Long warm substantive message unlocks full 460-char expansion even under calm warm mood
+        mind.notebook.current_mood = "平静轻松"
+        await mind._build_sensory_prompt(
+            now_cst=t_deep,
+            wakeup_kind="inbound_qq",
+            world_block="安静宿舍",
+            qq_feed_block="小林：我昨晚突然想起你之前提过小时候守着老街书店看雨的样子，觉得挺难得的",
+            query_hint="我昨晚突然想起你之前提过小时候守着老街书店看雨的样子，觉得挺难得的",
+            energy_level=0.80,
+            phasic_jolt=False,
+        )
+        assert recall_kwargs_log[-1]["top_k_prehistory"] == 2
+        assert recall_kwargs_log[-1]["prehistory_max_chars"] == 460
+        assert recall_kwargs_log[-1]["low_bandwidth"] is False
+
+        # Exhausted low energy independently flips `low_bandwidth=True`
+        await mind._build_sensory_prompt(
+            now_cst=t_deep,
+            wakeup_kind="inbound_qq",
+            world_block="安静宿舍",
+            qq_feed_block="小林：睡了吗",
+            query_hint="睡了吗",
+            energy_level=0.15,
+            phasic_jolt=False,
+        )
+        assert recall_kwargs_log[-1]["low_bandwidth"] is True
+
+        # 7) Overnight sleep NEVER regex-deletes dated unresolved grievances; list `resolved_thought_keyword` clears errands
+        await mind._apply_notebook_update(
+            MindAction(
+                messages=["嗯"],
+                notebook_update={"add_lingering_thought": "今晚他爽约还敷衍，心里还有点堵"},
+            ),
+            now_cst=_cst(2026, 11, 27, 22, 0),
+            wakeup_kind="inbound_qq",
+        )
+        mind.notebook.lingering_thoughts.append("嘉兴老街书店年底的账")
+        assert any("今晚（11-27）" in t for t in mind.notebook.lingering_thoughts)
+        mind.apply_sleep_homeostasis(now=_cst(2026, 11, 28, 8, 40), slept_well=True)
+        assert any("11-27" in t and "爽约" in t for t in mind.notebook.lingering_thoughts)
+        assert any("嘉兴老街书店年底的账" in t for t in mind.notebook.lingering_thoughts)
+
+        mind.notebook.lingering_thoughts.extend(["论文提纲第三部分", "借书到期日"])
+        await mind._apply_notebook_update(
+            MindAction(messages=[], notebook_update={"resolved_thought_keyword": ["论文提纲", "借书"]}),
+            now_cst=_cst(2026, 11, 28, 10, 0),
+            wakeup_kind="inbound_qq",
+        )
+        assert all("论文提纲" not in t and "借书" not in t for t in mind.notebook.lingering_thoughts)
+        assert any("嘉兴老街书店" in t for t in mind.notebook.lingering_thoughts)
+        assert any("爽约" in t for t in mind.notebook.lingering_thoughts)
+    finally:
+        await rt.aclose()

@@ -2076,7 +2076,8 @@ async def test_entropy_observer_exemptions_day0_horizon_and_solitary_reflection(
     assert "书店" in ref["thought"]
     assert ref["revisit_minutes"] == 120
     assert sol_llm.calls[0]["reasoning_override"] == "off"
-    assert sol_llm.calls[0]["system_prompt"] == mind.static_prefix  # 100% shared KV prefix!
+    assert sol_llm.calls[0]["system_prompt"] == mind.effective_system_prompt  # 100% shared KV prefix!
+    assert sol_llm.calls[0]["system_prompt"].startswith(mind.static_prefix)
     assert store.recent_messages(limit=10) == []  # Hard invariant: ZERO QQ messages!
     assert any("帮不上" in u for u in store.load_notebook().undercurrents)
 

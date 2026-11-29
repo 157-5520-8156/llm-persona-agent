@@ -474,29 +474,29 @@ def describe_raw_somatic_substrate(
     phasic_jolt: bool = False,
     asleep: bool = False,
 ) -> str:
-    """Render source-stripped raw somatic/autonomic texture (ZERO causal diagnosis, ZERO attitude SOP)."""
+    """Render plain, source-stripped somatic/autonomic texture (ZERO causal diagnosis, ZERO attitude SOP, ZERO literary prose)."""
     if asleep:
         return ""
     bits: list[str] = []
     if phasic_jolt and energy_level < 0.45:
-        bits.append("原本人有点发沉犯困，但眼前这事一下子让人一个激灵清醒了过来")
+        bits.append("本来挺困的，刚被这事一下惊醒了")
     elif energy_level < 0.22:
-        bits.append("人已经很困发懵、脑子转得慢")
+        bits.append("很困，脑子转得慢")
     elif energy_level < 0.38:
-        bits.append("脑子有点发沉发钝、体力偏低")
+        bits.append("有点累，精力不太足")
 
     # Source-stripped Zillmann/Russell autonomic residue (prevents Schwarz & Clore discounting)
     if core_affect_arousal >= 0.26:
         if core_affect_valence <= -0.22:
-            bits.append("胸口莫名还残着点没散净的闷燥劲")
+            bits.append("心里莫名有点堵、不太痛快")
         elif core_affect_valence >= 0.24:
             bits.append("人莫名有点轻快坐不住")
         else:
-            bits.append("心口还有点紧绷发飘、静不太下来")
+            bits.append("心里有点紧、静不太下来")
     elif core_affect_valence <= -0.34:
-        bits.append("整个人莫名有点发蔫提不起劲")
+        bits.append("整个人莫名提不起劲")
     elif core_affect_valence >= 0.38:
-        bits.append("心里莫名挺舒展松快")
+        bits.append("心情莫名挺轻松")
     return "；".join(bits)
 
 
@@ -2075,6 +2075,7 @@ class WorldEngine:
         compact_inbound: bool = False,
         query_hint: str = "",
         phasic_jolt: bool = False,
+        include_macro_horizon: bool | None = None,
     ) -> str:
         """Render pure CST objective world reality for Mind Core.
 
@@ -2179,16 +2180,18 @@ class WorldEngine:
         if e.physical_friction and not is_stale_scene:
             lines.append(f"当下现实限制：{e.physical_friction}")
 
-        life_arcs = horizon.get("life_arcs") if isinstance(horizon.get("life_arcs"), list) else []
-        milestones = horizon.get("settled_milestones") if isinstance(horizon.get("settled_milestones"), list) else []
-        if life_arcs or milestones:
-            lines.append("\n近期跨周/跨月人生主线与已落定节点：")
-            for arc in life_arcs[:3]:
-                if isinstance(arc, dict) and arc.get("arc"):
-                    nxt = f"（下一步：{arc['next_inflection']}）" if arc.get("next_inflection") else ""
-                    lines.append(f"- 【{arc['arc']}】{arc.get('stage', '')}{nxt}")
-            for ms in milestones[-4:]:
-                lines.append(f"- [已落定] {ms}")
+        show_macro_horizon = (not compact_inbound) if include_macro_horizon is None else bool(include_macro_horizon)
+        if show_macro_horizon:
+            life_arcs = horizon.get("life_arcs") if isinstance(horizon.get("life_arcs"), list) else []
+            milestones = horizon.get("settled_milestones") if isinstance(horizon.get("settled_milestones"), list) else []
+            if life_arcs or milestones:
+                lines.append("\n近期跨周/跨月人生主线与已落定节点：")
+                for arc in life_arcs[:3]:
+                    if isinstance(arc, dict) and arc.get("arc"):
+                        nxt = f"（下一步：{arc['next_inflection']}）" if arc.get("next_inflection") else ""
+                        lines.append(f"- 【{arc['arc']}】{arc.get('stage', '')}{nxt}")
+                for ms in milestones[-4:]:
+                    lines.append(f"- [已落定] {ms}")
 
         cues = self.special_date_cues(local)
         if cues:

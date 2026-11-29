@@ -29,6 +29,7 @@ from .llm_client import UnifiedLLMClient
 from .memory_river import (
     _LOW_INFO_RE,
     MemoryRiver,
+    _soft_hazy_clip,
     extract_prospective_datetime,
     infer_active_affect_dims,
 )
@@ -149,6 +150,33 @@ def render_evolving_chronicle(data: dict[str, Any] | None) -> str:
     return _assemble(final_picks)
 
 
+def render_macro_horizon_tier1(horizon: Any) -> str:
+    """Render slow-cycle (48h+ / stage-level) life arcs & settled milestones into Tier-1 KV-cached prefix.
+
+    Keeps 100% of long-horizon life arcs visible to MindCore (zero amnesia!) while removing ~450 chars
+    of repetitive anxiety prose from the hot volatile recency tail right above every inbound QQ message.
+    """
+    if not isinstance(horizon, dict) or not horizon:
+        return ""
+    life_arcs = horizon.get("life_arcs") if isinstance(horizon.get("life_arcs"), list) else []
+    milestones = horizon.get("settled_milestones") if isinstance(horizon.get("settled_milestones"), list) else []
+    out: list[str] = []
+    for arc in life_arcs[:3]:
+        if isinstance(arc, dict) and str(arc.get("arc") or "").strip():
+            title = str(arc.get("arc") or "").strip()
+            stage = str(arc.get("stage") or "").strip()
+            nxt = str(arc.get("next_inflection") or "").strip()
+            suffix = f"（下一步：{nxt}）" if nxt else ""
+            out.append(f"- 【{title}】{stage}{suffix}")
+    for ms in milestones[-4:]:
+        s_ms = str(ms or "").strip()
+        if s_ms:
+            out.append(f"- [已落定] {s_ms}")
+    if not out:
+        return ""
+    return "【近阶段跨周/跨月人生主线与已落定节点（慢变背景，非当下即时事件）】\n" + "\n".join(out)
+
+
 _CONSOLIDATION_SYSTEM_PROMPT = """你是沈知栀的内心记忆与人格成长整理者（低温、客观、第一人称、防遗忘也防魔怔沉淀）。
 定期回顾这一阶段的**全部真实经历（对外界一切信息一视同仁：现实生活事件、独处思考、亲友互动、书影文化、日历阶段变化与 QQ 聊天同等重要）**，把经得起跨周考验的真实成长与规律沉淀下来，同时让过期的鸡毛蒜皮自然翻篇。
 核心视角（TESSERA 预期—现实预测误差 ＋ McAdams 三层人格）：
@@ -165,7 +193,7 @@ _CONSOLIDATION_SYSTEM_PROMPT = """你是沈知栀的内心记忆与人格成长�
 4. `idioculture`（最多 8 条）：只保留温暖/好玩的共同老梗、专属称呼或共同白日梦。
 5. `self_narrative`（最多 5 条）：她近期对自己的简短自我察觉。
 6. `keep_lingering_thoughts`（最多 4 条）：过期小事或已真诚修复的心结直接清掉；跨多轮未解的核心牵挂压缩保留。
-7. `keep_undercurrents`（最多 4 条，每条 <= 170 字）：保留仍在持续的现实生活暗流与关系演进链；已尘埃落定或真诚化解的务必淡化删去。
+7. `keep_undercurrents`（最多 4 条，每条 <= 85 字，严格第一人称“我”大白话）：保留仍在持续的现实生活暗流或真实关系疙瘩，简短写明此刻现状即可，绝不写成冗长复盘链或第三人称“她”；已尘埃落定或真诚化解的务必删去。
 8. `keep_counterpart_threads`（最多 4 条，每条 <= 88 字）：保留仍有余温的对方未落地处境，已过时直接淘汰（无新聊天互动时保持原样）。
 9. `dominant_tide`（字符串或 null）：若主潮已因宣泄、修复、睡醒或自然平复退潮填 `""` 清空；无变化填 null。
 10. `relational_feel`：仅当对 QQ 聊天对象本人的相处底色确有变化时更新（无新聊天互动时填 null）。
@@ -288,12 +316,12 @@ _BOOKKEEPER_SYSTEM_PROMPT = """你是沈知栀的后台静默手账归档员（�
     "dominant_tide": "【浮出水面的主导心潮】只有当某种情绪经过现实大波动、多轮互动或漫长等待已经占满此刻心头并明显牵动她此刻状态时，才用一句平实直白的第一人称大白话写出（<=160字）——既可以是压不住的欢喜雀跃/深沉想念，也可以是放软试探后的发慌、现实重压下的发闷或一再被敷衍后的委屈火气。⚠️只写情绪张力本身，严禁写成“扣死手机不回/绝不理他”这类锁死沉默的指令，也不要写成抽离的心理分析；平时普通闲聊务必填 null；若此前的主导心潮已宣泄、修复或自然退潮，填 \"\"（空字符串）清空。",
     "new_concrete_anchor": "如有值得跨天记住的新事实/对方近况/明确约定时间/重要现实变动，用一句具体平实中文（或短数组）记下；⚠️绝不把刚刚闲聊里随口讲的一句小玩笑、夸张桥段（如差点撞电线杆之类）或单方面猜测写进锚点，否则 null",
     "add_lingering_thought": "如有没翻篇的挂念/心结/委屈/不安/好奇（注意结合<想>里的真实念头）简短记一句（<=60字）；⚠️若当前已有同一件事或同一类反复模式的心事，务必用 resolved_thought_keyword 清掉旧句并合并升级为更完整的一句，不要反复堆叠近义重复句；无变化填 null",
-    "resolved_thought_keyword": "如有旧挂念已真正解开/获得真诚交代与持续兑现、或要合并升级旧重复句时填关键词清除（绝不因对方敷衍糊弄就轻易清掉未解心结），否则 null",
+    "resolved_thought_keyword": "如有旧挂念已真正解开、对应截止/日程时间已过去、获得真诚交代与持续兑现、或要合并升级旧重复句时填关键词（或关键词数组）清除（绝不因对方敷衍糊弄就轻易清掉未解心结），否则 null",
     "update_counterpart_thread": "仅当对方在本批聊天中提到了正在经历、尚未落地的具体处境/压力/家里事/重要计划或明显情绪（如“跟家里吵架憋屈”“在赶一个麻烦的项目节点”）时，用客观简短的一句中文记下（<=80字，纯记忆事实，不写回访指令）；无则 null",
     "resolved_counterpart_keyword": "如对方之前提过的某件未落地处境已经解决或翻篇，填关键词清除，否则 null",
     "add_idioculture": "仅当双方互动里真正来回接住、或者多次重复出现的专属默契/称呼/共同白日梦才记一句（⚠️绝不把她自己刚单方面随口损过一次或刚提过一次的词立刻写成固定称呼/老梗），否则 null",
     "add_self_narrative": "仅在真正沉淀出关于自己的长期新认识或明确变化时，才偶尔用 1 句平实大白话记下（绝大多数单轮情绪起伏务必填 null，不要每轮硬写，也不要套“原来……”之类的感悟体金句）",
-    "update_undercurrent": "如有正在持续发酵的真实焦虑、藏着的遗憾/羞耻、带棱角的新观点，或跨越多次相处逐渐滚雪球成形（或在深聊后真实松动重构）的深层生活/关系暗流记一句（<=160字）；⚠️演化叠层原则：若当前手账暗流里已有同主题条目，不要用平淡的近义词覆盖掉前史，而是写成极简的因果演进链（如“起点 → 中途反复/深聊后松动或改观 → 此刻到了哪一步”），让积累或松动后的真实重量留下来，同时绝不把其他长期生活暗流（如论文/父母书店）挤掉；无明显变化填 null",
+    "update_undercurrent": "如有正在持续发酵的真实焦虑、藏着的遗憾/羞耻、带棱角的新观点，或跨越多次相处成形/松动的深层生活或关系暗流，用第一人称“我”的平实大白话简短记一句（<=75字，严禁第三人称“她”，严禁写成冗长复盘链）；若已有同主题旧条目，用更准确的一句新现状原位替换（保留真实重量、绝不另开重复槽位或挤掉其他长期生活暗流）；无明显变化填 null",
     "resolved_undercurrent_keyword": "如当前某条长期暗流（例如悬而未决的邀约/核实/学业节点，或已得到真诚交代与实际修复的关系疑虑）已尘埃落定，填关键词立刻清除，否则 null",
     "world_lead_from_user": "如对方安利了某家店/书/电影/活动/建议值得以后自己决定去不去，填一句，否则 null",
     "external_unknown_check": "如聊到外部尚不知情的事（某人近况/快递/书店等）想回头了解，填一句，否则 null",
@@ -1210,10 +1238,14 @@ class MindCore:
 
     @property
     def effective_system_prompt(self) -> str:
-        """Two-tier KV-safe prefix: immutable Tier-0 `static_prefix` + slow-compiled Tier-1 growth block."""
+        """Two-tier KV-safe prefix: immutable Tier-0 `static_prefix` + slow-cycle Tier-1 growth & macro horizon."""
+        parts = [self.static_prefix]
         if self.evolving_chronicle_block:
-            return f"{self.static_prefix}\n\n{self.evolving_chronicle_block}"
-        return self.static_prefix
+            parts.append(self.evolving_chronicle_block)
+        horizon_block = render_macro_horizon_tier1(self.store.load_kv("macro_life_horizon"))
+        if horizon_block:
+            parts.append(horizon_block)
+        return "\n\n".join(parts)
 
     def reload_evolving_chronicle(self) -> str:
         """Reload Tier-1 post-20y growth chronicle from SQLite kv_state."""
@@ -1344,9 +1376,10 @@ class MindCore:
         return " ".join(parts).strip()[:360]
 
     def set_pending_inner_thoughts(self, thoughts: list[str]) -> None:
-        """Keep rapid-fire unbooked inner thoughts visible inside the next turn's sensory context."""
-        cleaned = [str(t).strip()[:180] for t in (thoughts or []) if str(t).strip()]
-        self._pending_inner_thoughts = cleaned[-4:]
+        """Keep ONLY the single latest compact unbooked inner thought visible (prevents 4x verbatim self-echo)."""
+        cleaned = [_soft_hazy_clip(str(t).strip(), max_chars=100) for t in (thoughts or []) if str(t).strip()]
+        cleaned = [c for c in cleaned if c]
+        self._pending_inner_thoughts = cleaned[-1:]
 
     def _latest_sleep_reset_at(self) -> datetime | None:
         """Return the latest physical sleep-wake boundary across kv_state and world_meta."""
@@ -1452,8 +1485,10 @@ class MindCore:
                 ):
                     continue
             age_label = "刚才" if age_min < 1.5 else f"约 {int(round(age_min))} 分钟前"
-            lines.append(f"- [{age_label}] {th}")
-            if len(lines) >= 2:
+            compact_th = _soft_hazy_clip(th, max_chars=100)
+            if compact_th:
+                lines.append(f"- [{age_label}] {compact_th}")
+            if len(lines) >= 1:
                 break
         if not lines:
             return ""
@@ -1473,7 +1508,7 @@ class MindCore:
 
         Records the sleep boundary so pre-sleep acute reflections and active conversational threads
         naturally clear, softens stale >=36h acute `dominant_tide` back into `undercurrents`, and
-        refreshes pre-sleep acute mood.
+        refreshes pre-sleep acute mood (never regex-deleting unresolved dated grievances).
         """
         now_cst = to_shanghai(now) or now_shanghai()
         self.store.save_kv("last_sleep_reset_at", now_cst.isoformat(), at=now_cst)
@@ -1511,7 +1546,7 @@ class MindCore:
         now_cst: datetime,
         existing_texts: list[str] | None = None,
     ) -> str:
-        """Return compact fresh (<=18h, post-sleep) first-person perceptual/affective residue (deduped)."""
+        """Return compact fresh (<=18h, post-sleep) first-person perceptual/affective residue (100% synced with WorldEngine)."""
         raw = self.store.load_kv("solitary_reflections")
         if not isinstance(raw, list) or not raw:
             return ""
@@ -1541,9 +1576,11 @@ class MindCore:
             # Prefer vivid compact first-person perceptual trace (`impression`) over long essay prose
             # to preserve selective attention and avoid literary-prose contagion in casual QQ chat.
             if impression:
-                body = impression[:105]
+                body = _soft_hazy_clip(impression, max_chars=75)
             else:
-                body = thought if len(thought) <= 92 else (thought[:91] + "…")
+                body = _soft_hazy_clip(thought, max_chars=75)
+            if not body:
+                continue
             if existing_pool and _line_covered_by_existing(body, existing_pool):
                 continue
             if age_min < 60.0:
@@ -1622,13 +1659,6 @@ class MindCore:
                         f"「{lockin.locked_opener}……」起头，已经卡在重复句式里了；"
                         f"这轮开口务必换完全不同的自然起手和说法，不要再用「{lockin.locked_opener}」开头"
                     )
-                elif lockin.repeated_bigrams:
-                    bgs = "、".join(f"「{bg}」" for bg in lockin.repeated_bigrams[:2])
-                    cues.append(
-                        f"最近几轮自己的用词和句式明显重复（多次出现{bgs}），这轮自然换种说法和节奏"
-                    )
-                elif lockin.repetition.attenuation_active:
-                    cues.append("最近几轮自己的句式和开头有点重复，这轮自然换种说法和起手")
 
             # Adjacent-turn verbatim/near-duplicate content check + factual host-pattern / prose-density mirror
             # (breaks Transformer Induction Head lock-in purely via neutral self-observation — ZERO SOP rules!).
@@ -2127,7 +2157,7 @@ class MindCore:
         if fresh_residue:
             nb_block += fresh_residue
         if self._pending_inner_thoughts:
-            pending_lines = "\n".join(f"- {t}" for t in self._pending_inner_thoughts[-4:])
+            pending_lines = "\n".join(f"- {t}" for t in self._pending_inner_thoughts[-1:])
             nb_block += f"\n刚刚还没归档的内心念头：\n{pending_lines}"
         fresh_residue_items = [
             ln.strip() for ln in fresh_residue.splitlines() if ln.strip().startswith("- ")
@@ -2243,7 +2273,7 @@ class MindCore:
             or effective_phasic_jolt
             or len((query_hint or "").strip()) >= 24
             or chain_substantive_count >= 2
-            or bool(affect_dims)
+            or has_acute_tension_affect
             or bool((self.notebook.dominant_tide or "").strip())
             or silence_h >= 18.0
         )
@@ -2620,11 +2650,18 @@ class MindCore:
                     self.notebook.dominant_tide = cleaned_tide[:220]
                     self.store.save_kv("dominant_tide_updated_at", now_cst.isoformat(), at=now_cst)
 
-        # Resolve cleared thoughts before adding any new ones
-        resolved_kw = _opt_str(upd.get("resolved_thought_keyword"))
-        if resolved_kw:
+        # Resolve cleared thoughts before adding any new ones (accept string OR list of keywords)
+        raw_res_kw = upd.get("resolved_thought_keyword")
+        res_kws: list[str] = []
+        if isinstance(raw_res_kw, list):
+            res_kws = [k for x in raw_res_kw if (k := _opt_str(x)) is not None]
+        else:
+            single_rk = _opt_str(raw_res_kw)
+            if single_rk:
+                res_kws = [single_rk]
+        if res_kws:
             self.notebook.lingering_thoughts = [
-                t for t in self.notebook.lingering_thoughts if resolved_kw not in t
+                t for t in self.notebook.lingering_thoughts if not any(kw in t for kw in res_kws)
             ]
 
         new_thought = _opt_str(upd.get("add_lingering_thought"))
@@ -3838,11 +3875,11 @@ class MindCore:
             "- 如果碰上出糗、丢脸、发虚或不想被人看穿的小脆弱，承认自己此刻其实不太想跟人说（甚至想先藏着过两天再说）非常正常。\n"
             "- 如果顺带回味起和对方的相处（被听懂时的松弛、开心被接住、试探落空，或者突然想起他前阵子提过的近况），按真实感受承认即可；没波澜就不必提他。\n"
             "- ⚠️严禁输出 <说> 块！如果此刻有值得沉淀的变化，只在末尾按需附 1~3 条极简中文标签（没变化就一条都不用写）：\n"
-            "  [眼里记下的] 若刚经历了一件具体的事，用极简 1 句第一人称口语记下此刻脑海里最鲜明的那一两点主观印象（不必把所有客观细节写全，没具体事则不写）\n"
+            "  [眼里记下的] 若刚经历了一件具体的事，用极简 1 句第一人称口语记下此刻对这件事最鲜明的主观印象或心头余味（记事件与感受本身，不记几分钟就会变化的瞬时物理姿态；没具体事则不写）\n"
             "  [语料沉淀] 观点/幽默视角/审美看法｜模糊来源｜替代旧看法关键词(仅更新旧看法时填，可省略)（⚠️若刚才的见闻、书影或碰撞里藏着一个值得留在脑海里的梗、看法或对上面旧观点的推翻升级，用平实大白话剥离具体时间地点记下来静默内化，不端金句腔；没有则不写）\n"
             "  [心境] 一句极简情绪底色（<=24字）\n"
             "  [主潮] 仅当刚发生的大波动（无论是压不住的雀跃轻快，还是实打实的发闷/委屈）占满此刻心头时写一句；若此前主潮已经缓和退去写“平复”\n"
-            "  [暗流] 正在发酵或更新的一条长期心事/观点（<=140字）\n"
+            "  [暗流] 正在发酵或更新的一条长期心事/观点（<=85字，严格第一人称“我”平实大白话现状，不写第三人称“她”）\n"
             "  [自我察觉] 关于自己的真实新认识（极克制，真有感悟才写）\n"
             "  [挂念] 一句仍放不下的具体挂念（<=60字）\n"
             "  [翻篇] 已自然放下的旧挂念关键词\n"

@@ -960,8 +960,25 @@ class MemoryRiver:
                 r_bi = _cjk_bigrams(rec.text)
                 lex = len(q_bi & r_bi) / max(1, min(len(q_bi), 8)) if (q_bi and r_bi) else 0.0
                 score = (0.72 * dense + 0.28 * lex) if has_dense else lex
-                threshold = (0.72 if low_bandwidth else 0.62) if has_dense else (0.30 if low_bandwidth else 0.16)
-                if score >= threshold or (has_dense and lex >= (0.45 if low_bandwidth else 0.35) and len(q_bi & r_bi) >= 3):
+                if has_dense:
+                    # Evaluate dense cosine directly alongside hybrid score so pure semantic recall
+                    # works (even at lex=0 / low_bandwidth) while ungrounded lexical collisions
+                    # with weak dense cosine (<0.56) never dump unrelated 20y essays on casual chat.
+                    dense_only_floor = 0.68 if low_bandwidth else 0.60
+                    fused_floor = 0.62 if low_bandwidth else 0.55
+                    lex_dense_floor = 0.60 if low_bandwidth else 0.56
+                    passes = (
+                        dense >= dense_only_floor
+                        or (score >= fused_floor and dense >= lex_dense_floor)
+                        or (
+                            lex >= (0.45 if low_bandwidth else 0.35)
+                            and len(q_bi & r_bi) >= 3
+                            and dense >= lex_dense_floor
+                        )
+                    )
+                else:
+                    passes = score >= (0.30 if low_bandwidth else 0.16)
+                if passes:
                     pre_scored.append((score, rec))
 
         # Sort strictly by true score (zero distinct-doc rank reversal!), deduplicate overlapping
