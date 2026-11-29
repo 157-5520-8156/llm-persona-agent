@@ -829,9 +829,37 @@ class MemoryRiver:
                 if score >= threshold or (has_dense and lex >= 0.35 and len(q_bi & r_bi) >= 3):
                     pre_scored.append((score, rec))
 
+        # Sort strictly by true score (zero distinct-doc rank reversal!), deduplicate overlapping
+        # chunks of the same 20y scene, and upgrade an already-picked slot in-place if a fuller
+        # slice of that exact scene scores within 0.02!
         pre_scored.sort(key=lambda x: -x[0])
         cap = max(80, int(prehistory_max_chars))
-        for _, rec in pre_scored[:top_k_prehistory]:
+        picked_pre: list[tuple[float, str, set[str], EpisodicMemory]] = []
+        for score, rec in pre_scored:
+            rec_clean = (rec.text or "").strip()
+            rec_bi = _cjk_bigrams(rec_clean)
+            dup_idx: int | None = None
+            for idx_p, (_ps, prev_txt, prev_bi, _pr) in enumerate(picked_pre):
+                if (len(rec_clean) >= 60 and rec_clean[:100] in prev_txt) or (
+                    len(prev_txt) >= 60 and prev_txt[:100] in rec_clean
+                ):
+                    dup_idx = idx_p
+                    break
+                if rec_bi and prev_bi:
+                    ov = len(rec_bi & prev_bi) / max(1, min(len(rec_bi), len(prev_bi)))
+                    if ov >= 0.55:
+                        dup_idx = idx_p
+                        break
+            if dup_idx is not None:
+                prev_score, prev_txt, _prev_bi, _prev_rec = picked_pre[dup_idx]
+                if (prev_score - score) <= 0.02 and len(rec_clean) > len(prev_txt):
+                    picked_pre[dup_idx] = (prev_score, rec_clean, rec_bi, rec)
+                continue
+            if len(picked_pre) >= top_k_prehistory:
+                continue
+            picked_pre.append((score, rec_clean, rec_bi, rec))
+
+        for _score, _txt, _bi, rec in picked_pre:
             formatted = self.format_with_fading(rec, now_cst, prehistory_max_chars=cap)
             if len(formatted) > cap + 48:
                 formatted = formatted[: cap + 47] + "…"

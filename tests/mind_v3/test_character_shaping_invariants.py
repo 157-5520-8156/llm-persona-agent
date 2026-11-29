@@ -1839,3 +1839,219 @@ async def test_deep_conversation_infrastructure_bandwidth_thread_chain_shared_re
     store.close()
     store_sr.close()
     store_len.close()
+
+
+@pytest.mark.asyncio
+async def test_live_eval_fixes_prehistory_dedup_cross_turn_20y_suppression_and_silence_confirmation(
+    tmp_path: Path,
+) -> None:
+    """Anti-lazy regression tests for the 3 concrete issues caught in live deep-chat evals:
+    1. Overlapping prehistory chunks (`short slice` + `full slice` of Story A + distinct Story B)
+       deduplicate cleanly, preferring the fuller slice of Story A so Slot 2 goes to Story B!
+    2. Cross-turn 20y autobiographical block suppression: once she already cited multiple concrete
+       details from a 20y memory across recent multi-bubble turns (<=30m, up to 16 msgs back),
+       the same 20y block stops re-flashing neon on the next turn (while 1 generic word still recalls!).
+    3. Explicit `[不回]` silence tag (0 retries) vs accidental early EOS after `</想>` on `inbound_qq`
+       triggering 1 non-coercive `confirm_silence` call (can either rescue `<说>` OR confirm `[不回]`).
+    """
+    cfg = _make_cfg(tmp_path)
+    store = MindV3Store(cfg.db_path)
+    topic_vecs = {
+        "老街书店": [0.98, 0.20, 0.0, 0.0],
+        "跳舞": [0.97, 0.24, 0.0, 0.0],
+        "算账": [0.96, 0.28, 0.0, 0.0],
+    }
+    river = _StubDenseMemoryRiver(cfg, store, topic_vecs)
+
+    # 1. Prehistory near-duplicate chunk dedup: short slice vs full slice of Story A + distinct Story B
+    story_a_short = (
+        "沈岚开始固定一周抽一晚去跟朋友学跳舞。知栀起初只觉得家里晚饭少了个人，问父亲母亲是不是又去帮书店朋友的忙。"
+        "父亲说她去跳舞了，知栀笑了一声，说她跳两下就会嫌累。那晚母亲回来得比平常晚，鞋底沾着灰，手里还拿着一瓶没喝完的水。"
+    )
+    story_a_full = (
+        story_a_short
+        + "回房间后，知栀听见母亲在客厅找那瓶水，塑料瓶滚到桌脚。她记得那天父亲也没问母亲几点回来，只把电视声音调低了一点。"
+        "这个细节没有让她立刻改变看法，却在后来离家读大学时反复浮上心头。"
+    )
+    story_b = (
+        "台风天水漫过嘉兴老街书店门槛那晚，爸爸踩着拖鞋在积水里一箱箱往阁楼搬辞书，"
+        "吴伯伯第二天一早撑伞过来帮忙，顺手拿一张牛皮纸书签教七岁的我辨认旧书版权页，"
+        "后来柜台抽屉里还一直留着那张发黄的书签，旁边压着当年手抄的进货单和几张零钱收据，"
+        "每次冬天阴雨连绵客人少的时候，我就会把那沓发潮的旧纸翻出来晒在暖气片旁边，"
+        "看着上面密密麻麻的小字，总觉得这间老店藏着好多外人一眼看不见的日子和温度。"
+    )
+    # Give short Story A slightly higher cosine (`0.985`) than full Story A (`0.978`, delta=0.007 <= 0.02!)
+    # to prove in-place upgrade beats the cliff-edge rounding bug WITHOUT reversing distinct docs!
+    river.prehistory.extend(
+        [
+            EpisodicMemory(
+                mem_id="pre:dance-short",
+                kind="prehistory",
+                text=story_a_short,
+                occurred_at=_cst(2021, 5, 10, 21, 0),
+                known_by={"self"},
+                embedding=[0.985, 0.172, 0.0, 0.0],
+            ),
+            EpisodicMemory(
+                mem_id="pre:dance-full",
+                kind="prehistory",
+                text=story_a_full,
+                occurred_at=_cst(2021, 5, 10, 21, 0),
+                known_by={"self"},
+                embedding=[0.978, 0.208, 0.0, 0.0],
+            ),
+            EpisodicMemory(
+                mem_id="pre:typhoon-bookmark",
+                kind="prehistory",
+                text=story_b,
+                occurred_at=_cst(2016, 8, 12, 19, 0),
+                known_by={"self"},
+                embedding=[0.96, 0.28, 0.0, 0.0],
+            ),
+        ]
+    )
+    t0 = _cst(2026, 12, 21, 21, 0)
+    recalled_pre = await river.spontaneous_recall(
+        "聊起老街书店和家里人学跳舞那些旧事",
+        now=t0,
+        top_k_prehistory=2,
+        top_k_episodic=0,
+        top_k_semantic=0,
+        prehistory_max_chars=460,
+    )
+    pre_hits = [r for r in recalled_pre if r.startswith("[过往记忆·")]
+    assert len(pre_hits) == 2
+    # Slot 1 upgraded in-place to FULL Story A despite short slice scoring slightly higher!
+    assert any("电视声音调低了一点" in r for r in pre_hits)
+    assert any("牛皮纸书签" in r for r in pre_hits)
+    assert sum(1 for r in pre_hits if "学跳舞" in r) == 1
+
+    # 2. Cross-turn 20y block suppression via `recent_self_union_bi` (strictly testing the union path:
+    #    each individual conversational bubble has <35% overlap with 200+ char Story B AND sits >8 rows
+    #    back past `recent_self_pool[-8:]`, so ONLY `recent_self_union_bi` over `[-16:]` can catch it!)
+    mind = MindCore(cfg, store, river, _ScriptedLLM())  # type: ignore[arg-type]
+    # Control A: Only 1 generic word ("书店") spoken recently -> Story B MUST still recall!
+    store.add_message(ChatMessage(id=None, speaker="self", text="我家书店在嘉兴老街那边", at=t0 - timedelta(minutes=10)))
+    sensory_before = await mind._build_sensory_prompt(
+        now_cst=t0,
+        wakeup_kind="inbound_qq",
+        world_block="",
+        qq_feed_block="",
+        query_hint="你小时候在老街书店碰到过什么印象深的事吗",
+    )
+    assert "牛皮纸书签" in sensory_before
+
+    # Case B: Mixed conversational bubbles (each <35% overlap with Story B, pushed past `[-8:]`!)
+    store.add_message(
+        ChatMessage(
+            id=None,
+            speaker="self",
+            text="真的挺难，记得台风天水漫过书店门槛那晚我爸在积水里搬辞书，那时候我就懂了经营哪有外人想得轻巧",
+            at=t0 + timedelta(minutes=1),
+        )
+    )
+    store.add_message(
+        ChatMessage(
+            id=None,
+            speaker="self",
+            text="不过吴伯伯当年拿牛皮纸书签教我看旧书版权页，抽屉里现在还压着发黄的进货单，这些事根本没法只按赚钱算",
+            at=t0 + timedelta(minutes=1, seconds=10),
+        )
+    )
+    for k in range(9):
+        store.add_message(
+            ChatMessage(
+                id=None,
+                speaker="user" if k % 2 == 0 else "self",
+                text=f"继续顺着聊别的经营和客流细节第{k}句",
+                at=t0 + timedelta(minutes=2 + k),
+            )
+        )
+    sensory_after = await mind._build_sensory_prompt(
+        now_cst=t0 + timedelta(minutes=12),
+        wakeup_kind="inbound_qq",
+        world_block="",
+        qq_feed_block="",
+        query_hint="老街书店那些旧事确实挺不容易的",
+    )
+    assert "牛皮纸书签" not in sensory_after
+    # Uncited Story A (`学跳舞`) STILL recalls cleanly (no over-suppression!)
+    assert "电视声音调低了一点" in sensory_after
+
+    # 3. `[不回]` explicit silence vs negation `[不回] 否` vs `[沉默]` bubble preservation vs confirm_silence
+    act_exp, ok_exp = parse_plain_tag_action("<想>懒得再硬接了，先收着吧</想>\n[不回]", "")
+    assert ok_exp is True and act_exp.messages == [] and act_exp.raw.get("explicit_silence") is True
+    # `[不回] 否` / `[不回] false` MUST NOT set `explicit_silence`!
+    act_neg, _ = parse_plain_tag_action("<想>还是要回的</想>\n[不回] 否", "")
+    assert not act_neg.raw.get("explicit_silence")
+    # Colloquial `[沉默] 真实台词` inside `<说>` MUST NOT be eaten!
+    act_colloq, ok_colloq = parse_plain_tag_action("<想>真接不上</想>\n<说>\n[沉默] 你这话说得我接不上\n</说>", "")
+    assert ok_colloq is True and act_colloq.messages == ["[沉默] 你这话说得我接不上"]
+    assert not act_colloq.raw.get("explicit_silence")
+    # Misplaced `[不回]` inside `<说>` safely routed out of QQ bubbles
+    act_mis, ok_mis = parse_plain_tag_action("<想>不回</想>\n<说>\n[不回]\n</说>", "")
+    assert ok_mis is True and act_mis.messages == [] and act_mis.raw.get("explicit_silence") is True
+
+    # Case 3A: Explicit `[不回]` on `inbound_qq` -> ZERO retry (1 LLM call)!
+    llm_exp = _ScriptedLLM(text_replies=["<想>这句敷衍滑得太快了，懒得硬凑</想>\n[不回]"])
+    mind_exp = MindCore(cfg, store, river, llm_exp)  # type: ignore[arg-type]
+    a_exp, _ = await mind_exp.think(
+        now=t0 + timedelta(minutes=15),
+        wakeup_kind="inbound_qq",
+        world_block="",
+        qq_feed_block="",
+        query_hint="嗯嗯对嘛，对了明天吃啥",
+    )
+    assert a_exp.messages == [] and len(llm_exp.calls) == 1
+
+    # Case 3B1: Accidental early EOS after `</想>` (neither `<说>` nor `[不回]`) -> 1 confirmation call rescues `<说>`
+    #           AND preserves original `inner_thought` when confirmation omits `<想>`!
+    llm_rescue = _ScriptedLLM(
+        text_replies=[
+            "<想>跟他说个大概吧，别讲太细</想>",
+            "<说>\n最近家里书店续租确实有点让人发愁\n</说>",
+        ]
+    )
+    mind_rescue = MindCore(cfg, store, river, llm_rescue)  # type: ignore[arg-type]
+    a_res, _ = await mind_rescue.think(
+        now=t0 + timedelta(minutes=16),
+        wakeup_kind="inbound_qq",
+        world_block="",
+        qq_feed_block="",
+        query_hint="是家里遇到什么难处了吗",
+    )
+    assert len(llm_rescue.calls) == 2
+    assert llm_rescue.calls[1]["purpose"] == "mind_v3_inbound_qq_confirm_silence"
+    assert a_res.messages == ["最近家里书店续租确实有点让人发愁"]
+    assert "跟他说个大概吧" in a_res.inner_thought
+
+    # Case 3B2: Confirmation call can freely choose `[不回]` (non-coercive silence!)
+    llm_stay_silent = _ScriptedLLM(
+        text_replies=[
+            "<想>这会儿接不动，算了</想>",
+            "[不回]",
+        ]
+    )
+    mind_silent = MindCore(cfg, store, river, llm_stay_silent)  # type: ignore[arg-type]
+    a_sil, _ = await mind_silent.think(
+        now=t0 + timedelta(minutes=17),
+        wakeup_kind="inbound_qq",
+        world_block="",
+        qq_feed_block="",
+        query_hint="行吧",
+    )
+    assert len(llm_stay_silent.calls) == 2
+    assert a_sil.messages == [] and a_sil.raw.get("explicit_silence") is True
+
+    # Negative Control: Non-inbound `living_checkin` with bare `<想>...</想>` makes ONLY 1 call (no confirm retry!)
+    llm_non_in = _ScriptedLLM(text_replies=["<想>继续安安静静看书</想>"])
+    mind_non_in = MindCore(cfg, store, river, llm_non_in)  # type: ignore[arg-type]
+    a_non, _ = await mind_non_in.think(
+        now=t0 + timedelta(minutes=18),
+        wakeup_kind="living_checkin",
+        world_block="",
+        qq_feed_block="",
+        query_hint="独处看书",
+    )
+    assert len(llm_non_in.calls) == 1 and a_non.messages == []
+    store.close()

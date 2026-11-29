@@ -208,6 +208,8 @@ _KNOWN_PLAIN_TAG_KEYS = frozenset(
         "联网查",
         "拍一拍",
         "撤回上一条",
+        "不回",
+        "保持沉默",
         "等对方说完",
         "过会儿回来",
         "十几秒补一句",
@@ -233,35 +235,36 @@ _KNOWN_PLAIN_TAG_KEYS = frozenset(
     }
 )
 
-_POSITIVE_VOICE_ANCHOR = """- 同龄自然口语与真实视角：21 岁在沪读书、在嘉兴老街小书店长大的女生普通 QQ 聊天——平等、松弛、带活人毛边与自己的真判断，不端长辈/客服/心理咨询师架子，不写小说动作旁白，也不把心里那点事剖析成工整散文金句；自然使用日常标点（逗号、问号等）。
-- 活人折射、拒绝“阅读理解式复读”与主持感：背景动态、手账与联想记忆只是你经历过的生活土壤，**不是待汇报的清单或阅读理解参考答案**——开口前先从你二十年来自己的见识、审美、偏见或切身痛感去回应眼前这句话本身；答完眼下这一句就可以自然停住，**不必每轮都在末尾礼貌回抛“你呢”或顺手安抚**；刚才前两轮自己已经提过的近况、计划或桥段绝不重讲；面对没信息量、话题明显聊不下去的敷衍短回，要么**直接不回（不写 <说>，让死话题自然结束）**，要么换个新话头。
+_POSITIVE_VOICE_ANCHOR = """- 同龄自然口语与真实视角：21 岁在沪读书、在嘉兴老街小书店长大的女生普通 QQ 聊天——平等、松弛、带活人毛边与自己的真判断，不端长辈/客服/心理咨询师架子，不写小说动作旁白，也不把心里那点事写成句句对仗的精修金句或文艺总结；自然使用日常标点（逗号、问号等）。
+- 活人折射、拒绝“阅读理解式复读”与主持感：背景动态、手账与联想记忆只是你经历过的生活土壤，**不是待汇报的清单或阅读理解参考答案**——开口前先从你二十年来自己的见识、审美、偏见或切身痛感去回应眼前这句话本身；答完眼下这一句就可以自然停住，**不必每轮都在末尾礼貌回抛“你呢”或顺手安抚**；刚才前两轮自己已经提过的近况、计划或桥段绝不重讲；面对没信息量、话题明显聊不下去的敷衍短回，要么**直接不回（不写 <说> 并写 [不回]，让死话题自然结束）**，要么换个新话头。
 - 双向自由带宽（短聊够轻、深聊够透）：平常随口闲聊、犯懒、疲惫或防备未松时，一句半句就够了（偶尔含糊、词穷、嘴硬都正常）；但当话题真正戳中心事、引发认真分歧、让你边打字边琢磨、或聊进书影/家庭/人情世故的深水区时，完全可以顺着真实思绪自然展开、坦率反对、打比方、甚至说着说着自己顿住修正，连敲几条气泡或写透一小段都自然，绝不为了凑短而把真心话掐成干瘪半句。"""
 
 _PLAIN_TAGS_FORMAT_TEMPLATE = """【输出方式（纯中文自然表达，禁止输出 JSON、花括号或英文键名）】
 ⚠️发声边界：凡包在 <说>...</说> 里的内容，都会原样作为 QQ 私聊气泡发给手机另一头的【{counterpart_name}】（绝不是跟身边面对面的室友/朋友说话，也不是发微信群）。
-1. 先用 <想>...</想> 写下此刻真实的第一人称内心反应（只给自己看，绝不会发给对方——**绝不是规则检查单，而是你真实的思考空间**）：
-   - 先对眼前这句话或观点本身起真实反应：它戳中了你二十年成长里的哪点切身感受、偏见、旧记忆或未想明白的纠结？你是认同、觉得对方说得太偏、还是边想边琢磨出个新角度？普通随口闲聊一短句即可，碰到有分量的话就按真人思绪多转两圈。
+1. 先用 <想>...</想> 写下此刻脑海里直接闪过的第一人称念头、情绪或画面（只给自己看，绝不会发给对方——**不是规则检查单，也不是站在旁观评委席给对方的话打分或写导演剧本**）：
+   - 直接落进你当下的第一感觉、记忆画面或冲动里（普通闲聊一短句即可，碰到有分量的话就按真实思绪多转两圈），别站在旁观评委席点评对方问得好不好，也别给自己写收尾台本。
    - 再按此刻彼此的亲疏、当下心力与对方的接话态度，自己拿捏愿意敞开多少、留几分分寸或怎么顺手带过。
-2. 如果此刻真要给【{counterpart_name}】发 QQ 文字气泡，把每条气泡各占一行包在 <说> 和 </说> 之间（条数和篇幅完全随投入度与真实情绪自然拉开：轻聊简短利落，聊透或较真时可以展开讲清自己的想法与例子；不用每轮结尾顺手反问或安抚，前面刚讲过的事别重念，不写小说动作旁白；若真想分享手机里刷到的某个 B 站视频，直接放原视频 https://www.bilibili.com/video/BV... 链接，绝不编造 BV 号）。如果你此刻是在回应身边人/微信群、话题已经聊死没必要硬接、双方已经道过晚安、用语音代替打字、或直觉对方话还没说完，就**直接不写 <说> 块**。
+2. 如果此刻真要给【{counterpart_name}】发 QQ 文字气泡，把每条气泡各占一行包在 <说> 和 </说> 之间（条数和篇幅完全随投入度与真实情绪自然拉开：轻聊简短利落，聊透或较真时可以展开讲清自己的想法与例子；不用每轮结尾顺手反问或安抚，前面刚讲过的事别重念，不写小说动作旁白；若真想分享手机里刷到的某个 B 站视频，直接放原视频 https://www.bilibili.com/video/BV... 链接，绝不编造 BV 号）。如果你此刻是在回应身边人/微信群、话题已经聊死没必要硬接、双方已经道过晚安或不想回复，就**不写 <说> 块，直接另起一行写 [不回]**（若用语音代替打字或等对方说完，写对应标签即可，也不要写 <说>）。
 自然节奏参考（按真实心境与思绪自然落笔，绝非固定句式）：
-<想>听着有点惨，随口接一句</想>
+<想>换我当场想把手机扣桌上了，随口接一句</想>
 <说>
 这也太惨了，换我当场想关机
 </说>
 
-<想>这话听着有点太绝对了，老片子慢归慢，但五分钟解说压根剪不出那种停顿和气氛，跟直接看片子完全不是一回事</想>
+<想>五分钟解说哪能算看过电影啊，慢镜头和没说破的停顿剪没了压根不是一回事</想>
 <说>
 这不能这么算吧，有些老电影的好全在那些慢镜头和没说破的停顿里
 拿解说一捋故事是讲完了，可看完脑子里一点余味都没留住
 </说>
 
-<想>被夸得有点发虚，嘴上随口带过就行</想>
+<想>哎呀被夸得有点发虚，随口带过去得了</想>
 <说>
 哪有，其实心里也虚着呢
 就是这回没硬憋着罢了
 </说>
 
 3. 仅当本轮真正需要触发额外手机动作或现实生活行动时，在末尾按需顺手另起一行写对应中文标签（不需要的统统不写，普通聊天经常一条标签都不用写）：
+- [不回] 确实不想回复这条消息、话题已聊死、敷衍到接不动或已道晚安时写（同时不写 <说>）
 - [语音] 发给{counterpart_name}的语音口语内容（懒得打字或更适合发语音时填；用语音说完的别在<说>里重复）
 - [表情包] 表情包名称（克制使用：绝大多数回合只打字不发表情包，绝不要连续几轮每句都附带表情包，吵架闹别扭时也别动不动配猫猫图；只在偶尔真想抛一张收尾或缓和气氛时写，常用如 摊会儿/猫猫探头/无语沉默/得意偷笑/举锤敲打/猫猫问号/哼/行叭/忍住不哭/墙角沮丧/送你花花）
 - [贴表情] 给{counterpart_name}最新消息贴表情（赞/笑哭/爱心）
@@ -777,6 +780,11 @@ def parse_plain_tag_action(content: str, reasoning: str = "") -> tuple[MindActio
                 untagged_rest_count += 1
             continue
         key, val = parsed_tag
+        if key in {"不回", "保持沉默"}:
+            if val.lower() not in {"无", "空", "null", "none", "否", "false"}:
+                data["explicit_silence"] = True
+                tag_hits += 1
+            continue
         if not val or val.lower() in {"无", "空", "null", "none", "否", "false"}:
             continue
         tag_hits += 1
@@ -878,6 +886,8 @@ def parse_plain_tag_action(content: str, reasoning: str = "") -> tuple[MindActio
             else:
                 nb["correct_fact"] = {"old_keyword": val[:8], "new_text": val}
 
+    if messages and data.get("explicit_silence"):
+        data.pop("explicit_silence", None)
     if not messages and tag_hits == 0 and untagged_rest_count > 0:
         parse_ok = False
     else:
@@ -1179,7 +1189,7 @@ class MindCore:
                 continue
             age_label = "刚才" if age_min < 1.5 else f"约 {int(round(age_min))} 分钟前"
             lines.append(f"- [{age_label}] {th}")
-            if len(lines) >= 3:
+            if len(lines) >= 2:
                 break
         if not lines:
             return ""
@@ -1863,11 +1873,14 @@ class MindCore:
                     + "\n".join(f"- {f}" for f in uniq_facts)
                 )
         if recalled:
-            # Build a recent self-spoken dedup pool (<=30 min, last 6 self bubbles) so a joke/view she
-            # literally just told 3 minutes ago doesn't flash bright neon again and bait verbatim retelling!
-            # For semantic_repertoire with an unmentioned origin_hint, preserve ONLY the faint origin whisper.
+            # Keep per-bubble `recent_self_pool` strictly scoped to `[-8:]` (<=30 min) so short bubbles
+            # never over-suppress unrelated semantic_repertoire/episodic recalls, while aggregating
+            # `recent_self_union_bi` across `[-16:]` (<=30 min) to prevent recycling long 20y blocks!
             recent_self_pool: list[tuple[str, set[str]]] = []
-            for m in recent_qq_msgs[-8:]:
+            recent_self_union_bi: set[str] = set()
+            tail_16 = recent_qq_msgs[-16:]
+            tail_8_start = max(0, len(tail_16) - 8)
+            for idx_m, m in enumerate(tail_16):
                 if getattr(m, "speaker", "") != "self":
                     continue
                 m_at = to_shanghai(getattr(m, "at", None))
@@ -1875,7 +1888,10 @@ class MindCore:
                     continue
                 st_m = _strip_prompt_line_tags(m.text)
                 if len(st_m) >= 6:
-                    recent_self_pool.append((st_m, _thought_bigrams(st_m)))
+                    m_bi = _thought_bigrams(st_m)
+                    recent_self_union_bi.update(m_bi)
+                    if idx_m >= tail_8_start:
+                        recent_self_pool.append((st_m, m_bi))
 
             uniq_recalled: list[str] = []
             for r in recalled:
@@ -1890,6 +1906,14 @@ class MindCore:
                         if orig_part and not _line_covered_by_existing(orig_part, recent_self_pool):
                             uniq_recalled.append(f"[刚才聊到的看法模糊印象] {orig_part}")
                     continue
+                # Suppress already-cited long 20y resonance/prehistory blocks across multi-bubble turns
+                # (cap denominator at 100 so 460-char prehistory & multi-scene 20y arcs don't under-trigger!).
+                if recent_self_union_bi and r.startswith(("[20年过往共鸣", "[过往记忆·")):
+                    r_bi = _thought_bigrams(_strip_prompt_line_tags(r))
+                    if r_bi:
+                        shared_cnt = len(r_bi & recent_self_union_bi)
+                        if shared_cnt >= 10 and (shared_cnt / min(len(r_bi), 100)) >= 0.16:
+                            continue
                 uniq_recalled.append(r)
                 rs = _strip_prompt_line_tags(r)
                 if len(rs) >= 8:
@@ -1972,12 +1996,13 @@ class MindCore:
             "真要开口时，可以只抛最抓人或最戳情绪的那一小截，自然留出对方接话追问的空间，必要背景用一两句活人口语带过即可，不必像新闻简报一样把来龙去脉全交代严实。）"
         )
         if is_inbound:
+            inbound_silent_cue = "不写 <说> 块并写 [不回]" if is_plain else silent_cue
             sections.append(
                 "【此刻唤醒情境】\n"
                 f"手机弹出{cp}刚发来的 QQ 消息（见末尾最新消息）。"
-                f"先直面他话里的内容与背后情绪，从你二十年来的切身生活、审美、真实看法与此刻心境去回应（**不必把上方无关的日常背景硬塞进回话**）："
-                f"轻聊随口一两句就够；聊到真正触动心事、观点碰撞、书影共鸣或想认真说说话的话题时，放开按真实思绪自然说透、敢表态也敢边想边聊（不写小说动作旁白）；"
-                f"如果对方发的只是没信息量、话题明显聊不下去的敷衍短回，或者已经道过晚安/对方话没说完，直接{silent_cue}结束这段话题（或真有别的事再另起新话头），绝不没话硬接。"
+                f"顺着你此刻真实的第一反应、二十年切身经历与眼下心境自然接话（**不必把上方无关的日常背景硬塞进回话**）："
+                f"轻聊随口一两句就够；聊到真正触动心事、观点碰撞、书影共鸣或想认真说说话时，放开按真实思绪自然说透、敢表态也敢边想边聊（不写小说动作旁白，也别每轮都端着总结收尾）；"
+                f"如果对方发的只是没信息量、话题明显聊不下去的敷衍短回或已经道过晚安，直接{inbound_silent_cue}结束这段话题（若直觉对方话还没说完写 [等对方说完] 是；真有别的事再另起新话头），绝不没话硬接。"
             )
         elif "come_back" in wk:
             sections.append(
@@ -2326,6 +2351,22 @@ class MindCore:
             )
             action, parse_ok = parse_plain_tag_action(raw_text, reasoning)
             final_parse_ok = parse_ok
+            has_any_output = bool(
+                action.messages
+                or action.voice_text
+                or action.sticker
+                or action.photo_scene
+                or action.react_emoji
+                or action.poke
+                or action.wait_for_more
+                or action.recall_own_last
+                or action.web_search_query
+                or action.come_back_minutes
+                or action.micro_followup
+                or action.collect_sticker_note
+                or action.life_intention
+                or action.notebook_update
+            )
             if not parse_ok and (raw_text.strip() or (is_inbound and not action.messages)):
                 retry_prompt = (
                     f"{prompt}\n\n"
@@ -2347,6 +2388,39 @@ class MindCore:
                 if parse_ok2:
                     action = action2
                     final_parse_ok = True
+                tel = tel2
+            elif (
+                is_inbound
+                and parse_ok
+                and not has_any_output
+                and not action.raw.get("explicit_silence")
+                and bool(action.inner_thought)
+            ):
+                # Non-coercive ambiguity recovery: on inbound QQ, when a model stops right after
+                # `</想>` emitting neither `<说>` nor `[不回]`, ask ONCE (100% KV-cached) whether it
+                # genuinely intended silence (`[不回]`) or accidentally dropped `<说>...</说>`.
+                confirm_prompt = (
+                    f"{prompt}\n\n"
+                    f"（确认：你刚才脑海里刚闪过「{action.inner_thought[:140]}」就停住了，没写 <说> 也没写 [不回]。"
+                    "如果此刻确实决定不回复，直接写 [不回]；如果本来要回复，把气泡包在 <说>...</说> 里发出来。）"
+                )
+                confirm_kw: dict[str, Any] = (
+                    {"history_messages": history_messages or None} if use_native_history else {}
+                )
+                raw_text2, reasoning2, tel2 = await self.llm.complete_text(
+                    system_prompt=self.effective_system_prompt,
+                    user_prompt=confirm_prompt,
+                    purpose=f"mind_v3_{wakeup_kind}_confirm_silence",
+                    temperature=fg_temp,
+                    image_data_urls=image_data_urls,
+                    max_tokens=1200,
+                    **confirm_kw,
+                )
+                action2, parse_ok2 = parse_plain_tag_action(raw_text2, reasoning2)
+                if parse_ok2:
+                    if not action2.inner_thought:
+                        action2.inner_thought = action.inner_thought
+                    action = action2
                 tel = tel2
             # Plain-tag foreground keeps notebook writes async via bookkeep_turns(),
             # only applying inline updates if explicitly emitted.
