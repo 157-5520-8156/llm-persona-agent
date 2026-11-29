@@ -577,6 +577,8 @@ class MemoryRiver:
                 return
 
             matched_bge = 0
+            parsed_rows: list[tuple[str, datetime, str, list[float] | None]] = []
+            embedded_bigram_union: set[str] = set()
             for doc_id, occ_raw, doc_json in rows:
                 try:
                     doc = json.loads(doc_json)
@@ -593,18 +595,29 @@ class MemoryRiver:
                             emb = vec_by_hash[h]
                             matched_bge += 1
                             break
-                    self.prehistory.append(
-                        EpisodicMemory(
-                            mem_id=str(doc_id),
-                            kind="prehistory",
-                            text=text,
-                            occurred_at=occ,
-                            known_by={"self"},
-                            embedding=emb,
-                        )
-                    )
+                    if emb is not None:
+                        embedded_bigram_union.update(_cjk_bigrams(text))
+                    parsed_rows.append((str(doc_id), occ, text, emb))
                 except Exception:
                     continue
+
+            for doc_id_s, occ, text, emb in parsed_rows:
+                # Skip unembedded parent-essay copies whose content is already >=90% covered by
+                # embedded chunk rows in the same DB (zero amnesia; stops unembedded lexical bypass!).
+                if emb is None and embedded_bigram_union:
+                    t_bi = _cjk_bigrams(text)
+                    if t_bi and (len(t_bi & embedded_bigram_union) / len(t_bi)) >= 0.90:
+                        continue
+                self.prehistory.append(
+                    EpisodicMemory(
+                        mem_id=doc_id_s,
+                        kind="prehistory",
+                        text=text,
+                        occurred_at=occ,
+                        known_by={"self"},
+                        embedding=emb,
+                    )
+                )
             self.bge_matched_count = matched_bge
         except sqlite3.Error:
             return
@@ -1034,11 +1047,13 @@ class MemoryRiver:
                     )
                 elif corpus_has_dense:
                     # Mixed corpus (BGE live, this individual prehistory row missing an embedding):
-                    # prevent unembedded essays from bypassing all BGE floors on 2 generic bigrams!
-                    min_ov = 5 if low_bandwidth else 4
-                    min_lex = 0.60 if low_bandwidth else 0.50
-                    passes = shared_ov >= min_ov and lex >= min_lex
-                    score = lex * 0.80
+                    # scale denominator up to min(len(q_bi), 20) so long multi-cue chat queries
+                    # never bypass BGE floors on 4-6 generic bigrams, while direct entity probes work!
+                    unemb_lex = shared_ov / max(1, min(len(q_bi), 20)) if (q_bi and r_bi) else 0.0
+                    min_ov = 6 if low_bandwidth else 4
+                    min_lex = 0.45 if low_bandwidth else 0.35
+                    passes = shared_ov >= min_ov and unemb_lex >= min_lex
+                    score = unemb_lex * 0.80
                 else:
                     # Pure offline / BGE-timeout lexical fallback: preserve >=8-char & >=4-bigram guard
                     # so casual short greetings ("晚安，早点睡", "今天好累") never dump unrelated 20y essays!

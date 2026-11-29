@@ -2158,3 +2158,202 @@ async def test_track_b_wave2_tier0_spine_sensory_weather_tom_van_and_tokenhub_pe
         assert int(rt.world._load_meta().get("consecutive_dorm_ticks") or 0) == 0
     finally:
         await rt.aclose()
+
+
+@pytest.mark.asyncio
+async def test_track_a_wave3_five_deterministic_harness_fixes(tmp_path: Path) -> None:
+    """Locks 5 deterministic Track A Wave-3 Harness bug fixes:
+    1) `_load_prehistory_readonly` drops redundant unembedded parent copies already >=90% covered by
+       embedded chunks while keeping unique unembedded rows, AND mixed-corpus long queries scale
+       denominator up to min(len(q_bi), 24) so 4 generic bigrams never leak;
+    2) `_render_active_inner_thread` deduplicates verbatim `relational_feel` echoes without letting
+       short labels wipe longer unspoken secrets;
+    3) `_render_fresh_solitary_residue` deduplicates already-voiced solitary thoughts while keeping
+       unspoken private reflections intact;
+    4) `_build_sensory_prompt` never double-injects `_pending_inner_thoughts` + stale T-2
+       `_render_active_inner_thread`, and `apply_sleep_homeostasis` clears `_pending_inner_thoughts`;
+    5) Compound `update_undercurrent` uses clause-level BGE supersession (>=0.74) without evicting
+       orthogonal threads, and relative dates are anchored in `undercurrents` / `counterpart_threads`.
+    """
+    from dataclasses import replace as _replace
+    import hashlib as _hashlib
+    import json as _json
+    import math as _math
+    import sqlite3 as _sqlite3
+    from companion_daemon.mind_v3.models import EpisodicMemory
+
+    # 1a) `_load_prehistory_readonly`: redundant unembedded parent dropped; unique unembedded kept!
+    fake_db = tmp_path / "ro_dedup.sqlite"
+    conn = _sqlite3.connect(str(fake_db))
+    conn.executescript(
+        """
+        CREATE TABLE world_recall_embedding_cache (text_hash TEXT PRIMARY KEY, vector_json TEXT);
+        CREATE TABLE world_v2_recall_documents (
+            document_id TEXT PRIMARY KEY,
+            occurred_from TEXT,
+            document_json TEXT
+        );
+        """
+    )
+    chunk_a = "沈岚每周抽一晚去跟朋友学跳舞，知栀起初觉得晚饭少个人问父亲母亲是不是累着了。"
+    chunk_b = "后来母亲回来眼角带着亮光，知栀才明白大人也需要有一小块只属于自己的轻松时间。"
+    parent_dup = chunk_a + chunk_b
+    unique_unemb = "小学五年级暴雨停电那晚，全家人点起白蜡烛在书店阁楼里轮流念聊斋故事。"
+    vec_1024 = [0.02] * 1024
+    for txt in (chunk_a, chunk_b):
+        h = _hashlib.sha256(txt.encode("utf-8")).hexdigest()
+        conn.execute("INSERT INTO world_recall_embedding_cache VALUES (?, ?)", (h, _json.dumps(vec_1024)))
+    for did, txt in (
+        ("pre:chunk_a", chunk_a),
+        ("pre:chunk_b", chunk_b),
+        ("pre:parent_dup", parent_dup),
+        ("pre:unique_unemb", unique_unemb),
+    ):
+        conn.execute(
+            "INSERT INTO world_v2_recall_documents VALUES (?, ?, ?)",
+            (did, "2021-06-01T10:00:00+08:00", _json.dumps({"layer": "prehistory", "text": txt}, ensure_ascii=False)),
+        )
+    conn.commit()
+    conn.close()
+
+    cfg = _make_config(tmp_path)
+    cfg = _replace(cfg, prehistory_db_path=fake_db)
+    llm = _StubPlainLLM()
+    target = _FakeReplyTarget()
+    rt = MindV3Runtime(config=cfg, llm=llm, reply_target_factory=lambda: target, pacing_enabled=False)
+    try:
+        db_ids = {r.mem_id for r in rt.memory.prehistory if not r.mem_id.startswith("atlas:")}
+        assert "pre:chunk_a" in db_ids and "pre:chunk_b" in db_ids
+        assert "pre:parent_dup" not in db_ids  # 100%-covered unembedded parent dropped!
+        assert "pre:unique_unemb" in db_ids  # genuinely unique unembedded row preserved!
+
+        # 1b) Mixed-corpus long query (>=24 bigrams) with only 4 shared bigrams must NOT leak unembedded row!
+        async def _fake_embed_q(_t: str) -> list[float]:
+            return [1.0, 0.0, 0.0, 0.0]
+
+        rt.memory.embed_text = _fake_embed_q  # type: ignore[method-assign]
+        rt.memory.prehistory = [
+            EpisodicMemory(
+                mem_id="pre:emb_low",
+                kind="prehistory",
+                text="梅雨季在图书馆整理旧期刊。",
+                occurred_at=_cst(2025, 6, 1, 10, 0),
+                known_by={"self"},
+                embedding=[0.35, _math.sqrt(1.0 - 0.35**2), 0.0, 0.0],
+            ),
+            EpisodicMemory(
+                mem_id="pre:unemb_long_test",
+                kind="prehistory",
+                text="小学五年级暴雨停电那晚，全家人点起白蜡烛在书店阁楼里轮流念聊斋故事。",
+                occurred_at=_cst(2016, 7, 1, 20, 0),
+                known_by={"self"},
+                embedding=None,
+            ),
+        ]
+        long_noisy_q = (
+            "今天下午在操场打完羽毛球顺便买了杯桂花乌龙坐在长椅上晒太阳吹风，"
+            "刚才路过校门口书店看见下暴雨停电顺口聊起明天交征文初稿的事情"
+        )
+        t0 = _cst(2026, 11, 28, 15, 30)
+        hits_long = "\n".join(await rt.memory.spontaneous_recall(long_noisy_q, now=t0, top_k_prehistory=2))
+        assert "白蜡烛" not in hits_long  # 4 shared bigrams over >=24-bigram query rejected!
+        hits_direct = "\n".join(await rt.memory.spontaneous_recall("暴雨停电点白蜡烛念聊斋故事", now=t0, top_k_prehistory=2))
+        assert "白蜡烛" in hits_direct  # direct entity probe still recalls!
+
+        # 2) `_render_active_inner_thread`: relational_feel verbatim echo suppressed; short label does NOT wipe secret!
+        mind = rt.mind
+        mind.record_inner_thought_thread(
+            "隔了快一天才冒出来第一句还是三花猫，昨晚那顿好吃的没提心里轻轻被晾了一下。",
+            now=t0 - timedelta(minutes=6),
+        )
+        suppressed_rf = mind._render_active_inner_thread(
+            now_cst=t0,
+            relational_feel="隔了快一天才冒出来，第一句还是三花猫，昨晚那顿好吃的没提，心里轻轻被晾了一下，就是有点别扭",
+        )
+        assert suppressed_rf == ""
+        preserved_rf = mind._render_active_inner_thread(
+            now_cst=t0,
+            relational_feel="平时聊得来有点别扭",
+        )
+        assert "三花猫" in preserved_rf
+
+        # 3) `_render_fresh_solitary_residue`: voiced solitary thought suppressed; unvoiced private reflection preserved!
+        rt.store.save_kv(
+            "solitary_reflections",
+            [
+                {
+                    "at": (t0 - timedelta(minutes=25)).isoformat(),
+                    "impression": "期中论文刚交掉本以为能松口气，晚上一滑到各校研究生方向心里又悄悄绷起来。",
+                    "thought": "期中论文刚交掉本以为能松口气，晚上一滑到各校研究生方向心里又悄悄绷起来。",
+                },
+                {
+                    "at": (t0 - timedelta(minutes=15)).isoformat(),
+                    "impression": "其实昨晚偷偷哭过一场，这事绝对不能跟任何人提。",
+                    "thought": "其实昨晚偷偷哭过一场，这事绝对不能跟任何人提。",
+                },
+            ],
+            at=t0,
+        )
+        res_voiced = mind._render_fresh_solitary_residue(
+            now_cst=t0,
+            voiced_self_texts=["我前两门期中论文刚交掉，本以为能松口气，晚上一滑到各校研究生方向心里又悄悄绷起来"],
+        )
+        assert "期中论文" not in res_voiced
+        assert "偷偷哭过一场" in res_voiced
+
+        # 4) Single-slot conversational inner-thought projection: NEVER stack pending + stale T-2 inner_thread!
+        rt.store.save_kv("active_inner_thread", [], at=t0)
+        mind.record_inner_thought_thread("R1旧念头：别只审我不交卷啊等他答表情包", now=t0 - timedelta(minutes=11))
+        mind.record_inner_thought_thread("R2新念头：他说留熊猫头还挺符合他嘴欠路线的，手有点冷", now=t0 - timedelta(minutes=5))
+        mind.set_pending_inner_thoughts(["R2新念头：他说留熊猫头还挺符合他嘴欠路线的，手有点冷"])
+        prompt_single = await mind._build_sensory_prompt(
+            now_cst=t0,
+            wakeup_kind="inbound_qq",
+            world_block="河边长椅",
+            qq_feed_block="对方：算了不说这个了",
+            query_hint="算了不说这个了",
+        )
+        assert "刚刚还没归档的内心念头：" in prompt_single
+        assert "近四十五分钟聊天里自己心里还没说完的私下念头：" not in prompt_single
+        assert "R1旧念头" not in prompt_single
+
+        # Sleep homeostasis clears stale `_pending_inner_thoughts` too!
+        mind.apply_sleep_homeostasis(now=t0 + timedelta(hours=18), slept_well=True)
+        assert mind._pending_inner_thoughts == []
+
+        # 5) Compound `update_undercurrent` clause-level BGE supersession + relative-date anchoring!
+        async def _fake_embed_clause(text: str) -> list[float]:
+            if "书店" in text and "毕业" in text:
+                # Whole compound sentence sits at 0.70 < 0.72 against BOTH single-topic old slots
+                return [0.70, 0.70, 0.14]
+            if "书店" in text or "父亲" in text:
+                return [1.0, 0.0, 0.0]
+            if "毕业" in text or "去向" in text:
+                return [0.0, 1.0, 0.0]
+            return [0.0, 0.0, 1.0]
+
+        rt.memory.embed_text = _fake_embed_clause  # type: ignore[method-assign]
+        mind.notebook.undercurrents = [
+            "对毕业去向心里一直没底，保研和工作两条路都悬着",
+            "挂念嘉兴老街父母书店的生意和父亲的腰",
+            "隐约觉得和高中旧友的步调正在慢慢错开",
+        ]
+        await mind._apply_notebook_update(
+            MindAction(
+                messages=[],
+                notebook_update={
+                    "update_undercurrent": "今天还没想好毕业往哪走，家里书店和爸的腰也一直搁在心里",
+                    "update_counterpart_thread": "他明天要去参加终面心里挺紧张",
+                },
+            ),
+            now_cst=t0,
+            wakeup_kind="inbound_qq",
+        )
+        # Clause-level BGE superseded BOTH merged slots while preserving orthogonal old-friend slot!
+        assert len(mind.notebook.undercurrents) == 2
+        assert any("毕业往哪走" in u and "书店" in u for u in mind.notebook.undercurrents)
+        assert any("高中旧友" in u for u in mind.notebook.undercurrents)
+        assert all("保研和工作" not in u for u in mind.notebook.undercurrents)
+        assert any("明天（11-29）" in c for c in mind.notebook.counterpart_threads)
+    finally:
+        await rt.aclose()

@@ -1521,12 +1521,14 @@ class MindCore:
         now_cst: datetime,
         existing_texts: list[str] | None = None,
         voiced_self_texts: list[str] | None = None,
+        relational_feel: str = "",
     ) -> str:
         """Render non-expired (<=45m, post-sleep) unspoken conversational inner thoughts (deduped).
 
-        `voiced_self_texts` is checked asymmetrically against the full `thought` (`len(bi_th)` as
-        denominator, >=55%) so a short spoken cover-story ("最近家里有点事") NEVER wipes out a
-        longer unspoken secret ("其实房租涨了三成，先只说最近家里有点事")!
+        `voiced_self_texts` and `relational_feel` are checked asymmetrically against the full
+        `thought` (`len(bi_th)` as denominator, >=55%) so a short spoken cover-story or short
+        relational label NEVER wipes out a longer unspoken secret, while verbatim notebook
+        echoes (e.g. `relational_feel` mirroring `<想>`) are cleanly suppressed!
         """
         raw = self.store.load_kv(ACTIVE_INNER_THREAD_KV_KEY)
         if not isinstance(raw, list) or not raw:
@@ -1539,6 +1541,9 @@ class MindCore:
             s = _strip_prompt_line_tags(ex)
             if len(s) >= 4:
                 existing_pool.append((s, _thought_bigrams(s)))
+
+        rf_clean = _strip_prompt_line_tags(str(relational_feel or ""))
+        rf_bi = _thought_bigrams(rf_clean) if len(rf_clean) >= 6 else set()
 
         voiced_clean_parts = [
             _strip_prompt_line_tags(str(v or ""))
@@ -1569,9 +1574,16 @@ class MindCore:
                 if len(ex) >= 6
             ):
                 continue
+            th_clean = _strip_prompt_line_tags(th)
+            th_bi = _thought_bigrams(th_clean)
+            if rf_bi and th_bi:
+                if (
+                    (th_clean and th_clean in rf_clean)
+                    or _is_near_duplicate_thought(th_clean, rf_clean)
+                    or (len(th_bi & rf_bi) / len(th_bi)) >= 0.55
+                ):
+                    continue
             if voiced_union_bi:
-                th_clean = _strip_prompt_line_tags(th)
-                th_bi = _thought_bigrams(th_clean)
                 if (th_clean and th_clean in voiced_union_clean) or (
                     th_bi and (len(th_bi & voiced_union_bi) / len(th_bi)) >= 0.55
                 ):
@@ -1605,6 +1617,7 @@ class MindCore:
         now_cst = to_shanghai(now) or now_shanghai()
         self.store.save_kv("last_sleep_reset_at", now_cst.isoformat(), at=now_cst)
         self.store.save_kv(ACTIVE_INNER_THREAD_KV_KEY, [], at=now_cst)
+        self._pending_inner_thoughts = []
         changed = False
 
         if (self.notebook.dominant_tide or "").strip():
@@ -1637,8 +1650,14 @@ class MindCore:
         *,
         now_cst: datetime,
         existing_texts: list[str] | None = None,
+        voiced_self_texts: list[str] | None = None,
     ) -> str:
-        """Return compact fresh (<=18h, post-sleep) first-person perceptual/affective residue (100% synced with WorldEngine)."""
+        """Return compact fresh (<=18h, post-sleep) first-person perceptual/affective residue (100% synced with WorldEngine).
+
+        Uses asymmetric coverage against `voiced_self_texts` (`len(body_bi)` as denominator, >=50%)
+        so already-shared solitary thoughts stop nagging every subsequent bubble in a deep chat,
+        while unspoken private reflections stay 100% intact.
+        """
         raw = self.store.load_kv("solitary_reflections")
         if not isinstance(raw, list) or not raw:
             return ""
@@ -1649,6 +1668,14 @@ class MindCore:
             s = _strip_prompt_line_tags(str(ex or ""))
             if len(s) >= 6:
                 existing_pool.append((s, _thought_bigrams(s)))
+
+        voiced_clean_parts = [
+            _strip_prompt_line_tags(str(v or ""))
+            for v in (voiced_self_texts or [])
+            if str(v or "").strip()
+        ]
+        voiced_union_clean = " ".join(p for p in voiced_clean_parts if p)
+        voiced_union_bi = _thought_bigrams(voiced_union_clean) if voiced_union_clean else set()
 
         fresh_lines: list[str] = []
         for item in reversed(raw[-6:]):
@@ -1675,6 +1702,13 @@ class MindCore:
                 continue
             if existing_pool and _line_covered_by_existing(body, existing_pool):
                 continue
+            if voiced_union_bi:
+                body_clean = _strip_prompt_line_tags(body)
+                body_bi = _thought_bigrams(body_clean)
+                if (body_clean and body_clean in voiced_union_clean) or (
+                    body_bi and (len(body_bi & voiced_union_bi) / len(body_bi)) >= 0.50
+                ):
+                    continue
             if age_min < 60.0:
                 age_label = f"约 {max(1, int(round(age_min)))} 分钟前"
             else:
@@ -2242,42 +2276,83 @@ class MindCore:
             recent_qq_texts=recent_qq_visible[-12:],
             extra_covered_texts=world_event_bullets,
         )
-        fresh_residue = self._render_fresh_solitary_residue(
-            now_cst=now_cst,
-            existing_texts=[self.notebook.dominant_tide, *self.notebook.lingering_thoughts],
-        )
-        if fresh_residue:
-            nb_block += fresh_residue
-        if self._pending_inner_thoughts:
-            pending_lines = "\n".join(f"- {t}" for t in self._pending_inner_thoughts[-1:])
-            nb_block += f"\n刚刚还没归档的内心念头：\n{pending_lines}"
-        fresh_residue_items = [
-            ln.strip() for ln in fresh_residue.splitlines() if ln.strip().startswith("- ")
-        ]
-        # Asymmetric voiced-self check (separate parameter, >=55% coverage of thought itself!) so open-chat
-        # `<想>` doesn't parrot itself verbatim while unspoken cover-story hesitations stay 100% preserved!
+        # Asymmetric voiced-self check (<=30 min across recent self bubbles) so already-spoken
+        # solitary reflections & inner thoughts stop repeating verbatim while unspoken secrets stay intact!
         recent_voiced_self = [
             m.text
-            for m in recent_qq_msgs[-8:]
+            for m in recent_qq_msgs[-12:]
             if getattr(m, "speaker", "") == "self"
             and (
                 (m_at := to_shanghai(getattr(m, "at", None))) is None
-                or 0.0 <= (now_cst - m_at).total_seconds() <= 900.0
+                or 0.0 <= (now_cst - m_at).total_seconds() <= 1800.0
             )
         ]
-        inner_thread = self._render_active_inner_thread(
+        fresh_residue = self._render_fresh_solitary_residue(
             now_cst=now_cst,
-            existing_texts=[
-                *self._pending_inner_thoughts,
+            existing_texts=[self.notebook.dominant_tide, *self.notebook.lingering_thoughts],
+            voiced_self_texts=recent_voiced_self,
+        )
+        if fresh_residue:
+            nb_block += fresh_residue
+        fresh_residue_items = [
+            ln.strip() for ln in fresh_residue.splitlines() if ln.strip().startswith("- ")
+        ]
+
+        # Unified single-slot conversational inner-thought projection: NEVER stack both an unbooked
+        # `_pending_inner_thoughts` AND a stale superseded T-2 `_render_active_inner_thread`!
+        visible_pending: list[str] = []
+        if self._pending_inner_thoughts:
+            voiced_union_clean_p = " ".join(
+                _strip_prompt_line_tags(v) for v in recent_voiced_self if str(v or "").strip()
+            )
+            voiced_union_bi_p = _thought_bigrams(voiced_union_clean_p) if voiced_union_clean_p else set()
+            rf_clean_p = _strip_prompt_line_tags(str(self.notebook.relational_feel or ""))
+            rf_bi_p = _thought_bigrams(rf_clean_p) if len(rf_clean_p) >= 6 else set()
+            nb_exist_p: list[tuple[str, set[str]]] = []
+            for ex in (
                 *fresh_residue_items,
                 self.notebook.dominant_tide,
                 *self.notebook.lingering_thoughts,
                 *self.notebook.undercurrents,
-            ],
-            voiced_self_texts=recent_voiced_self,
-        )
-        if inner_thread:
-            nb_block += inner_thread
+            ):
+                s_ex = _strip_prompt_line_tags(str(ex or ""))
+                if len(s_ex) >= 4:
+                    nb_exist_p.append((s_ex, _thought_bigrams(s_ex)))
+            for p_th in self._pending_inner_thoughts[-1:]:
+                p_clean = _strip_prompt_line_tags(p_th)
+                p_bi = _thought_bigrams(p_clean)
+                if nb_exist_p and _line_covered_by_existing(p_th, nb_exist_p):
+                    continue
+                if rf_bi_p and p_bi and (
+                    (p_clean and p_clean in rf_clean_p)
+                    or _is_near_duplicate_thought(p_clean, rf_clean_p)
+                    or (len(p_bi & rf_bi_p) / len(p_bi)) >= 0.55
+                ):
+                    continue
+                if voiced_union_bi_p and p_bi and (
+                    (p_clean and p_clean in voiced_union_clean_p)
+                    or (len(p_bi & voiced_union_bi_p) / len(p_bi)) >= 0.55
+                ):
+                    continue
+                visible_pending.append(p_th)
+        if visible_pending:
+            pending_lines = "\n".join(f"- {t}" for t in visible_pending)
+            nb_block += f"\n刚刚还没归档的内心念头：\n{pending_lines}"
+        else:
+            inner_thread = self._render_active_inner_thread(
+                now_cst=now_cst,
+                existing_texts=[
+                    *self._pending_inner_thoughts,
+                    *fresh_residue_items,
+                    self.notebook.dominant_tide,
+                    *self.notebook.lingering_thoughts,
+                    *self.notebook.undercurrents,
+                ],
+                voiced_self_texts=recent_voiced_self,
+                relational_feel=self.notebook.relational_feel,
+            )
+            if inner_thread:
+                nb_block += inner_thread
         sections.append(f"【我的内心手账】\n{nb_block}")
 
         if (world_block or "").strip():
@@ -2789,7 +2864,10 @@ class MindCore:
 
         new_cp_thread = _opt_str(upd.get("update_counterpart_thread"))
         if new_cp_thread:
-            clean_cp = _LEADING_STAMP_RE.sub("", new_cp_thread).strip()[:84]
+            clean_cp = _safe_clip_zh(
+                _anchor_relative_dates(_LEADING_STAMP_RE.sub("", new_cp_thread).strip(), now_cst),
+                84,
+            )
             if clean_cp:
                 dated_cp = f"[{now_cst.strftime('%m-%d')}] {clean_cp}"
                 self.notebook.counterpart_threads = [
@@ -2833,15 +2911,17 @@ class MindCore:
         new_under = _opt_str(upd.get("update_undercurrent") or upd.get("add_undercurrent"))
         if new_under:
             clipped_u = new_under[:180]
-            # Dedupe against near-duplicate or same-topic paraphrases (lexical >=0.28 OR BGE dense >=0.72)
-            # so repeated updates on one topic supersede in-place instead of piling up 4 contradictory slots.
+            # Dedupe against near-duplicate or same-topic paraphrases (lexical >=0.28, whole-sentence
+            # BGE >=0.72, OR compound-clause BGE >=0.74) so repeated updates supersede in-place!
             new_bi = _thought_bigrams(clipped_u)
             new_emb: list[float] | None = None
+            clause_embs: list[tuple[set[str], list[float]]] = []
             if self.notebook.undercurrents and hasattr(self.memory, "embed_text"):
                 try:
                     new_emb = await self.memory.embed_text(clipped_u)
                 except Exception:
                     new_emb = None
+            clauses_ready = False
             kept_unders: list[str] = []
             for old_u in self.notebook.undercurrents:
                 if _is_near_duplicate_thought(old_u, clipped_u):
@@ -2860,8 +2940,34 @@ class MindCore:
                         old_emb = await self.memory.embed_text(old_u)
                     except Exception:
                         old_emb = None
-                    if old_emb and len(old_emb) == len(new_emb) and _cosine(new_emb, old_emb) >= 0.72:
-                        continue
+                    if old_emb and len(old_emb) == len(new_emb):
+                        if _cosine(new_emb, old_emb) >= 0.72:
+                            continue
+                        # Compound sentence merging 2 existing threads (e.g. grad path + family bookstore):
+                        # lazily check clause-level BGE cosine >= 0.74 (requiring >=1 shared clause bigram!).
+                        if not clauses_ready:
+                            clauses_ready = True
+                            raw_clauses = [
+                                c.strip()
+                                for c in re.split(r"[，,；;。！？!?]+", clipped_u)
+                                if len(c.strip()) >= 8
+                            ]
+                            if 2 <= len(raw_clauses) <= 4:
+                                for c_txt in raw_clauses:
+                                    c_bi = _thought_bigrams(c_txt)
+                                    if not c_bi:
+                                        continue
+                                    try:
+                                        c_emb = await self.memory.embed_text(c_txt)
+                                    except Exception:
+                                        c_emb = None
+                                    if c_emb and len(c_emb) == len(new_emb):
+                                        clause_embs.append((c_bi, c_emb))
+                        if any(
+                            len(c_bi & old_bi) >= 1 and _cosine(c_emb, old_emb) >= 0.74
+                            for c_bi, c_emb in clause_embs
+                        ):
+                            continue
                 kept_unders.append(old_u)
             kept_unders.append(clipped_u)
             self.notebook.undercurrents = kept_unders[-MAX_UNDERCURRENTS:]
