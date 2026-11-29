@@ -27,15 +27,15 @@
 ## 唯一权威版本与环境基线（防多 Agent 误用）
 
 - **唯一权威仓库与分支**：主工作区为 `/Users/geoff/Projects/Girl-Agent`，唯一权威主干分支为 `main`。任何 Agent（包括 Codex、Claude、Antigravity 子 Agent）开始任务前必须确认当前位于 `/Users/geoff/Projects/Girl-Agent` 的 `main` 最新提交（或从最新 `main` 派生），严禁误入 `/Users/geoff/Projects/Girl-Agent-*` 或 `~/.codex/worktrees/*` 等历史旧 worktree，也严禁从过时的 `codex/*`、`worktree-*` 分支检出旧代码覆盖主干。
-- **唯一线上运行环境与配置**：
-  - 线上配置唯一真源为仓库根目录 `.env` 与 `configs/character.yaml`（虚拟环境固定为 `/Users/geoff/Projects/Girl-Agent/.venv`）。
-  - 线上常驻服务唯一入口为 macOS LaunchAgent `com.girl-agent.napcat`（`~/Library/LaunchAgents/com.girl-agent.napcat.plist` -> `~/Library/Application Support/Girl-Agent/run-production-napcat.sh`），生产数据库固定为 `data/companion.epoch2.sqlite`。
-- **角色模型路线与采样温度基线（Hot-Leaf / Cold-Writer 分域）**：
-  - **当前线上默认路线（2026-11 基线）**：前台主角色模型在 `.env` 配置为 `tokenhub / hy4-flash`（`WORLD_V2_CHARACTER_MODEL=hy4-flash`，`WORLD_V2_CHARACTER_TEMPERATURE=0.78`，`thinking=disabled`，`WORLD_V2_CHARACTER_TOOL_RESULT_CARRIER=json_object`）；后台世界模型为 `GLM-5.3-Flash`（`reasoning_effort=low`，`json_object`）；来源评审为 `deepseek-chat`；视觉理解 `qwen3-vl-plus`；本机 Embedding `bge-m3`。
-  - **叶子表达域（按底座适配高温/自然采样）**：在当前 `hy4-flash` 路线上保持 `WORLD_V2_CHARACTER_TEMPERATURE=0.78`；若切回 DeepSeek V4.1 Fast（`deepseek-chat`）路线，前台实时对话基线为 `WORLD_V2_CHARACTER_TEMPERATURE=1.2`（`llm.py` 在温度 `> 1.05` 时自动配 `top_p=0.78` 截断中文长尾乱码），主动联系等叶子表达封顶 `<= 1.05`。
-  - **持久化状态写入域（低温防滚雪球）**：凡是将自产总结写入长期记忆/反思库并反复回灌未来上下文的后台写入器（`memory_consolidation`、`private_impression_reflection`、`fact_memory_retention`、`experience_memory_retention`、`memory_withdrawal_review`、`prehistory_memory_batch`），在 `StructuredCharacterRoleFaculty` 中统一封顶 `0.75`（`state_writer_temperature`），从源头杜绝高温长尾造怪词（如生僻四字词或互动剧本）沉淀污染长期记忆库。
-  - 智谱 GLM 系列模型（`glm-4.7-flash` / `GLM-5.3-Flash`，温度有效区间 `[0.0, 1.0]`）在角色相关调用中固定封顶为 `temperature=1.0` 且关闭/低档 `thinking`（状态写入器同样受 `0.75` 封顶）。
-  - 严禁任何 Agent 在修复、重构或评测时擅自将 `deepseek-chat` 前台温度降回 `0.2~0.7` 或破坏当前底座的已验证温度基线，也严禁通过堆砌违背协作宗旨的“禁词表/句式禁令”代替第一人称生活入戏认知。
+- **唯一线上运行环境与配置（以 `.env` 为唯一实时真源）**：
+  - 线上引擎切换、激活模型与配置唯一真源为仓库根目录 `.env` 与 `configs/character.yaml`（虚拟环境固定为 `/Users/geoff/Projects/Girl-Agent/.venv`）；文档记录的历史基线绝不覆盖 `.env` 实时配置。
+  - 线上常驻服务唯一入口为 macOS LaunchAgent `com.girl-agent.napcat`（`~/Library/LaunchAgents/com.girl-agent.napcat.plist` -> `~/Library/Application Support/Girl-Agent/run-production-napcat.sh`）。
+  - **双引擎生产数据库边界**：当前 `.env` 通过 `GIRL_AGENT_MIND_ENGINE=v3`（支持一键回退 `v2`）路由——在 `v3` 模式下，活跃可写生产库为 `data/mind_v3.sqlite`，`data/companion.epoch2.sqlite` 为只读 20 年前史/回退账本；在 `v2` 模式下活跃库为 `data/companion.epoch2.sqlite`。**守护进程运行期间，排查上述两个 SQLite 库均必须严格使用 `?mode=ro` 只读连接**。
+- **角色模型路线、协议与采样温度基线（Hot-Leaf / Cold-Writer 分域）**：
+  - **输出协议分域**：Mind v3 前台按 `MIND_V3_OUTPUT_MODE` 运行（默认 `plain_tags` 纯中文 `<想>/<说>` 标签流）+ 后台异步 JSON `bookkeeper` 归档；World V2 回退路径使用 `json_object`（`WORLD_V2_CHARACTER_TOOL_RESULT_CARRIER`）。后台通用模块包括世界引擎（如 GLM）、来源评审、视觉理解与本机 Embedding `bge-m3`（具体模型以 `.env` 为准）。
+  - **叶子表达域（按底座适配已验证甜点温度）**：保持各底座已验证的前台采样基线——`deepseek-chat` 前台实时对话 `1.2–1.3`（`llm.py` 在 `T > 1.05` 时自动配 `top_p=0.78` 截断中文长尾乱码），主动联系等封顶 `<= 1.05`；`tokenhub / hy4` 系列保持 `<= 0.78–0.80` 且 `thinking=off`（实测 `reasoning_effort=low` 会在长上下文触发 2,000 token CoT 截断）；Gemini 系列按 `.env` 实测值（如 `0.85–0.95`）；智谱 GLM 系列有效区间 `[0.0, 1.0]` 封顶 `1.0` 且关闭/低档 `thinking`。
+  - **持久化状态写入域（Cold-Writer 低温防滚雪球）**：凡是将自产总结写入长期记忆/手账/反思库并反复回灌未来上下文的后台写入器（World V2 的 `memory_consolidation` / `private_impression_reflection` / 留存评审封顶 `<= 0.75`；Mind v3 的 `bookkeeper=0.45`、`slow_consolidation=0.35`，独处反思保持低噪不随意调高），从源头杜绝高温长尾造怪词（如生僻四字词或互动剧本）沉淀污染长期记忆库。
+  - 严禁任何 Agent 在修复、重构或评测时擅自将 `deepseek-chat` 前台温度降回 `0.2~0.7` 或破坏当前底座已验证的温度基线，也严禁通过堆砌违背协作宗旨的“禁词表/句式禁令”代替第一人称生活入戏认知。
 
 ## Mind v3 造人架构硬原则（2026-11 沉淀，严禁回退）
 
@@ -51,4 +51,17 @@
 - **调研必落全覆盖 ＋ 三维度去恐怖谷验尸**：
   - 凡做学术/认知科学调研，必须输出“学术核心机制 ➔ 工程映射核对表”，确保核心机理完整覆盖（受限于成本/边界暂不做者必须明写原因，严禁暗砍成表面功夫）。
   - 严禁再用 AI 味模拟用户评测；所有迭代必须以可控对照原稿从**心理学真实度、故事性与长程弧光、文学性与去文字恐怖谷**三把尺子严审，重点警惕“咨询师金句味”“上帝视角全要素转述腔”“秒切嘻嘻哈哈捧哏”。
+
+## Harness 开发双轨门禁与项目专属技能路由（仅对本仓库生效）
+
+- **双轨绝对隔离**：确定性工程 Bug（消息丢包、时钟错乱、CoT 解析泄露、KV Cache 失效、日期跨天失真、睡眠脏状态）与随机行为/Prompt/动态上下文调优**严禁混在同一个提交里**。
+- **反小样本过拟合与反局部补丁**：严禁根据单次局部实测（如 1 次十几轮实验）以小见大直接定性角色能力或顺手写局部补丁；发现 RLHF/AI 味先查 Harness 架构、上下文叠印、Bookkeeper 脏写与采样参数，严禁改两步就甩锅模型。
+- **强制独立子 Agent 洁癖审查门禁**：凡修改 `mind_v3` / `world_v2` 的 Prompt、上下文组装、记忆检索或高风险状态机，提交前必须派发独立只读子 Agent 审查净 `git diff`（拥有 P0 一票否决权：驳回任何抄日志补丁词、语义/行为窄阈值与关键词正则、未经同意的记忆隐藏、碎片副脑或偷懒测试；注意区分确定性协议解析/安全校验与行为补丁）。
+- **盲审与功能打卡解耦**：人类感盲审只喂原始未剪辑对话原稿，严禁喂入工具/表情/引用触发次数清单把盲审异化成 QA 打卡机。
+- **本项目专属去抽象化技能（位于 `.agents/skills/`，仅对本仓库生效，对应场景按需加载）**：
+  - `girl-agent-architecture-design`：设计/重构核心架构、统一内心与具身边界、连续物理场、安全动态上下文、记忆三命运、代码考古与成本基线。
+  - `girl-agent-prompt-and-anti-rlhf`：修改 Prompt/语境、排查 RLHF 与语言恐怖谷、五难困境边界自检、全谱系情绪及多模态/Dashboard 质感。
+  - `girl-agent-research-and-eval`：学术/SOTA 调研映射、施工前发散、真实链路长程实测与去清单化盲审。
+  - `girl-agent-harness-governance`：双轨变更门禁、独立洁癖 Diff 审查流程、多子 Agent 协作与线上安全红线。
+
 
