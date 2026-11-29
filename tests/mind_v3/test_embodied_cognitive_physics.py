@@ -39,6 +39,7 @@ from companion_daemon.mind_v3.models import (
     EmbodiedState,
     LivingNotebook,
     MindAction,
+    ScheduledWake,
 )
 from companion_daemon.mind_v3.outreach_governor import OutreachGovernor
 from companion_daemon.mind_v3.runtime import MindV3Runtime
@@ -53,8 +54,8 @@ from companion_daemon.mind_v3.world_engine import (
 from companion_daemon.onebot_adapter import OneBotReplyTarget
 
 
-def _cst(year: int, month: int, day: int, hour: int, minute: int = 0) -> datetime:
-    return datetime(year, month, day, hour, minute, tzinfo=SHANGHAI_TZ)
+def _cst(year: int, month: int, day: int, hour: int, minute: int = 0, second: int = 0) -> datetime:
+    return datetime(year, month, day, hour, minute, second, tzinfo=SHANGHAI_TZ)
 
 
 def _make_config(tmp_path: Path | None = None) -> MindV3Config:
@@ -1218,4 +1219,99 @@ async def test_72h_universal_infra_fixes_unread_burst_clock_date_anchor_cot_and_
     assert "半湿" not in woke_e.appearance
     assert woke_e.appearance == EmbodiedState().appearance
     assert "sleep_started_at" not in we_sleep._load_meta()
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_track_a_due_wakes_fractional_seconds_and_world_engine_raw_entity_grounding(tmp_path: Path) -> None:
+    """Locks two pure Track-A deterministic engineering fixes:
+    1) `store.due_wakes(now)` parses datetimes instead of raw ISO string comparison so fractional-second
+       `due_at` timestamps (e.g. from float typing cadence delays) NEVER fail `due_at <= now` at the same second;
+    2) `WorldEngine` reads un-faded raw historical records from SQLite when grounding external world actions
+       (so the physical world preserves true past entity names like `白雾` instead of fabricating new names,
+       while `MindCore` / `MemoryRiver` keeps 100% authentic subjective FTT fading!).
+    """
+    store = MindV3Store(tmp_path / "track_a_infra.sqlite")
+    cfg = _make_config(tmp_path)
+    mem = MemoryRiver(cfg, store)
+
+    # 1) Fractional-second `due_at` MUST be returned when `due_at <= now` (and NOT when `due_at > now`!)
+    t_exact = _cst(2026, 11, 27, 15, 52, 20)
+    t_frac_before = t_exact - timedelta(milliseconds=150)  # 15:52:19.850000+08:00
+    t_frac_same_sec_after = t_exact + timedelta(milliseconds=370)  # 15:52:20.370000+08:00
+    # Critically: t_exact_with_micros == t_exact (000000 vs no micros) & t_frac_equal_before
+    store.schedule_wake(
+        ScheduledWake(
+            wake_id="w-before",
+            kind="short_continue",
+            due_at=t_frac_before,
+            note="先到",
+            messages=[],
+            created_after_msg_id=1,
+            status="pending",
+        )
+    )
+    store.schedule_wake(
+        ScheduledWake(
+            wake_id="w-exact-frac",
+            kind="short_continue",
+            due_at=t_exact + timedelta(microseconds=500000),
+            note="半秒后",
+            messages=[],
+            created_after_msg_id=1,
+            status="pending",
+        )
+    )
+    store.schedule_wake(
+        ScheduledWake(
+            wake_id="w-after",
+            kind="short_continue",
+            due_at=t_frac_same_sec_after + timedelta(seconds=2),
+            note="未到",
+            messages=[],
+            created_after_msg_id=1,
+            status="pending",
+        )
+    )
+    # Query at 15:52:20.500000 -> both w-before and w-exact-frac are due, w-after is NOT!
+    due1 = store.due_wakes(t_exact + timedelta(microseconds=500000))
+    assert [w.wake_id for w in due1] == ["w-before", "w-exact-frac"]
+    # Query at 15:52:21 (no microseconds!) -> previously `.500000+08:00 <= +08:00` failed on same second;
+    # at 15:52:20.500000 <= 15:52:21 -> strictly due and sorted chronologically!
+    due2 = store.due_wakes(t_exact + timedelta(seconds=1))
+    assert [w.wake_id for w in due2] == ["w-before", "w-exact-frac"]
+    # Same-second guard: 15:52:20.500000 MUST NOT fire at 15:52:20.000000!
+    due0 = store.due_wakes(t_exact)
+    assert [w.wake_id for w in due0] == ["w-before"]
+
+    # 2) WorldEngine objective reality sees un-faded raw entity `白雾`, while MemoryRiver FTT still fades it!
+    cafe = await mem.add_episodic(
+        kind="episodic_chat",
+        text=(
+            "那天晚上聊起华师大周边几家网红咖啡馆和老食堂各种踩雷的奇葩经历，他说自己上次陪同学冒着小雨绕着校园东门外头逛了整整两大圈，"
+            "连着踩了好几个又贵又难喝的坑，最后吐槽说以后再也不去东门拐角那家叫「白雾」的冰美式店了。"
+        ),
+        occurred_at=_cst(2026, 11, 4, 19, 20),
+        known_by={"self", "user"},
+        embed=False,
+    )
+    # Confirm subjective FTT STILL fades `白雾` for MindCore (zero compromise to subjective forgetting!)
+    faded = mem.format_with_fading(cafe, _cst(2026, 11, 28, 13, 30))
+    assert "白雾" not in faded
+
+    # Confirm WorldEngine prompt builder grounds objective reality with the raw un-faded `白雾` record!
+    we = WorldEngine(cfg, store, _StubPlainLLM())
+    store.save_kv("pending_life_intention", "出门去东门那排咖啡馆看看上次吐槽那家招牌", at=_cst(2026, 11, 28, 12, 0))
+    we_prompt = we._build_world_step_user_prompt(
+        _cst(2026, 11, 28, 13, 30),
+        just_woke_up=False,
+        slept_hours=None,
+        elapsed_hours=2.0,
+        prev_location="宿舍",
+        prev_activity="休息",
+        needs_daily_outfit=False,
+        texture_seed=None,
+    )
+    assert "客观历史事实底账" in we_prompt
+    assert "白雾" in we_prompt
     store.close()

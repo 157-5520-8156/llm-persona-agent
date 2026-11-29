@@ -1468,8 +1468,82 @@ class WorldEngine:
             sections.append("\n【聊天后待世界承接/核对的事项】")
             for item in pending:
                 sections.append(f"- {item}")
+
+        # Objective physical-world grounding against un-faded historical records in SQLite:
+        # Keeps external reality entity names/facts consistent (e.g. a previously visited shop's real name)
+        # while the character's subjective MindCore retains 100% authentic FTT memory fading!
+        grounding_hints: list[str] = []
+        if pending_intent:
+            grounding_hints.append(pending_intent)
+        grounding_hints.extend(pending)
+        for cm in self.store.recent_messages(6):
+            if not (cm.recalled and not cm.seen_before_recall) and (cm.text or "").strip():
+                grounding_hints.append(cm.text.strip()[:90])
+        raw_grounding = self._lookup_raw_grounding_facts(grounding_hints, limit=3)
+        if raw_grounding:
+            sections.append(
+                "\n【客观历史事实底账（只读校对：若本拍承接行动意图或核实过往提过的店铺/人物/物件，"
+                "客观现实里的名称与事实必须与此一致，严禁另起新名篡改历史）】"
+            )
+            for rf in raw_grounding:
+                sections.append(f"- {rf}")
+
         sections.append("\n请基于以上客观现实，推进这一刻的独立世界状态，返回严格 JSON。")
         return "\n".join(sections)
+
+    def _lookup_raw_grounding_facts(self, hints: list[str], *, limit: int = 3) -> list[str]:
+        """Deterministically retrieve un-faded raw historical records matching world-step cues."""
+        if not hints or not hasattr(self.store, "all_active_memories"):
+            return []
+        blob = " ".join(str(h or "").strip() for h in hints if str(h or "").strip())
+        if len(blob) < 4:
+            return []
+        clean_q = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", blob)
+        if len(clean_q) < 4:
+            return []
+        # Strip ultra-common Chinese particles before bigram matching so shared content nouns drive hits
+        _stop = frozenset("的了着过吧呢嘛呀啊哦嗯哈就都也还又在把被让给和与跟我你他她它这那")
+        q_chars = "".join(ch for ch in clean_q if ch not in _stop)
+        if len(q_chars) < 2:
+            return []
+        q_bi = {q_chars[i : i + 2] for i in range(len(q_chars) - 1)}
+        if not q_bi:
+            return []
+
+        scored: list[tuple[int, float, str]] = []
+        try:
+            records = self.store.all_active_memories(limit=250)
+        except Exception:
+            return []
+        for rec in records:
+            if getattr(rec, "kind", "") == "semantic_repertoire":
+                continue
+            raw_txt = str(getattr(rec, "text", "") or "").strip()
+            if len(raw_txt) < 8:
+                continue
+            r_clean = "".join(
+                ch for ch in re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", raw_txt) if ch not in _stop
+            )
+            if len(r_clean) < 2:
+                continue
+            r_bi = {r_clean[i : i + 2] for i in range(len(r_clean) - 1)}
+            shared = len(q_bi & r_bi)
+            if shared >= 2:
+                occ = to_shanghai(getattr(rec, "occurred_at", None))
+                ts = occ.timestamp() if occ is not None else 0.0
+                stamp = occ.strftime("%m-%d") if occ is not None else ""
+                body = raw_txt if len(raw_txt) <= 180 else (raw_txt[:179] + "…")
+                scored.append((shared, ts, f"[{stamp}] {body}" if stamp else body))
+        scored.sort(key=lambda item: (-item[0], -item[1]))
+        out: list[str] = []
+        seen: set[str] = set()
+        for _, _, line in scored:
+            if line not in seen:
+                seen.add(line)
+                out.append(line)
+            if len(out) >= limit:
+                break
+        return out
 
     def _apply_npc_updates(self, raw_updates: Any, *, local: datetime) -> None:
         if isinstance(raw_updates, dict):

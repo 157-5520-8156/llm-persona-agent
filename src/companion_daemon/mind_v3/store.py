@@ -644,23 +644,31 @@ class MindV3Store:
             )
 
     def due_wakes(self, now: datetime) -> list[ScheduledWake]:
+        """Return pending wakes whose parsed due_at <= now (avoids ISO fractional-second string compare bugs)."""
+        now_cst = (to_shanghai(now) or now_shanghai()).astimezone(SHANGHAI_TZ)
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM scheduled_wakes WHERE status='pending' AND due_at <= ? ORDER BY due_at ASC",
-                (now.astimezone(SHANGHAI_TZ).isoformat(),),
+                "SELECT * FROM scheduled_wakes WHERE status='pending'"
             ).fetchall()
-        return [
-            ScheduledWake(
-                wake_id=str(r["wake_id"]),
-                kind=str(r["kind"]),
-                due_at=to_shanghai(r["due_at"]) or now,
-                note=str(r["note"]),
-                messages=list(json.loads(r["messages_json"] or "[]")),
-                created_after_msg_id=int(r["created_after_msg_id"]),
-                status=str(r["status"]),
-            )
-            for r in rows
-        ]
+        due: list[ScheduledWake] = []
+        for r in rows:
+            dt = to_shanghai(r["due_at"])
+            if dt is None:
+                continue
+            if dt.astimezone(SHANGHAI_TZ) <= now_cst:
+                due.append(
+                    ScheduledWake(
+                        wake_id=str(r["wake_id"]),
+                        kind=str(r["kind"]),
+                        due_at=dt.astimezone(SHANGHAI_TZ),
+                        note=str(r["note"]),
+                        messages=list(json.loads(r["messages_json"] or "[]")),
+                        created_after_msg_id=int(r["created_after_msg_id"]),
+                        status=str(r["status"]),
+                    )
+                )
+        due.sort(key=lambda w: w.due_at)
+        return due
 
     def pending_wakes(self) -> list[ScheduledWake]:
         with self._lock:
