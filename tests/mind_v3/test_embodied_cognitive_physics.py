@@ -40,6 +40,7 @@ from companion_daemon.mind_v3.models import (
     LivingNotebook,
     MindAction,
     ScheduledWake,
+    WorldEvent,
 )
 from companion_daemon.mind_v3.outreach_governor import OutreachGovernor
 from companion_daemon.mind_v3.runtime import MindV3Runtime
@@ -2802,5 +2803,122 @@ async def test_track_a_wave4_no_self_citation_recall_loop_and_time_bounded_30m_d
         assert ok_dangling is True and act_dangling.inner_thought == "" and act_dangling.messages == ["哈哈确实"]
         act_dangling2, _ = parse_plain_tag_action("<想><</想>\n<说>\n嗯\n</说>")
         assert act_dangling2.inner_thought == "" and act_dangling2.messages == ["嗯"]
+    finally:
+        await rt.aclose()
+
+
+@pytest.mark.asyncio
+async def test_track_a_wave5_sleep_location_reset_stale_intention_quarantine_and_ambient_voiced_dedup(
+    tmp_path: Path,
+) -> None:
+    """Locks Track A Wave-5 deterministic world/state fixes (and reverse boundaries):
+    1) `reset_affect_on_sleep()` resets yesterday's public venue (library/canteen) back to dorm
+       (or Jiaxing home during winter/summer break), while preserving an existing home location;
+    2) `apply_self_intention()` after >=1h stale gap with a non-moving intention NEVER resurrects
+       a stale public venue in `render_present_world()`;
+    3) `render_present_world(..., compact_inbound=True)` deduplicates already-voiced (<=30m)
+       non-causal `ambient` traces while preserving unvoiced `ambient`, `causal` events, and
+       user-probed `ambient` events!
+    """
+    cfg = _make_config(tmp_path)
+    llm = _StubPlainLLM()
+    target = _FakeReplyTarget()
+    rt = MindV3Runtime(config=cfg, llm=llm, reply_target_factory=lambda: target, pacing_enabled=False)
+    try:
+        # 1a) Friday afternoon library -> Saturday morning wake resets location to dorm (no library teleport!)
+        t_fri = _cst(2026, 11, 27, 14, 30)
+        t_sat_wake = _cst(2026, 11, 28, 8, 40)
+        rt.world.save_embodied(
+            EmbodiedState(
+                location="华东师大闵行校区图书馆三楼",
+                current_activity="整理期刊笔记",
+                co_presence="旁边有几个自习同学",
+                asleep=False,
+                updated_at=t_fri,
+            )
+        )
+        woke = rt.world.reset_affect_on_sleep(now=t_sat_wake, slept_hours=7.5)
+        assert "图书馆" not in woke.location and "宿舍" in woke.location
+        assert "期刊笔记" not in woke.current_activity
+        assert woke.co_presence == ""
+
+        # 1b) Winter-break Jiaxing base -> wakes in Jiaxing bedroom, NOT Shanghai dorm!
+        t_winter = _cst(2027, 1, 25, 9, 0)
+        rt.store.save_kv(
+            "macro_life_horizon",
+            {"current_base_note": "浙江嘉兴老街家里与父母小书店（寒假返乡）"},
+            at=t_winter,
+        )
+        rt.world.save_embodied(
+            EmbodiedState(location="老街书店柜台后", current_activity="盘货", asleep=False, updated_at=t_winter - timedelta(hours=12))
+        )
+        woke_jx = rt.world.reset_affect_on_sleep(now=t_winter, slept_hours=8.0)
+        assert "嘉兴" in woke_jx.location
+
+        # 2) Non-moving intention after >=1h stale gap must NEVER resurrect a stale public venue!
+        t_pub = _cst(2026, 11, 28, 13, 0)
+        t_later = _cst(2026, 11, 28, 15, 30)
+        rt.world.save_embodied(
+            EmbodiedState(
+                location="华东师大闵行校区图书馆三楼",
+                current_activity="翻资料",
+                asleep=False,
+                updated_at=t_pub,
+            )
+        )
+        rt.world.apply_self_intention("把刚收到的消息看一眼", now=t_later)
+        wb_after = rt.world.render_present_world(t_later + timedelta(minutes=5), compact_inbound=True)
+        assert "图书馆三楼" not in wb_after
+        assert "此刻活动：把刚收到的消息看一眼" in wb_after
+
+        # 3) Compact inbound dedups voiced <=30m ambient trace while keeping unvoiced/causal/probed!
+        t_now = _cst(2026, 11, 28, 15, 37)
+        rt.world.save_embodied(
+            EmbodiedState(location="华东师大宿舍", current_activity="准备出门", asleep=False, updated_at=t_now - timedelta(minutes=20))
+        )
+        rt.world.add_event(
+            WorldEvent(
+                event_id="ev-amb-voiced",
+                occurred_at=t_now - timedelta(minutes=35),
+                summary=(
+                    "她在宿舍桌上看到周祺留的便条，说这周末实习要加班、晚上不回来吃饭，"
+                    "顺手把两人上周说好要去的那家云南菜推到了下周。她回了句行，"
+                    "然后把出门的目的地从市区书店改成了学校附近——单程去市区太赶，不如在校园周边转转。"
+                ),
+                causal_weight="ambient",
+            )
+        )
+        rt.world.add_event(
+            WorldEvent(
+                event_id="ev-amb-unvoiced",
+                occurred_at=t_now - timedelta(minutes=25),
+                summary="阳台上晒的围巾被下午的风吹落在了椅子上",
+                causal_weight="ambient",
+            )
+        )
+        rt.world.add_event(
+            WorldEvent(
+                event_id="ev-causal-keep",
+                occurred_at=t_now - timedelta(minutes=15),
+                summary="收到社团学姐发来消息说下周展签印刷厂临时改了交稿时间",
+                causal_weight="causal",
+            )
+        )
+        rt.store.add_message(
+            ChatMessage(
+                id=None,
+                speaker="self",
+                text="我刚也准备出门，三点多去市区有点晚，就学校附近随便转转吧",
+                at=t_now - timedelta(minutes=5),
+            )
+        )
+        wb_dedup = rt.world.render_present_world(t_now, compact_inbound=True, query_hint="操场打球的人脱外套了")
+        assert "市区书店改成了学校附近" not in wb_dedup
+        assert "校园周边转转" not in wb_dedup
+        assert "晒的围巾" in wb_dedup
+        assert "展签印刷厂" in wb_dedup
+        # Reverse boundary: when user explicitly probes the voiced ambient event, it STILL renders!
+        wb_probed = rt.world.render_present_world(t_now, compact_inbound=True, query_hint="你去市区还是学校附近转转")
+        assert "市区书店改成了学校附近" in wb_probed
     finally:
         await rt.aclose()

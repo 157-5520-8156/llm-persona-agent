@@ -830,7 +830,22 @@ class WorldEngine:
         )
         e.activity_absorption = 0.18
         e.physical_friction = ""
-        # Reset ephemeral overnight appearance (e.g. wet hair after last night's shower) on wake!
+        # Reset ephemeral overnight venue/activity/appearance on wake so yesterday's library/canteen
+        # never lingers as a zombie location after sleeping!
+        _HOME_LOC_MARKERS = ("宿舍", "寝室", "卧室", "家里", "床", "老家")
+        cur_loc = str(e.location or "").strip()
+        if not any(m in cur_loc for m in _HOME_LOC_MARKERS):
+            horizon = self.load_macro_horizon()
+            base_note = str(horizon.get("current_base_note") or "").strip()
+            stage_str = str(compute_biographical_stage(local).get("life_stage") or "")
+            if any(k in base_note for k in ("嘉兴", "老家", "返乡")) or (
+                not base_note and any(k in stage_str for k in ("嘉兴", "寒假", "暑假"))
+            ):
+                e.location = "浙江嘉兴老家卧室"
+            else:
+                e.location = EmbodiedState().location
+        e.current_activity = "刚睡醒，还在屋里缓着"
+        e.co_presence = ""
         e.appearance = EmbodiedState().appearance
         e.physical_feel = (
             "刚睡醒，精神还不错" if e.slept_well else "睡得有点短，还有点犯困"
@@ -912,12 +927,13 @@ class WorldEngine:
                 and (local - embodied.updated_at.astimezone(SHANGHAI_TZ)).total_seconds() >= 3600.0
             )
             moving_keywords = (
-                "回寝室", "回宿舍", "去图书馆", "去食堂", "出门", "回学校",
-                "去教室", "去便利店", "去超市", "去洗澡", "洗漱", "在路上",
+                "回寝室", "回宿舍", "去图书馆", "去食堂", "出门", "出去", "下楼",
+                "回学校", "去教室", "去便利店", "去超市", "去洗澡", "洗漱", "在路上",
+                "去操场", "去河边",
             )
             is_moving = any(k in clean for k in moving_keywords)
             if prev_stale or is_moving:
-                # Never stamp a brand-new `updated_at` onto stale 2-hour-old co_presence / friction!
+                # Never stamp a brand-new `updated_at` onto stale 1h+ co_presence / friction / public venue!
                 embodied.co_presence = ""
                 embodied.physical_friction = ""
                 if prev_stale:
@@ -930,6 +946,11 @@ class WorldEngine:
                     embodied.location = "华东师大闵行校区·食堂"
                 elif is_moving:
                     embodied.location = "华东师大闵行校区·校园途中"
+                elif prev_stale:
+                    # Non-moving intention after >=1h stale gap must NEVER resurrect a stale public venue!
+                    _HOME_LOC_MARKERS = ("宿舍", "寝室", "卧室", "家里", "床", "老家")
+                    if not any(m in str(embodied.location or "") for m in _HOME_LOC_MARKERS):
+                        embodied.location = ""
                 if any(k in clean for k in ("去洗澡", "洗漱")):
                     embodied.activity_absorption = 0.78
                 elif is_moving:
@@ -2199,7 +2220,12 @@ class WorldEngine:
             else:
                 appearance_row = f"外观与体感：{e.appearance}{somatic_suffix}（{status_clause}）"
         else:
-            loc_act_line = f"地点与活动：{e.location}｜{e.current_activity}"
+            loc_str = (e.location or "").strip()
+            loc_act_line = (
+                f"地点与活动：{loc_str}｜{e.current_activity}"
+                if loc_str
+                else f"此刻活动：{e.current_activity}"
+            )
             env_line = f"{weather_display}；{e.co_presence}" if e.co_presence else weather_display
             feel_text = (e.physical_feel or "").strip()
             if somatic_note and somatic_note not in feel_text:
@@ -2287,6 +2313,95 @@ class WorldEngine:
         raw_recent_ids = {ev.event_id for ev in events}
         ambient_bg_events: list[WorldEvent] = []
         if compact_inbound:
+            # Single-point projection for non-causal ambient traces: if Celia ALREADY voiced a
+            # routine ambient event in visible recent chat (<=30 min), don't echo it verbatim again
+            # in `今日日常足迹：` (NEVER hides `causal` events or anything probed by `query_hint`!).
+            _AMBIENT_STOP_BI = frozenset(
+                {
+                    "今天", "明天", "昨天", "现在", "刚才", "刚刚", "一下", "一点", "一个", "一些",
+                    "觉得", "有点", "然后", "其实", "已经", "还是", "应该", "就是", "不是", "没有",
+                    "这么", "那么", "这个", "那个", "所以", "但是", "不过", "虽然", "因为", "如果",
+                    "或者", "而且", "可以", "可能", "大概", "感觉", "时候", "东西", "自己", "什么",
+                    "怎么", "这样", "那样", "比较", "挺好", "还好", "确实", "真的", "准备", "打算",
+                }
+            )
+            recent_self_turns: list[set[str]] = []
+            if hasattr(self.store, "recent_messages"):
+                cur_turn_at: datetime | None = None
+                cur_turn_bi: set[str] = set()
+                for m in self.store.recent_messages(limit=24):
+                    if getattr(m, "speaker", "") != "self":
+                        continue
+                    if getattr(m, "recalled", False) and not getattr(m, "seen_before_recall", False):
+                        continue
+                    m_at = to_shanghai(getattr(m, "at", None))
+                    if m_at is not None and not (0.0 <= (local - m_at).total_seconds() <= 1800.0):
+                        continue
+                    m_chars = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", str(getattr(m, "text", "") or ""))
+                    if len(m_chars) < 2:
+                        continue
+                    m_bi = {
+                        m_chars[i : i + 2]
+                        for i in range(len(m_chars) - 1)
+                        if m_chars[i : i + 2] not in _AMBIENT_STOP_BI
+                    }
+                    if not m_bi:
+                        continue
+                    if (
+                        cur_turn_at is not None
+                        and m_at is not None
+                        and abs((m_at - cur_turn_at).total_seconds()) <= 120.0
+                    ):
+                        cur_turn_bi.update(m_bi)
+                    else:
+                        if cur_turn_bi:
+                            recent_self_turns.append(cur_turn_bi)
+                        cur_turn_at = m_at
+                        cur_turn_bi = set(m_bi)
+                if cur_turn_bi:
+                    recent_self_turns.append(cur_turn_bi)
+
+            def _ambient_already_voiced(ev_obj: WorldEvent) -> bool:
+                if not recent_self_turns:
+                    return False
+                raw_sum = str(ev_obj.summary or "")
+                s_chars = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", raw_sum)
+                if len(s_chars) < 6:
+                    return False
+                ev_bi = {
+                    s_chars[i : i + 2]
+                    for i in range(len(s_chars) - 1)
+                    if s_chars[i : i + 2] not in _AMBIENT_STOP_BI
+                }
+                if not ev_bi:
+                    return False
+                clauses = [
+                    re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", part)
+                    for part in re.split(r"[。！？；，,、—\-]+", raw_sum)
+                ]
+                clause_bis = [
+                    {
+                        c[i : i + 2]
+                        for i in range(len(c) - 1)
+                        if c[i : i + 2] not in _AMBIENT_STOP_BI
+                    }
+                    for c in clauses
+                    if len(c) >= 6
+                ]
+                for turn_bi in recent_self_turns:
+                    shared = len(ev_bi & turn_bi)
+                    if shared >= 6:
+                        return True
+                    if shared >= 5 and (shared / len(ev_bi)) >= 0.40:
+                        return True
+                    for c_bi in clause_bis:
+                        if not c_bi:
+                            continue
+                        c_shared = len(c_bi & turn_bi)
+                        if c_shared >= 4 and (c_shared / len(c_bi)) >= 0.45:
+                            return True
+                return False
+
             foreground_events: list[WorldEvent] = []
             for ev in events:
                 is_ix = str(ev.event_id or "").startswith("we:ix:")
@@ -2295,7 +2410,10 @@ class WorldEngine:
                     continue
                 if ev.causal_weight == "causal" or is_ix or probed:
                     foreground_events.append(ev)
-                elif ev.occurred_at.astimezone(SHANGHAI_TZ).date() == local.date():
+                elif (
+                    ev.occurred_at.astimezone(SHANGHAI_TZ).date() == local.date()
+                    and not _ambient_already_voiced(ev)
+                ):
                     ambient_bg_events.append(ev)
             events = foreground_events[-2:]
             ambient_bg_events = ambient_bg_events[-2:]

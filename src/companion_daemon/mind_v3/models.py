@@ -134,8 +134,9 @@ class EmbodiedState:
 
         asleep_flag = bool(data.get("asleep", False))
         default_abs = 1.0 if asleep_flag else 0.10
+        raw_loc = data.get("location")
         return cls(
-            location=str(data.get("location") or "华东师大宿舍"),
+            location=str(raw_loc) if raw_loc is not None else "华东师大宿舍",
             current_activity=str(data.get("current_activity") or "空闲休息"),
             physical_friction=str(data.get("physical_friction") or ""),
             appearance=str(data.get("appearance") or "穿干净舒服的日常卫衣"),
