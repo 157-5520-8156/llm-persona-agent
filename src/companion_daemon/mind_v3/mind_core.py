@@ -1316,6 +1316,7 @@ class MindCore:
         now_cst: datetime | None,
         max_step_gap_min: float = 25.0,
         max_total_age_min: float = 60.0,
+        speaker_filter: str | None = None,
     ) -> list[tuple[datetime, str]]:
         """Walk backwards through an uninterrupted conversation session chain.
 
@@ -1343,6 +1344,8 @@ class MindCore:
             if total_age_min > max_total_age_min or step_gap_min > max_step_gap_min:
                 break
             prev_anchor_dt = min(prev_anchor_dt, msg_at)
+            if speaker_filter and str(getattr(msg, "speaker", "") or "") != speaker_filter:
+                continue
             txt = str(getattr(msg, "text", "") or "").strip()
             if not txt or len(txt) < 5 or _LOW_INFO_RE.match(txt):
                 continue
@@ -1409,11 +1412,20 @@ class MindCore:
                     return " ".join(parts_f).strip()[:360]
             return base_q[:160]
 
-        # Collect chronological substantive prior turns within the active continuous session chain
+        # Collect chronological substantive prior turns within the active continuous session chain.
+        # When the incoming user message ALREADY carries real substance (`len >= 12`), inherit ONLY
+        # prior `speaker == "user"` turns so Celia's own previous bubbles/anecdotes never create a
+        # self-citation prehistory feedback loop; short pronoun follow-ups (`< 12`, e.g. "那后来呢？")
+        # still keep the full bilateral chain so she remembers her own story anchor!
         substantive_tail: list[str] = []
         want_three = base_is_low_info or len(base_q) < 16
         if recent_qq_messages is not None and now_cst is not None:
-            chain = self._collect_active_chat_chain(recent_qq_messages, now_cst=now_cst)
+            user_only_chain = bool(is_inbound and len(base_q) >= 12)
+            chain = self._collect_active_chat_chain(
+                recent_qq_messages,
+                now_cst=now_cst,
+                speaker_filter="user" if user_only_chain else None,
+            )
             filtered_chain: list[str] = []
             for _, txt in chain:
                 if txt == base_q or txt in base_lines or (base_q and txt in base_q):
@@ -2277,7 +2289,7 @@ class MindCore:
         deferred_ids = set() if is_inbound else _deferred_sensory_msg_ids(self.store)
         recent_qq_msgs = [
             m
-            for m in self.store.recent_messages(limit=24)
+            for m in self.store.recent_messages(limit=40)
             if m.modality in {"text", "voice"}
             and not (m.recalled and not m.seen_before_recall)
             and not (m.id is not None and m.id in deferred_ids)
@@ -2298,11 +2310,12 @@ class MindCore:
             recent_qq_texts=recent_qq_visible[-12:],
             extra_covered_texts=world_event_bullets,
         )
-        # Asymmetric voiced-self check (<=30 min across recent self bubbles) so already-spoken
-        # solitary reflections & inner thoughts stop repeating verbatim while unspoken secrets stay intact!
+        # Time-bounded voiced-self check (<=30 min across up to 40 recent bubbles, never evicted
+        # mid-session by multi-bubble exchanges!) so already-spoken solitary reflections & inner
+        # thoughts stop resurrecting while unspoken secrets stay intact!
         recent_voiced_self = [
             m.text
-            for m in recent_qq_msgs[-12:]
+            for m in recent_qq_msgs
             if getattr(m, "speaker", "") == "self"
             and (
                 (m_at := to_shanghai(getattr(m, "at", None))) is None
@@ -2589,14 +2602,13 @@ class MindCore:
             recent_self_union_bi: set[str] = set()
             recent_vis_pool: list[tuple[str, set[str]]] = []
             recent_vis_union_bi: set[str] = set()
-            tail_16 = recent_qq_msgs[-16:]
-            tail_8_start = max(0, len(tail_16) - 8)
-            for idx_m, m in enumerate(tail_16):
+            tail_8_start = max(0, len(recent_qq_msgs) - 8)
+            for idx_m, m in enumerate(recent_qq_msgs):
                 m_speaker = getattr(m, "speaker", "")
                 if m_speaker not in {"self", "user"}:
                     continue
                 m_at = to_shanghai(getattr(m, "at", None))
-                if m_at is not None and (now_cst - m_at).total_seconds() > 1800.0:
+                if m_at is not None and not (0.0 <= (now_cst - m_at).total_seconds() <= 1800.0):
                     continue
                 st_m = _strip_prompt_line_tags(m.text)
                 if len(st_m) >= 6:
@@ -2624,7 +2636,7 @@ class MindCore:
                 union_bi = recent_vis_union_bi if is_shared else recent_self_union_bi
                 if union_bi:
                     shared_bi = len(body_bi & union_bi)
-                    if shared_bi >= 6 and (shared_bi / len(body_bi)) >= 0.45:
+                    if shared_bi >= 6 and (shared_bi / len(body_bi)) >= 0.38:
                         return True
                 return False
 

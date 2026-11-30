@@ -2615,3 +2615,108 @@ async def test_track_b_wave3_terminal_recency_direction_b_and_silence_gap_guards
         assert all("冬天出门散步太冷" not in s for s in sems_now)
     finally:
         await rt.aclose()
+
+
+@pytest.mark.asyncio
+async def test_track_a_wave4_no_self_citation_recall_loop_and_time_bounded_30m_dedup(tmp_path: Path) -> None:
+    """Locks Track A Wave-4 deterministic fixes:
+    1) Substantive inbound user messages (`len >= 12`) inherit ONLY prior `speaker == "user"` turns in
+       `_build_multicue_recall_query`, preventing Celia's own prior anecdotes/long bubbles from creating
+       a self-citation prehistory feedback loop; short pronoun follow-ups (`< 12`, e.g. `"那后来呢？"`)
+       still inherit the full bilateral chain!
+    2) Time-bounded `<=30m` voiced-self & bilateral visible windows scan up to 40 recent bubbles (never
+       resurrecting already-spoken solitary residue or `semantic_repertoire` after 16+ bubbles in 15m!).
+    """
+    cfg = _make_config(tmp_path)
+    llm = _StubPlainLLM()
+    target = _FakeReplyTarget()
+    rt = MindV3Runtime(config=cfg, llm=llm, reply_target_factory=lambda: target, pacing_enabled=False)
+    try:
+        t0 = _cst(2026, 11, 28, 22, 0)
+        msgs = [
+            ChatMessage(id=1, speaker="user", text="今晚准备奖励自己吃顿好的", at=t0 - timedelta(minutes=8)),
+            ChatMessage(
+                id=2,
+                speaker="self",
+                text="老葱油拌面铺老板娘都记得我不要青葱只要油汁加辣酱油，别像我上次把两点打成凌晨两点",
+                at=t0 - timedelta(minutes=6),
+            ),
+        ]
+        # Substantive incoming user turn (>=12c) must NOT inherit Celia's self anecdote!
+        q_subst = rt.mind._build_multicue_recall_query(
+            query_hint="你今晚打算吃啥呀顺便问下咖啡馆名",
+            recent_qq_texts=[m.text for m in msgs],
+            world_block="",
+            is_inbound=True,
+            recent_qq_messages=msgs,
+            now_cst=t0,
+        )
+        assert "老葱油拌面" not in q_subst and "凌晨两点" not in q_subst
+        assert "奖励自己吃顿好的" in q_subst
+
+        # Short pronoun follow-up (<12c) STILL inherits Celia's story anchor cleanly!
+        q_short = rt.mind._build_multicue_recall_query(
+            query_hint="那后来呢？",
+            recent_qq_texts=[m.text for m in msgs],
+            world_block="",
+            is_inbound=True,
+            recent_qq_messages=msgs,
+            now_cst=t0,
+        )
+        assert "老葱油拌面" in q_short
+
+        # 2) Time-bounded <=30m scan across 20+ bubbles prevents solitary residue & semantic_repertoire resurrection!
+        rt.store.save_kv(
+            "solitary_reflections",
+            [
+                {
+                    "at": (t0 - timedelta(minutes=25)).isoformat(),
+                    "thought": "食堂后排那桌聊逻辑闭环真好笑，低头看自己论文全是没接上的段落",
+                }
+            ],
+            at=t0 - timedelta(minutes=25),
+        )
+        rt.store.add_message(
+            ChatMessage(
+                id=None,
+                speaker="self",
+                text="刚才在食堂听见后面吐槽逻辑闭环，低头看自己论文全是没接上的段落",
+                at=t0 - timedelta(minutes=18),
+            )
+        )
+        await rt.memory.add_semantic_repertoire(
+            takeaway="看似把未来目录先摆出来了其实里头有没有写满外人看不出来",
+            occurred_at=t0 - timedelta(minutes=16),
+            origin_hint="刚才聊起身边人进度",
+            known_by={"self", "user"},
+            embed=False,
+        )
+        rt.store.add_message(
+            ChatMessage(
+                id=None,
+                speaker="self",
+                text="身边人看起来有打算也只是把目录先摆出来了，里头有没有写满外人看不出来",
+                at=t0 - timedelta(minutes=15),
+            )
+        )
+        # Add 18 intervening bubbles within the last 12 minutes (> old `[-12:]/[-16:]` raw slice!)
+        for i in range(18):
+            rt.store.add_message(
+                ChatMessage(
+                    id=None,
+                    speaker="user" if i % 3 == 0 else "self",
+                    text=f"继续深聊第{i}句关于今晚烦心事和未来节奏的普通碎碎念",
+                    at=t0 - timedelta(minutes=12) + timedelta(seconds=i * 30),
+                )
+            )
+        sensory = await rt.mind._build_sensory_prompt(
+            now_cst=t0,
+            wakeup_kind="inbound_qq",
+            world_block="",
+            qq_feed_block="",
+            query_hint="感觉别人目录都摆出来了里头写满没写满外人看不出来",
+        )
+        assert "后排那桌聊逻辑闭环" not in sensory
+        assert "[之前聊着聊着一起想明白的看法/梗] 看似把未来目录先摆出来了" not in sensory
+    finally:
+        await rt.aclose()
