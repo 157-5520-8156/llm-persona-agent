@@ -1,5 +1,7 @@
 # Bare / Full 性能基线
 
+> ⚠️ 截至 2026-11-30：本文描述 World V2 时期设计，现行引擎为 Mind v3，仅作历史参考。
+
 ## 目的和边界
 
 `companion-eval-dialogue --baseline` 比较两条隔离的路径：

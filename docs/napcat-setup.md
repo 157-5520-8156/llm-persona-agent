@@ -1,5 +1,7 @@
 # NapCat QQ Small-Account Adapter
 
+> ℹ️ 截至 2026-11-30：本文 NapCat / OneBot 接入配置仍适用；现行生产默认通过 `.env` 中 `GIRL_AGENT_MIND_ENGINE=v3` 路由至 Mind v3，下文关于 `WORLD_V2_QQ_C2C_MODE` 的说明仅适用于 World V2 回退模式。
+
 NapCat is the QQ small-account route and an alternative to the official QQ bot
 adapter. It happens to use OneBot v11 internally, but it is not the generic
 OneBot route. Run only one QQ adapter while testing a conversation, otherwise

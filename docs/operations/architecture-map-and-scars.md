@@ -1,6 +1,7 @@
 # Girl-Agent 1 页真源地图与血泪坑清单（Architecture Map & Scars）
 
 > 给所有接手本仓库的 Agent（Gemini / Claude / Codex）：**开工前先读完这一页**，避免反复忘记已有设计或重踩历史血坑。
+> 现行生产引擎由 `.env` 中 `GIRL_AGENT_MIND_ENGINE` 指定（截至 2026-11-30 为 `v3`，即 **Mind v3**，`src/companion_daemon/mind_v3/`）；**World V2**（`src/companion_daemon/world_v2/`）当前仅作为回退引擎及 20 年前史只读数据源（`data/companion.epoch2.sqlite`）。读历史条目时务必核对适用引擎，勿将 v2 局部机制直接套用到 v3。
 
 ---
 
@@ -15,59 +16,98 @@
 
 ## 二、血泪坑与不可动红线清单（Scars & Non-Negotiable Invariants）
 
-1. **`my_state` / `my_stance` 必须前置在 `messages` 之前（严禁调换顺序）**
-   - **原因**：前置 `my_state` 与 `my_stance` 撑起了角色的“表里空间”（先形成第一人称真实体感与水下分寸，再决定说不说、沉默、嘴硬或直说）。历史上调换顺序曾破坏表里一致与真实沉默决策。
-2. **严禁写静态 `speech_examples` 或 `style_rules` 话术脚本**
-   - **原因**：`configs/character.yaml` 保持 `speech_examples: []`、`style_rules: []`。静态示例即使写得与剧情无关，也会导致模型反复套用复读、语言坍缩。
-3. **严禁堆砌禁词表、正则改写或 `if/else` 行为规则**
-   - **原因**：否定指令会触发“粉红大象”反效果（越禁越说），且违背 `AGENTS.md` 角色自主原则；自愈与去重复必须用纯统计/注意力机制（如 `fuzzy_trace_hygiene.py`）。
-4. **保持 100% 模型无关的 Harness——不训定制 LoRA、不绑死冷门第三方采样代理**
-   - **原因**：新底座迭代很快，训练 LoRA 成本高且锁死单代权重，第三方代理易涨价且不稳。所有核心生命力机制（离线慢变量、统一两段一闪念、自愈语境、注意力衰减、外部感知原汁）必须在纯 Harness 层工作，换底座即可无缝继承。
+1. **`my_state` / `my_stance` 必须前置在 `messages` 之前（严禁调换顺序）** — **`[通用：v2 / v3]`**
+   - **原因**：v2 的 `my_state` / `my_stance` 与 v3 的 `<想>...</想>` 前置于 `<说>...</说>`（及 JSON 模式的 `inner_thought` 前置于 `messages`，见 `src/companion_daemon/mind_v3/mind_core.py:build_static_character_prefix`）撑起了角色的“表里空间”（先形成第一人称真实体感与水下分寸，再决定说不说、沉默、嘴硬或直说）。历史上调换顺序曾破坏表里一致与真实沉默决策。
+2. **严禁写静态 `speech_examples` 或 `style_rules` 话术脚本** — **`[通用：v2 / v3]`**
+   - **原因**：`configs/character.yaml` 保持 `speech_examples: []`、`style_rules: []`（v2 与 v3 共用）。静态示例即使写得与剧情无关，也会导致模型反复套用复读、语言坍缩。
+3. **严禁堆砌禁词表、正则改写或 `if/else` 行为规则** — **`[通用：v2 / v3]`**
+   - **原因**：否定指令会触发“粉红大象”反效果（越禁越说），且违背 `AGENTS.md` 角色自主原则；自愈与去重复必须用纯统计/注意力机制（v2 的 `fuzzy_trace_hygiene.py` 亦被 v3 的 `mind_core.py` 与 `channel_qq.py` 复用）。
+4. **保持 100% 模型无关的 Harness——不训定制文本 LoRA、不绑死冷门第三方采样代理** — **`[通用：v2 / v3]`**
+   - **原因**：新底座迭代很快，训练文本角色 LoRA 成本高且锁死单代权重，第三方代理易涨价且不稳。所有核心生命力机制必须在纯 Harness 层工作，换底座即可无缝继承（注：`Celia.safetensors` 为生图视觉身份 LoRA，不在此限）。
 5. **已证伪/已定边界的历史尝试（勿重复做功）**
-   - **单轮 36k JSON 改“原生多轮 `user/assistant` 聊天尾”**：已在 `deepseek-chat (T=1.05)` 上做过同条件 A/B 对照，虽可保持 `96.5%` KV 缓存，但未能消除 DeepSeek 权重层的三段式与修辞指纹，性价比极低，暂不重做输入流形大改。
-   - **跨家族轻模型 Best-of-N 盲选（GLM / 1.7B）**：增加端到端回复延迟与调用成本，且轻量裁判易偏好“安全平淡”回复，已否决。
-   - **DeepSeek `frequency_penalty` / `presence_penalty`**：官方 API 已明确废弃且忽略（no-op）；去重复依赖上下文侧 Fuzzy-Trace 自愈与 Pass 1 尾部采样指数。
-   - **跨模型“脑嘴分离” / `decoupled_replyer`（如弱上下文角色模型替主脑改写台词）**：碎片上下文破坏单一连续主体统一性，高博弈分寸与措辞不可拆分，且增加延迟与成本，已否决；坚持“单一完整连续主体”。
-   - **`style_memory.py` 自产自销句库（`enable_self_style_anchors`）**：1v1 私聊中将模型自身历史回复重新喂回上下文会形成自我 slop 回声室与串戏，已显式关闭（`enable_self_style_anchors=False`）。
-   - **`WORLD_V2_NL_FIRST_INBOUND_ENABLED`**：不仅旧版另拼 Pass 2 导致缓存崩塌，连**同前缀 `[sys, user, assistant, user]` 复用的 `nl_first`** 也已在真实 `epoch2` 9 轮同条件 A/B 中证伪——DeepSeek 上 Pass 2 仅命中 `41.6%–61.7%` KV 缓存（vs `slim4 + unified_pre_impulse` Pass 2 `98.8%–99.3%`），单轮成本高出 +123%（9 轮 `¥0.2287` vs `¥0.1024`），且在纯文本模式出现 Markdown 项目符号泄漏与更差控制力。`.env` 保持 `false`，主干专注 `slim4 + unified_pre_impulse`。
-   - **高温采样 `top_p=0.92` 中文长尾乱码坑**：实证对比 `top_p=0.92` / `0.85` / `0.78`（均在 `T=1.2`）确认乱码并非由 JSON 转义引起（纯文本 `nl_first` 同样 ~35% 乱码），而是 `T=1.2 + top_p=0.92` 尾部过宽所致；`llm.py` 在 `T > 1.05` 时收紧至 `top_p=0.78` 可在保留 `T=1.2` 活人高随机的同时把语义级乱词压至 `0%`。
-   - **`epistemic_prior_knowledge_mismatch` 过敏感误报坑**：旧版对包含内部虚词的 4-gram（如“钱的淀粉”）与纯第一人称自述/引号转述（“驿站”“胶片”“温柔”）无条件触发信息差提醒，导致角色频繁误判对方偷窥隐私；已改为剥离第三人称引号、禁止 3/4-gram 内部夹带虚词、要求分句级针对性探询才触发。
-   - **Pass 1 `tone_feel` RSA 语气判别槽位（已证伪）**：30 轮离线对照实验证明对常见公文/阴阳怪气 DeepSeek 原生可察觉（额外槽位冗余），而对底座自身默认腔调（如“这条我认”）同样盲视；有效方案是零成本纯统计个人写印偏移 `writeprint_v2`（`counterpart_rhythm_contrast.py`，捕捉平时极少打句号/常带语气词却突然句号收尾等微弱偏移，3/3 命中且 0/3 误报）。
-   - **模型自产文本跨视图 3× 复读放大与记忆层自毒（Channel 2 Snowball）**：旧版 `fuzzy_trace_hygiene.py` 仅防对话层表层字词复读，未拦住 `memory_consolidation` 高温（`1.05`）造生僻词与互动剧本、未拦住 `materials` / `core_life_atlas` / `inner_continuity_narrative` / `current_inner_moment` 4 层拷贝放大（贴脸区曾涨至 1,770 字）、未拦住对话层多泡拖尾与 `SettledBiographicalCoordinateContext` 漏传 `settled_at`。现已用四条硬铁律整类根治：① 单点投影（`enforce_single_place_slim4_hygiene` 去重、slim4 移除冗余 `inner_continuity_narrative`、`current_inner_moment` 限纯此刻切片 `<=520` 字）；② Hot-Leaf / Cold-Writer 温度分域（前台 `1.2`、主动 `1.05`、所有持久化状态写入器封顶 `0.75`）；③ 统一自愈闸门（旧轮多泡折叠 + 反思去重 + 遗留 `「」` 归一 + 结案传记坐标 14 天退场）；④ `audit_slim4_context_health` 零成本自动化体检门禁。
-   - **外部真人 IM 聊天记录注入 Few-Shot 节奏示例（已证伪）**：基于 67,674 条真实人类 QQ 1v1 半年私聊统计基线（单泡中位 `5` 字、`<=8` 字占 `77.0%`、`>=20` 字仅 `2.0%`、泡内逗号率 `0.9%`、无标点率 `95.3%`、单轮中位 `9` 字、表情包参与率 `38.7%`、句末语气词 `7.7%`、照料说教 `0.02%`、顶嘴呛人仅 `0.13%`）在 `deepseek-chat (T=1.2, top_p=0.78)` 上完成多组连续 10 轮 live 对照：**外挂真人 Few-Shot 片段（Arm C）显著劣化且被证伪**——句末语气词暴涨 4.1×（`5.9% → 24.1%`）且未治上游散文化；而 **100% 符合 `AGENTS.md` 的零示例方案（上游 Cold-Writer 去散文短备忘 + 手机 QQ 键盘介质认知）** 将 `>=20` 字长泡压低 14.2×、泡内逗号率压低 5.4×。外部语料只作离线诊断基准，**严禁把外部真人聊天原文或示例注入提示词**。
-   - **“防保姆味”过度矫正成“顶嘴机”坑**：在 `unified_pre_impulse.py` Pass 1 槽位放入“反将一军或吐槽”“带着脾气淡淡应一声，不当操心保姆”并在 `character.yaml` / `inbound_prompt.py` 叠放 6 处防御/面子/反照料提示后，模型把“不迎合”误译成“每轮必呛回去”（顶嘴率 ~70–80%，对比真人 67k 语料仅 `0.13%`）。Pass 1 四槽应以自然接茬、共鸣、好奇、手边日常为默认宽谱，仅在真实没兴致或存在实际摩擦时才收紧态度，绝不用“反将一军/不当保姆”给每轮聊天预设敌意。
-   - **主动联系 `proactive:source-binding-invalid` 三连错位坑**：`social_initiative.py` 中 `_situation_stimulus_refs()` 曾按无序 `frozenset` 遍历事件类型导致多事件顺序随机，令 `_persisted_opportunity` 违背 `proactive_action.py` 的锚点首位与 `world_revision` 严格递增校验；此外 `b7f44278` 引入 60 分钟跨窗口携带未消费 B 站感知（`carried_perceptions`）与保留未评审簇时，未同步放行 `proactive_action.py` 的 10 分钟单调校验且误把窗口外非 mintable 事件拼进了旧簇。现已将 `_situation_stimulus_refs()` 固定按 `(world_revision, logical_time, event_id)` 升序，`_recent_observable_situation_refs` 规范化输出 `(anchor, *in_window, *carried)` 并丢弃窗口外非 mintable 事件，同时在 `proactive_action.py` 显式校验有序两段（10 分钟窗口内升序尾 + 可选 60 分钟内旧版 `ExternalPerceptionRecorded` 升序尾）。
-   - **Living Mind Waves 1–3 真实 `epoch2` 血泪坑防复发红线**：
-     - `expand_atomic_slim_payload` 严禁将入站搭便车的 `us_deltas` / `life_intent` 静默清零；`relationship_adjustment_compiler._latest_inbound_message_time()` 必须按账本 `event_id`（而非裸平台 QQ 消息 ID）检索时间；`relationship_reducers.py` `_POLICY` 保持字节不变（冷重放兼容），防单轮暴跌/静默脉冲由编译器侧 24h 对称阻尼兜底。
-     - `media_conversation_window.active_declined_candidate_revisions()` 必须查 `DELIBERATION` 流的 `MediaSelectionAttemptRecorded`（而非 `committed_world_event_refs`），且 `platform_host.py` 必须保持挂载 `expire_media_candidates_once()`，防止永久拒发黑名单与过期僵尸媒体堆积。
-     - `slim4` 的 `day_sheet` 严禁重新塞入 `当地HH:MM` 分钟级时钟（避免跨分钟对话打碎 KV 前缀）；`external_perception_attention` 必须使用不含 `"perception"` 槽位的独立后台档案，防止模型把上一条历史感知回声照抄到不相关的 `CAND 0`；QQ 生产 `event_ref` 长达 129 字符且前 **64 字符**完全是静态前缀，任何轮换种子（如 `qq_expressive_palette`）必须对完整 `event_ref` 做哈希，**严禁 `[:64]` 截断**。
-     - `memory_consolidation` 真实批次含 `m*/k*/u*/p*/d*` 合计可达 `43–55` 条 `source_refs`：临时运行态上下文/请求契约（`InteriorPurposeContext.source_refs` 等）容量保持 `<= 64`，而持久化 `UnderstandingVersion.context_source_refs` 仅保留当前选中项（`<= 24`），确保 `RecallDocument.source_bindings` 永不突破 `32` 上限；`recall_corpus` 严禁把多主体 `subjective_relationship` 盲标 `'user:geoff'`（必须走来源溯源判定，零硬编码 NPC 姓名）。
-   - **Wave 4 景深注意力去噪与全谱情绪物理红线（2026-11 文献与实测防复发）**：
-     - **未闭合中文括号斩首 `此刻情绪余波` 坑**：任何截断函数（`_clip_working_memory_gist` / `_compact_world_gist`）在追加 `…` 时必须按栈闭合悬空 `（`/`(`/【`/`「`/`“`，且 `_split_top_level_clauses` 必须容错未闭合括号，严禁再次吞掉后面的 `此刻情绪余波` 与 `此刻身心底色`。
-     - **早段 `materials.perception` 翻转炸穿 KV 缓存坑**：`perception` 因跨轮写 `already_mentioned_just_now` 必须保持在 `_tail(...)` 的 `day_sheet` 之后，严禁移回静态前缀头部。
-     - **单点安静记忆（零失忆 + 去 5× 扩音）与防负向雪球**：`external_perception_attention` 保留 `relationship` + `relevant_facts` + 去重 `memory_understandings`（保证强相关如成都牙科仍瞬间共振想起对方），撤除 `recent_dialogue` 等逐字聊天考卷；短低信息句（如 `知道啦`、`你在干啥呢`）门控跳过自动 `prefetch`（保留显式 `recall` 工具）；**严禁引入负向情绪一致性检索放大（Emotional RAG）**，防止重演 *LLMs-CoA* 警告的负向自激死循环，高唤醒只收窄无关中性杂讯并走对称 `peak_arousal_bp` 物理。
-6. **线上运行与采样不可碰红线**
-   - 模型与温度基线（Hot-Leaf / Cold-Writer）：当前 `.env` 默认主角色为 `tokenhub / hy4-flash`（`WORLD_V2_CHARACTER_TEMPERATURE=0.78`，`thinking=disabled`，`json_object`）；若切回 `deepseek-chat`，前台实时对话保持 `WORLD_V2_CHARACTER_TEMPERATURE=1.2`（`llm.py` 自动配 `top_p=0.78`），主动联系等叶子表达封顶 `<= 1.05`；所有持久化状态写入器（`memory_consolidation` / `private_impression_reflection` / 留存评审）统一封顶 `0.75`；GLM 系列封顶 `1.0`（状态写入器同样受 `0.75` 封顶）。
-   - 线上诊断：`com.girl-agent.napcat` 运行时查 `data/companion.epoch2.sqlite` 必须加 `?mode=ro`，严禁外部脚本实例化 `SQLiteWorldLedger` 抢锁。
-   - 仓库边界：唯一权威主干为 `/Users/geoff/Projects/Girl-Agent` 的 `main`，绝不触碰未跟踪的个人文件 `真题练习7.31.m4a`。
+   - **单轮 36k JSON 改“原生多轮 `user/assistant` 聊天尾”** — **`[World V2（已证伪）；v3 架构前提已变]`**：v2 在 `deepseek-chat` 上同条件 A/B 对照中，虽保持高 KV 缓存，但未能消除 36k JSON 形态下权重层的三段式与修辞指纹。注：Mind v3 在 `plain_tags` 模式下已放弃 36k JSON 单轮，改为短前缀 + `MindCore._build_native_chat_history` 原生多轮历史，不再套用 v2 36k JSON 前提。
+   - **跨家族轻模型 Best-of-N 盲选（GLM / 1.7B）** — **`[通用：v2 / v3]`**：增加端到端回复延迟与调用成本，且轻量裁判易偏好“安全平淡”回复，已否决。
+   - **DeepSeek `frequency_penalty` / `presence_penalty`** — **`[World V2 已停用 / Mind v3 存在代码漂移]`**：World V2 时期判定 DeepSeek 官方 API 将其作为 no-op 忽略，`src/companion_daemon/llm.py:DeepSeekChatModel.request_payload` 已不发送这两个参数，去重依靠上下文侧 `fuzzy_trace_hygiene.py` 等机制。**现行漂移说明（截至 2026-11-30）**：在 Mind v3 中，`src/companion_daemon/mind_v3/mind_core.py:MindCore.think` 与 `src/companion_daemon/mind_v3/llm_client.py:build_deepseek_payload` 目前在非思考模式调用 DeepSeek 时**仍在传入** `frequency_penalty` 与 `presence_penalty`（同时 `tokenhub` `hy4` 也有传入），具体参数以 `src/companion_daemon/mind_v3/mind_core.py:MindCore.think` 为准；后续应基于实测决定保留或清理，勿未验证直接假设其未生效。
+   - **跨模型“脑嘴分离” / `decoupled_replyer`（如弱上下文角色模型替主脑改写台词）** — **`[通用：v2 / v3]`**：碎片上下文破坏单一连续主体统一性，高博弈分寸与措辞不可拆分，且增加延迟与成本，已否决；坚持“单一完整连续主体”（v3 的异步 `bookkeeper` 仅在回复后做后台归档，绝不改写前台台词）。
+   - **`style_memory.py` 自产自销句库（`enable_self_style_anchors`）** — **`[World V2；v3 继承同原理]`**：1v1 私聊中将模型自身历史回复重新喂回上下文会形成自我 slop 回声室与串戏，v2 已显式关闭（`enable_self_style_anchors=False`）；v3 的 `src/companion_daemon/mind_v3/living_lexicon.py:record_living_lexicon_entry` 严格仅接收 `"feed"` 与 `"user"` 来源，拒绝 `"self"`。
+   - **`WORLD_V2_NL_FIRST_INBOUND_ENABLED`** — **`[仅 World V2]`**：v2 中无论另拼 Pass 2 还是复用前缀的 `nl_first`，在同条件 A/B 中均出现 KV 缓存下降与 Markdown 项目符号泄漏，v2 主干保持 `false`（`slim4 + unified_pre_impulse`）。Mind v3 则以 `MIND_V3_OUTPUT_MODE=plain_tags` 配合后台异步 `bookkeep_turns` 实现零阻塞纯文本前台。
+   - **高温采样 `top_p` 过宽（`0.92`）导致中文长尾乱码坑** — **`[通用：v2 / v3]`**：实证确认在高温（`T > 1.05`）下过宽尾部导致中文长尾乱词；v2 的 `src/companion_daemon/llm.py:DeepSeekChatModel.request_payload` 与 v3 的 `src/companion_daemon/mind_v3/llm_client.py:_resolve_top_p` 均在 `temperature > 1.05` 时收紧 `top_p`（具体阈值以两处源码为准）。
+   - **`epistemic_prior_knowledge_mismatch` 过敏感误报坑** — **`[World V2；v3 有同原理实现]`**：v2 曾因 4-gram 内部夹带虚词与第一人称引号转述误判对方偷窥隐私，后改为要求分句级针对性探询；v3 在 `src/companion_daemon/mind_v3/memory_river.py:MemoryRiver.detect_prior_knowledge_mismatch` 实现同类双向信息差核对。
+   - **Pass 1 `tone_feel` RSA 语气判别槽位（已证伪）** — **`[World V2（Pass 1 槽位）；v3 复用统计观察器]`**：v2 离线对照证明额外语气判别槽位冗余；有效方案是零成本纯统计个人写印偏移 `writeprint_v2`（`counterpart_rhythm_contrast.py`），v3 已在 `src/companion_daemon/mind_v3/mind_core.py:MindCore._measure_counterpart_rhythm_cue` 直接复用。
+   - **模型自产文本跨视图 3× 复读放大与记忆层自毒（Channel 2 Snowball）** — **`[World V2 原生踩坑；核心原则通用 v2 / v3]`**：高温写入长期记忆与同一事件在多个视图叠印会导致雪球自毒。v2 通过 `enforce_single_place_slim4_hygiene`、`audit_slim4_context_health` 与写入器低温封顶治理；v3 则通过 `MindCore.render_notebook` / `_line_covered_by_existing` 单点投影去重、`bookkeep_turns` / `consolidate_long_term_memory` / `WorldEngine.tick` 低温写入与 `channel_qq.py` `Fuzzy-Trace` 折叠防复发。
+   - **外部真人 IM 聊天记录注入 Few-Shot 节奏示例（已证伪）** — **`[通用：v2 / v3]`**：实测对比（以 67,674 条人类私聊统计分布为离线基准）证明在提示词外挂真人 Few-Shot 片段会显著拉高句末语气词频率并劣化表现；外部语料只作离线诊断基准，**严禁把外部真人聊天原文或示例注入提示词**。
+   - **“防保姆味”过度矫正成“顶嘴机”坑** — **`[World V2 原生踩坑；原则通用 v2 / v3]`**：在引导词叠放“反将一军/不当操心保姆”后模型会将“不迎合”误译为高频顶嘴（~70–80%）。两代引擎均须保持自然宽谱起点（v3 对应 `_POSITIVE_VOICE_ANCHOR` 与 `_BOOKKEEPER_SYSTEM_PROMPT`）。
+   - **主动联系 `proactive:source-binding-invalid` 三连错位坑** — **`[仅 World V2]`**：针对 `social_initiative.py` 的 `_situation_stimulus_refs()` 排序与 `proactive_action.py` 跨窗口时间单调校验；v3 不使用 `proactive_action.py`，由 `outreach_governor.py` 与 `runtime.py` 调度。
+   - **Living Mind Waves 1–3 真实 `epoch2` 血泪坑防复发红线** — **`[仅 World V2]`**：
+     - `expand_atomic_slim_payload` 严禁将 `us_deltas` / `life_intent` 清零；`relationship_adjustment_compiler._latest_inbound_message_time()` 必须按账本 `event_id` 检索；`relationship_reducers.py` `_POLICY` 保持冷重放兼容。
+     - `media_conversation_window.active_declined_candidate_revisions()` 查 `DELIBERATION` 流，`platform_host.py` 挂载 `expire_media_candidates_once()`。
+     - `slim4` `day_sheet` 严禁塞入分钟级时钟（v3 在动态尾部注入精确时间，不放在静态 Tier-0/Tier-1 前缀）；`external_perception_attention` 不含 `"perception"` 槽位；`qq_expressive_palette` 种子严禁 `[:64]` 截断。
+     - `memory_consolidation` 批处理 `InteriorPurposeContext.source_refs` / `UnderstandingVersion.context_source_refs` / `RecallDocument.source_bindings` 容量边界与 `recall_corpus` 多主体溯源判定（v3 使用 `MemoryRiver` 与 `known_by` 集合，不走 v2 `RecallCorpusCompiler`）。
+   - **Wave 4 景深注意力去噪与全谱情绪物理红线**
+     - **未闭合中文括号斩首问题** — **`[通用：v2 / v3]`**：v2 的 `_clip_working_memory_gist` / `_compact_world_gist` 与 v3 的 `memory_river.py:_soft_hazy_clip`、`mind_core.py:_safe_clip_zh` 均须按栈闭合或避让悬空括号，防止吞掉后续情绪与上下文字段。
+     - **早段 `materials.perception` 翻转炸穿 KV 缓存坑** — **`[仅 World V2]`**：v2 的 `perception` 须保持在 `_tail(...)` 的 `day_sheet` 之后；v3 对应规则为所有动态变化字段必须放在 `static_prefix` 与 Tier-1 之后。
+     - **单点安静记忆与防负向雪球** — **`[World V2 原生；原则通用 v2 / v3]`**：无信息短句跳过自动矢量 `prefetch`（v3 由 `memory_river.py:_LOW_INFO_RE` 与 `mind_core.py:_LOW_INFO_RE` 门控，保留记忆河主动回忆与全量工作记忆）；严禁引入负向情绪一致性检索放大（Emotional RAG）造成负向自激死循环。
+6. **线上运行与采样不可碰红线（数值均以对应配置文件与源码符号为准）**
+   - **当前引擎与主角色模型路由**：
+     - 生产入口开关以 `.env` 的 `GIRL_AGENT_MIND_ENGINE` 为准（截至 2026-11-30 为 `v3`）。
+     - **Mind v3 主角色与输出协议**：以 `.env`（`MIND_V3_PROVIDER`、`MIND_V3_OUTPUT_MODE` 等）及 `src/companion_daemon/mind_v3/config.py:load_mind_v3_config`（`MindV3Config`、`_resolve_primary_provider`、`_resolve_output_mode`）为准；后台异步 Cold-Writer（`bookkeeper_llm` / `WorldEngine`）供应商路由以 `src/companion_daemon/mind_v3/runtime.py:MindV3Runtime.__init__` 为准。
+     - **World V2 回退主角色配置**：以 `.env`（`WORLD_V2_CHARACTER_PROVIDER`、`WORLD_V2_CHARACTER_MODEL`、`WORLD_V2_CHARACTER_TEMPERATURE` 等）及 `src/companion_daemon/config.py:Settings` 为准。
+   - **采样温度与 `top_p` 分域基线（Hot-Leaf / Cold-Writer）**：
+     - **Mind v3 前台表达温度与惩罚参数**：以 `src/companion_daemon/mind_v3/mind_core.py:MindCore.think`（内部 `fg_temp`、重试与 `complete_json` 调用，当前硬编码于 `think()`，不读取 `.env`）及 `src/companion_daemon/mind_v3/llm_client.py:_resolve_top_p` / `build_tokenhub_payload` / `build_deepseek_payload` 为准。
+     - **Mind v3 后台写入器（Cold-Writer）温度**：以 `src/companion_daemon/mind_v3/mind_core.py`（`MindCore.bookkeep_turns`、`MindCore.consolidate_long_term_memory`、`MindCore.solitary_reflect`）与 `src/companion_daemon/mind_v3/world_engine.py`（`WorldEngine.tick`、`WorldEngine.advance_macro_horizon`）为准。
+     - **World V2 温度与传输参数**：以 `.env`、`src/companion_daemon/config.py:Settings` 及 `src/companion_daemon/llm.py`（`DeepSeekChatModel`、`OpenRouterCharacterChatModel`、`TokenHubCharacterChatModel`）为准。
+   - **线上 SQLite 只读诊断边界**：
+     - `v3` 模式下可写生产库为 `data/mind_v3.sqlite`（`src/companion_daemon/mind_v3/store.py:MindV3Store`），`data/companion.epoch2.sqlite` 为只读 20 年前史与回退库；`v2` 模式下可写库为 `data/companion.epoch2.sqlite`（`SQLiteWorldLedger`）。
+     - `com.girl-agent.napcat` 运行时排查上述两个 SQLite 库均**必须加 `?mode=ro`**，严禁外部脚本实例化可写连接抢锁。
+   - **仓库边界**：唯一权威主干为 `/Users/geoff/Projects/Girl-Agent` 的 `main`，绝不触碰未跟踪的个人文件 `真题练习7.31.m4a`。
 
 ---
 
-## 三、当前线上真源地图（Active Pipelines & 8 Plugins）
+## 三、v3 现行真源地图（Active Mind v3 Production Map）
 
-### 核心运行时真源
-- **守护入口**：`com.girl-agent.napcat` → `~/Library/Application Support/Girl-Agent/run-production-napcat.sh` → `http://127.0.0.1:8787`
-- **配置真源**：根目录 `.env` + `configs/character.yaml` + `data/companion.epoch2.sqlite`
+> 截至 2026-11-30，生产路径通过 `.env` 中 `GIRL_AGENT_MIND_ENGINE=v3` 运行 Mind v3 三环架构（`src/companion_daemon/mind_v3/`）。
+
+### 1. 运行入口与存储
+- **守护进程与路由**：`com.girl-agent.napcat` → `~/Library/Application Support/Girl-Agent/run-production-napcat.sh` → `src/companion_daemon/napcat_cli.py:create_app`（检测到 `GIRL_AGENT_MIND_ENGINE=v3` 时挂载 `src/companion_daemon/mind_v3/app.py:create_mind_v3_app`，监听 `127.0.0.1:8787`）；独立 CLI 入口见 `src/companion_daemon/mind_v3/cli.py:main`。
+- **配置真源**：根目录 `.env` + `configs/character.yaml` + `src/companion_daemon/mind_v3/config.py:load_mind_v3_config`（`MindV3Config`）。
+- **持久化真源**：`src/companion_daemon/mind_v3/store.py:MindV3Store` 管理可写库 `data/mind_v3.sqlite`（`messages`、`world_events`、`episodic_memories`、`npcs`、`living_notebook`、`scheduled_wakes`、`media_assets`、`model_usage` 及 `kv_state`）；只读加载 `data/companion.epoch2.sqlite`（`MIND_V3_PREHISTORY_DB_PATH`）作为 20 年前史与 1024 维 `bge-m3` 向量源。
+
+### 2. 三环核心模块
+- **Ring 1（连续心智内核）**：
+  - `src/companion_daemon/mind_v3/mind_core.py:MindCore`：负责 Tier-0 不可变前缀（`build_static_character_prefix`）+ Tier-1 慢周期成长与宏观主线（`render_evolving_chronicle`、`render_macro_horizon_tier1`）、`think()` 前台唤醒（`plain_tags` `<想>`/`<说>` 与 `json` 模式）、异步 `bookkeep_turns()`、慢周期 `consolidate_long_term_memory()`、纯私密 `solitary_reflect()`、VAN 突显度熔断（`compute_stimulus_salience`）及手账单点去重（`render_notebook`）。
+  - `src/companion_daemon/mind_v3/memory_river.py:MemoryRiver`：只读装载 `companion.epoch2.sqlite` 前史及 `world_v2/autobiographical_traces.py` 九大因果弧；提供 6D CCRT + BGE-M3 + Ebbinghaus 衰减检索（`spontaneous_recall`）、TTT 语料沉淀与覆写（`add_semantic_repertoire`）、信息差检查（`detect_prior_knowledge_mismatch`）与前瞻/触景生情触发（`prospective_trigger_candidates`、`detect_organic_resonance`）。
+  - `src/companion_daemon/mind_v3/llm_client.py:UnifiedLLMClient`：统一适配 `openrouter` / `deepseek` / `tokenhub` / `gemini` 多模态与缓存断点，执行 `_resolve_top_p` 护栏并记录 `CallTelemetry` 成本明细。
+  - `src/companion_daemon/mind_v3/entropy_observer.py` & `living_lexicon.py`：0ms 低信息熵观察器与单向活词土壤。
+- **Ring 2（独立外部世界）**：
+  - `src/companion_daemon/mind_v3/world_engine.py:WorldEngine`：推进 `EmbodiedState`（Borbély 双进程生理精力 `compute_borbely_energy`、昼夜节律与睡眠稳态、确定性上海人生阶段时钟 `compute_biographical_stage`）、产出 `ambient` / `causal` `WorldEvent`、维护独立 NPC、`advance_macro_horizon()` 及压缩渲染 `render_present_world()`。
+  - `src/companion_daemon/mind_v3/external_feeds.py:ExternalFeedsClient`：Open-Meteo 上海天气与睡眠门控公开信息流（B 站热门、豆瓣书评/热映电影、知乎日报、中新文化 RSS）。
+- **Ring 3（具身、渠道与调度协调）**：
+  - `src/companion_daemon/mind_v3/runtime.py:MindV3Runtime`：协调 5s `_scheduler_loop`、入站多气泡聚合与生成期插话抢占（`_coalesce_and_dispatch` / `_ingress_epoch`）、物理感官到达（`poll_sensory_inbox`）、`run_world_tick`、`run_organic_triggers`、防抖异步记账（`flush_bookkeeper_now`）及启动补漏（`backfill_missed_qq_messages`）。
+  - `src/companion_daemon/mind_v3/channel_qq.py:QQChannelPlugin`：OneBot v11 / NapCat 收发、时间线渲染与 `Fuzzy-Trace` 折叠（`render_sensory_feed`）、打字节奏延迟（`_compute_bubble_cadence_delays`）、BV 号事实校验与 QQ 撤回窗口执行。
+  - `src/companion_daemon/mind_v3/outreach_governor.py:OutreachGovernor`：4 级自动唤醒优先级、指数衰减社交压力、2 阶段 Attention Afterglow 与连续物理感官到达阻尼。
+  - `src/companion_daemon/mind_v3/media_plugin.py:MediaPlugin` & `interactions.py` & `dashboard_ui.py`：表情包、豆包 Seed-ICL 2.0 语音、联网搜索、生活照与 B 站/富附件理解；双向现实交互与本地回环 `/dashboard`。
+
+### 3. v3 依赖边界、测试与审计
+- **v2 依赖边界护栏**：`tests/mind_v3/test_import_boundary.py` 用 AST 锁定 `src/companion_daemon/mind_v3/*.py` 对 `companion_daemon.world_v2...` 的直接依赖白名单（传递闭包涉及 494/679 个 v2 模块，物理归档需先解耦；新增依赖必须先讨论）。
+- **测试与体检**：单元测试位于 `tests/mind_v3/`；线上/离线体检见 `src/companion_daemon/mind_v3/critic_audit.py`（`.venv/bin/python -m companion_daemon.mind_v3.critic_audit`）与 `scripts/bench_mind_v3_90day.py`。
+
+---
+
+## 四、World V2 回退与前史数据源地图（Fallback & Prehistory Reference）
+
+> 当 `GIRL_AGENT_MIND_ENGINE` 不为 `v3` 时，`napcat_cli.py` 回退至 `src/companion_daemon/world_v2/qq_c2c_onebot_app.py`（账本 `data/companion.epoch2.sqlite`）；HTTP 全量服务 `companion-daemon`（`src/companion_daemon/app.py`，8765 端口）与 `companion-sim` 也属于 World V2 体系。
+
+### 核心运行时真源（World V2）
+- **配置与账本**：`.env` 中 `WORLD_V2_*` + `configs/character.yaml` + `data/companion.epoch2.sqlite`（`src/companion_daemon/world_v2/sqlite_ledger.py:SQLiteWorldLedger`）。
 - **前台入站主链路**：
   - 入口与工具协议：`src/companion_daemon/world_v2/character_interior/inbound_author.py` + `inbound_prompt.py`
-  - 统一前缀两段一闪念：`src/companion_daemon/world_v2/character_interior/unified_pre_impulse.py`（`.env`: `WORLD_V2_INBOUND_UNIFIED_IMPULSE_ENABLED=true`，Pass 2 KV Cache ~99.4%）
+  - 统一前缀两段一闪念：`src/companion_daemon/world_v2/character_interior/unified_pre_impulse.py`（开关以 `.env` `WORLD_V2_INBOUND_UNIFIED_IMPULSE_ENABLED` 为准）
   - 语境窗口与 Fuzzy-Trace 自愈：`inbound_context_window.py` + `fuzzy_trace_hygiene.py` + `inbound_context_presentation.py`
-  - LLM 传输层：`src/companion_daemon/llm.py`（当前默认主角色 `tokenhub / hy4-flash (T=0.78)`、来源评审 `deepseek-chat`、后台世界 `GLM-5.3-Flash`、视觉 `qwen3-vl-plus`、本机 Embedding `bge-m3`）
-- **离线慢变量与关系演化**：
-  - 通用 `subject_ref` 离线反思沉淀：`private_impression_runtime.py` + `plugins/affect_relationship/homeostatic_tension.py`（`.env`: `WORLD_V2_PRIVATE_IMPRESSION_MIN_INTERVAL_SECONDS=14400`，`WORLD_V2_PRIVATE_IMPRESSION_DAILY_MODEL_CALL_LIMIT=4`，带 `warm_cluster_boost` 与 `2.2 ** daily_calls` 动态不应期）
-- **实测验证真源**：统一通过 `scripts/chat_with_world_v2.py`（经 `QQC2CHost`）在临时克隆库上实测，严禁用脱离真实链路的玩具脚本替代验收，测完清理临时克隆库。
+  - LLM 传输层：`src/companion_daemon/llm.py`（模型与温度以 `.env` `WORLD_V2_CHARACTER_*` / `WORLD_V2_BACKGROUND_*` / `WORLD_V2_*_MODEL` 及 `src/companion_daemon/config.py:Settings` 为准）
+- **离线慢变量与关系演化**：`private_impression_runtime.py` + `plugins/affect_relationship/homeostatic_tension.py`（限流参数以 `.env` `WORLD_V2_PRIVATE_IMPRESSION_*` 及 `src/companion_daemon/config.py:Settings` 为准）。
+- **实测验证入口**：`scripts/chat_with_world_v2.py`（经 `QQC2CHost` 在临时克隆库实测，测完清理临时库）与 `scripts/inspect_current_mind.py`。
 
-### 8 个领域插件包（`src/companion_daemon/world_v2/plugins/`）
+### 8 个领域插件包（`src/companion_daemon/world_v2/plugins/`，仅 World V2）
 | 插件包 | 职责与核心切入点 |
 |---|---|
 | `affect_relationship` | 情绪余波、关系六轴与离线慢变量稳态张力（`homeostatic_tension.py`、`__init__.py`、`walking_in.py`） |

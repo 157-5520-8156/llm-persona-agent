@@ -1,5 +1,7 @@
 # World v2 运行时状态与验收边界
 
+> ⚠️ 截至 2026-11-30：本文描述 World V2 时期设计，现行引擎为 Mind v3，仅作历史参考。
+
 > 更新时间：2026-07-16
 > 口径：本文件记录**当前代码和自动化证据**，不是目标架构的承诺书。冻结设计见
 > [`world-v2-refactor-plan.md`](world-v2-refactor-plan.md)。旧 WorldKernel 设计见

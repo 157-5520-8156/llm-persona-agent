@@ -1,5 +1,7 @@
 # 世界事务内核
 
+> ⚠️ 截至 2026-11-30：本文描述 World V2 时期设计，现行引擎为 Mind v3，仅作历史参考。
+
 `WorldKernel` 是虚拟世界唯一的写入入口。它使用 SQLite 的追加式 `world_events`
 账本；`world_current_state`、实体、日程、行动、经历和事实索引都是可删除、可重建的投影。
 

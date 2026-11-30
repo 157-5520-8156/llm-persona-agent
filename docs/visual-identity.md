@@ -1,5 +1,7 @@
 # Visual Identity
 
+> ⚠️ 截至 2026-11-30：本文主要描述 World V2 时期图片机设计（如旧自拍状态机与 `MediaShotPlan`），现行引擎为 Mind v3（仅 `configs/visual_identity.yaml` 与 `visual_reference_paths` 仍由 `src/companion_daemon/mind_v3/media_plugin.py` 复用），其余内容仅作历史参考。
+
 沈知栀的自拍/生活照不应只靠一句 prompt 随机生成。当前项目采用三阶段路线。
 
 ## Phase A: Visual Bible

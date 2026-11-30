@@ -1,175 +1,120 @@
 # Girl-Agent 代码库索引
 
-本地优先的"赛博伴侣"项目：LLM 驱动的虚拟角色（沈知栀 Celia Shen）住在事件溯源的 World V2 里，通过 QQ 聊天与用户互动。设计宗旨见 `AGENTS.md`（受控高随机：模型有行为决定权，确定性代码只守硬边界）；领域词汇表见 `CONTEXT.md`（World Event / Projection / Pinned Turn / Inner Life Snapshot 等全部术语）。当前业务和架构意图只有 `docs/design/girl-agent-design-intent.md`，实施顺序只有 `docs/design/harness-restructure-execution-plan.md`（2026-08-13 起取代 `root-causes-and-long-coupling-luna-plan.md`，后者降级为 L0–L3 期历史施工记录）。改 World V2 前先完整阅读这两份权威文档、`CONTEXT.md` 和 ADR 0010；其他设计文档仅作为历史证据，发生冲突时不得覆盖这两份权威文档。
+本地优先的具身虚拟伴侣项目（沈知栀 / Celia Shen），通过 QQ 私聊与用户互动。协作宗旨见 [`AGENTS.md`](AGENTS.md)（受控高随机：角色模型拥有语义与表达决定权，确定性代码只守硬边界）。
 
-## 架构全景：两个世界
+**真源优先级**（冲突时按 [`girl-agent-docs-and-session-hygiene`](.agents/skills/girl-agent-docs-and-session-hygiene/SKILL.md) §1 顺位采信）：
+1. 代码 + `.env` + `configs/character.yaml`（实时运行行为唯一真源）
+2. `git log` / `git diff`
+3. `AGENTS.md` + `.agents/skills/`
+4. `docs/operations/architecture-map-and-scars.md`（注意区分条目适用 Mind v3 还是 World V2）
+5. 其余 `docs/**`（多为 World V2 时期设计或阶段证据）
 
-- **旧 daemon 层**（`src/companion_daemon/` 顶层模块）：FastAPI、适配器、情绪状态机、旧"图片机"（`event_media.py` 6397 行）、预算控制。多数顶层模块已被 World V2 取代，仅适配器/预算/LLM 客户端仍活跃。
-- **World V2**（`src/companion_daemon/world_v2/`，460 模块）：事件溯源核心。Append-only 账本（`sqlite_ledger.py`）+ 确定性投影 + 接受链 + CAS + replay。模型是**提议者**：`Model Result` 带哈希，replay 只重放不重调模型。运输层确定性修补在 `json_wire_repair.py`；钉源短标识还原在 `pinned_source_ref.py`。
+---
 
-## 入口与命令（pyproject.toml）
+## 架构全景：Mind v3（现行主线）与 World V2（回退 + 前史数据源）
 
-| 命令 | 文件 | 用途 |
+- **Mind v3**（`src/companion_daemon/mind_v3/`，截至 2026-11-30 为现行生产引擎）：通过 `.env` 中 `GIRL_AGENT_MIND_ENGINE=v3` 激活。采用“连续时间三环心智模型”：Ring 1 心智内核与记忆河（`MindCore`、`MemoryRiver`、`UnifiedLLMClient`）、Ring 2 独立外部世界（`WorldEngine`、`ExternalFeedsClient`）、Ring 3 具身渠道与协调调度（`MindV3Runtime`、`QQChannelPlugin`、`OutreachGovernor`、`MediaPlugin`、`interactions`、`MindV3Store`）。可写生产库为 `data/mind_v3.sqlite`（8 张业务表 + `kv_state`）。
+- **World V2**（`src/companion_daemon/world_v2/`）：**回退引擎 + 20 年前史数据源**。当 `GIRL_AGENT_MIND_ENGINE` 非 `v3` 时，`napcat_cli.py` 回退至 `world_v2/qq_c2c_onebot_app.py`（可写库 `data/companion.epoch2.sqlite`）；HTTP 全量服务 `companion-daemon`（`app.py`，8765 端口）及 `companion-sim` 也留在 v2 体系。v3 运行模式下，`data/companion.epoch2.sqlite` 严格以 `?mode=ro` 只读供应 20 年前史文档与 1024 维 `bge-m3` 向量；同时 `mind_v3` 暂通过受控白名单直接复用 14 处 `world_v2` 媒体/卫生/回填模块（传递闭包涉及 494/679 个 v2 模块，暂不物理归档，由 `tests/mind_v3/test_import_boundary.py` 防止新增依赖）。
+
+---
+
+## 入口与命令
+
+### 生产与本地服务入口
+| 入口 | 模块 / 脚本 | 说明 |
 |---|---|---|
-| `companion-daemon` | `app.py` | FastAPI 服务（端口 8765） |
-| `companion-sim` | `cli.py` | World V2 垂直模拟（`--fake` 不调 API，需 DEEPSEEK_API_KEY） |
-| `companion-napcat` | `napcat_cli.py` | **生产路线**：QQ 小号 NapCat (OneBot v11) |
-| `companion-onebot` | `napcat_cli.py` | 通用 OneBot 路线 |
-| `companion-world-v2-test-economy` / `-formal-eval` | world_v2 下 CLI | 离线评估/夹具 |
+| 生产 LaunchAgent | `com.girl-agent.napcat` → `run-production-napcat.sh` → `companion_daemon.napcat_cli` | 端口 `8787`；读 `.env` 的 `GIRL_AGENT_MIND_ENGINE=v3` 路由 `create_mind_v3_app` |
+| `companion-napcat` / `scripts/run_napcat_adapter.sh` | `companion_daemon.napcat_cli:main` | QQ 小号 NapCat (OneBot v11) 入口（受 `QQOutboundOwnerLease` 单实例锁保护） |
+| `companion-onebot` / `scripts/run_onebot_adapter.sh` | `companion_daemon.napcat_cli:onebot_main` | 通用 OneBot v11 入口 |
+| `python -m companion_daemon.mind_v3.cli` | `mind_v3/cli.py` | 独立 Mind v3 FastAPI 服务（支持 `--provider`、`--db-path`、`--no-scheduler`） |
+| `companion-daemon` / `scripts/run_daemon.sh` | `companion_daemon.app:main` | World V2 HTTP/Dashboard 服务（端口 `8765`，非当前 QQ 生产主线） |
+| `companion-sim` / `companion-world-v2-*` | `cli.py` / `world_v2/*_cli.py` | World V2 离线模拟与评估入口 |
 
-常用脚本：`run_napcat_adapter.sh`（生产）、`run_daemon.sh`、`interactive_chat.py`（REPL）、`chat_with_world_v2.py`（走生产 host 但拦截发送）、`run_isolated_daemon_acceptance.py`（双进程真实链路验收）。`run_qq_ws.sh` 引用的 `companion-qq-ws` 入口已从 pyproject 移除，疑似过期。`scripts/` 里的 `celia_v3` / `.cmd` / `.ps1` / `train_celia_*` 是**角色身份 LoRA（她的脸）训练流水线**，产物是仓库根目录未跟踪的 `Celia.safetensors`（Krea2 DiT，rank 32，6500 步）。2026-08-18 成人车道恢复直接依赖这份权重：Civitai 旧 AIR 404 后 Private+Published 重传，模板第 28 行现为 `urn:air:krea2:lora:civitai:2868686@3240992`。不要当无关脚本删掉或忽略。`scripts/inspect_local_celia_loras.py` / `scripts/upload_celia_krea2_lora.py` 是同一条资产链上的只读盘点与上传。
+### Mind v3 HTTP 路由（`mind_v3/app.py:create_mind_v3_app`）
+- `POST /onebot/event` — 校验 `onebot_event_token`，快速忽略 `meta_event` 与群消息，调用 `MindV3Runtime.ingest_onebot_event` 非阻塞入队
+- `GET /health` — `MindV3Runtime.health_snapshot()`（引擎、主/后台模型、输出模式、待记账轮数、调度器状态、24h 用量、`outreach_governor`、`embodied`）
+- 以下路由严格限本机回环（`_require_loopback`：`127.0.0.1` / `::1` / `localhost` / `testclient`）：
+  - `GET /dashboard` — Mind v3 单页观察面板 HTML（`dashboard_ui.py:render_mind_v3_dashboard_html`）
+  - `GET /mind-v3/dashboard/data` — `MindV3Runtime.dashboard_snapshot()`（生物阶段、近期 `<想>`+气泡、宏观主线、生活照、语音、交互、7 日分项费用）
+  - `GET /mind-v3/snapshot` — `MindV3Runtime.state_snapshot()`（手账、具身、近期消息、世界事件、NPC、待唤醒列表）
+  - `POST /mind-v3/interactions`、`/mind-v3/interactions/{id}/deliver`、`/receive` — 双向现实交互（转账、外卖、邮递、自定义事件）
+  - `GET /mind-v3/media/{asset_id}` & `/mind-v3/voice/{filename}` — 本地媒体与语音文件只读访问
 
-## HTTP 路由（app.py）
+### LoRA 视觉资产脚本（保留勿删）
+`scripts/` 下的 `celia_v3` / `.cmd` / `.ps1` / `train_celia_*` 是角色身份 LoRA 训练流水线，对应根目录下未跟踪的 `Celia.safetensors`（Krea2 DiT，Civitai AIR `urn:air:krea2:lora:civitai:2868686@3240992`）；`scripts/inspect_local_celia_loras.py` 与 `scripts/upload_celia_krea2_lora.py` 为同链只读盘点与上传工具，不要当无关脚本删除。
 
-- `POST /messages` — 聊天入口（幂等 message_id，World V2 冷启动返回 503 可重试）
-- `POST /internal/world-v2/tick` — 调度器时钟推进（需 operator token）
-- `POST /internal/world-v2/drain` — Action/后台恢复
-- `GET /world-v2/room` / `/world-v2/dashboard` — 只读投影 DTO（`/world-v2/life-state` 已按 ADR-0007 移除）
-- `GET /dashboard` — 仪表盘 HTML；`POST /world-v2/dashboard/session` / `POST /world-v2/dashboard/logout` / `GET /world-v2/dashboard/home` / `GET /world-v2/dashboard/app.js` — 仪表盘会话与静态资源
-- `GET /internal/world-v2/dashboard-room` — 仪表盘内部房间投影
-- `/health` — capture 就绪 + Character Interior 健康检查（fail-closed）
+---
 
-## 消息管线（核心流程）
+## Mind v3 核心管线与模块地图
 
-QQ → `qq_c2c_onebot_app.py`（`POST /onebot/event`）→ `qq_c2c_host.py` → `platform_host.py` → `world_turn_runtime.py`（`WorldTurnRuntime.respond`，转 Observation）→ `world_v2/runtime.py` `WorldRuntime.ingest`：
+### 入站与异步唤醒主流程
+1. **入站接收与聚合**：NapCat 推送 `POST /onebot/event` → `QQChannelPlugin.parse_onebot_event()` 解析文本/图片/语音/B 站卡片/戳一戳/撤回 → `MindV3Runtime.ingest_onebot_event()` 写库 `messages` 后按物理状态分流：
+   - 活跃期或刚回复窗口内走防抖聚合 `_coalesce_and_dispatch()`；
+   - 睡眠或高专注（`activity_absorption`）时入 `kv_state["pending_sensory_inbox"]`，由 5s `_scheduler_loop` 调用 `poll_sensory_inbox()` → `OutreachGovernor.evaluate_sensory_arrival()` 按连续渗透压决定何时“拿起手机看见消息”。
+   - 生成期间如用户新发气泡，`_ingress_epoch` 递增并在发送前抢占丢弃过期回复、回滚中止轮次的 `active_inner_thread`。
+2. **上下文组装与思考**：`MindV3Runtime.handle_inbound_burst()` 加载 `MediaPlugin` 富媒体（直传多模态图片、转写语音、解析 B 站/转发/文件）与 `compute_stimulus_salience`（VAN 突显度熔断）→ `WorldEngine.render_present_world(compact_inbound=True)` + `QQChannelPlugin.render_sensory_feed()` → `MindCore.think()`。
+   - 若返回 `web_search_query`，由 `MediaPlugin.search_web()`（最多 1 次重入，保留至多 1600 字）后再次调用 `MindCore.think()`。
+3. **投递与后台异步记账**：
+   - `QQChannelPlugin.deliver_action()` 执行贴表情、120s 窗口内撤回、拍一拍、BV 号真实性校验、90s 去重及分泡延迟打字投递（`_compute_bubble_cadence_delays`），并同步更新 `shared_with_user`。
+   - **Bookkeeper（零阻塞后台归档）**：在 `plain_tags` 模式下，`_enqueue_bookkeep_turn()` 缓冲刚结束的轮次（含 `<想>` 独白、发出消息与非文字动作），按 `MindV3Config.bookkeeper_debounce_seconds` / `bookkeeper_max_pending_turns` 聚合后触发 `flush_bookkeeper_now()` → `MindCore.bookkeep_turns()`（单飞锁 + Cold-Writer 严格 JSON，温度以 `mind_core.py:MindCore.bookkeep_turns` 为准），更新 `LivingNotebook`、`affect_delta`、`life_intention`、余波唤醒（`aftermath_seconds` / `afterglow`）、单向活词及 TTT `semantic_takeaway`。
+4. **独立世界与内生触发**：
+   - `MindV3Runtime.run_world_tick()`（周期以 `MindV3Config.world_tick_interval_seconds` 为准）：推进 `WorldEngine.tick()`（Open-Meteo 天气、Borbély 精力/昼夜节律、睡眠门控公开流、Cold-Writer 产出 `ambient`/`causal` 事件与 NPC 变更、必要时 `advance_macro_horizon()`）；唤醒后触发睡醒稳态重置并排空过夜未读消息；真实 `causal` 事件优先送入 `solitary_reflect()` 纯私密第一人称消化。
+   - `MindV3Runtime.run_organic_triggers()`（周期以 `MindV3Config.organic_trigger_interval_seconds` 为准）：触发 `consolidate_long_term_memory()` 慢周期整合、晨醒节点、前瞻倒计时、被动信息流 6D CCRT 触景生情、深夜困意收尾、热聊骤停 `hot_lull`、长期沉默反刍与状态驱动独处反思 `solitary_reflect()`。
 
-**入站 fast ack（2026-08-20，`af687e9e`）**：OneBot 路由走 `accept_inbound_fragment`——fragment 落盘后 HTTP 立即返回 `status=accepted`（200）；`ingest`/模型/表达在 `_start_owned_ingress_fragment_task` 后台继续。`/health` 与 scheduler drain 与可见回合隔离，部署后 napcat `/health` 从 >30s 降到约 0.3–0.9s（8787，同 commit 证据）。
-
-1. 提交 ObservationRecorded（触发 TriggerProcess，CAS）
-2. `pinned_turn.py` `PinnedTurnCompiler` 钉 cursor + 编译 Context Capsule
-3. 模型调用：`character_interior/inbound_turn.py` → `core.py` `CharacterInterior.consider`（8-facet Inner Life Snapshot 是唯一上下文）→ `inbound_wire.py` 结构化表达
-4. 审计提交（ProposalRecorded/ModelResult）
-5. 接受链：`unified_inbound_decision` 闭式检查 → acceptance recorder `prepare_batch` → `AcceptedLedgerBatchIssuer` 签 digest → `ledger.commit_accepted`（CAS）
-6. Action：`action_pump.py` claim → `platform_action_executor.py` 发送
-7. 回执：`runtime.settle` → `settlement.py` `SettlementPlanner`
-
-**表达**：生产走 `ExpressionDraft.beats` 多 beat（`timing_choice` now/later/silent、`cadence`、`turn_posture`、`delay_seconds` 控制节奏与已读不回；`max_beats` 默认 8）。生产分流是她选的 `result_kind`（`reply_only` / `full_turn` / `recall`），不是宿主按话题切。`inbound_wire.py` 的 `_is_lossless_minimal_reply_draft` **只用于 quick recovery，不是生产分流路径**（2026-08-13 核实）。`expression_episode.py` 的旧双作者协调器已删，只留验证函数。**2026-08-19**：`reply_only` 在 `timing=now` 时可直接带 `photo` / `media_request`（+ 可选 `media_source_refs`）；`later`/`silent` 仍可见拒绝；非法 ref 仍拒。守门：`expression_decision_channel.assert_expression_decision_channel_coverage`（测试门，防「广告有、通道关」）。
-
-## 子系统地图
-
-### Character Interior（角色内心，`world_v2/character_interior/`）
-- `contracts.py` — 全部公开契约（InnerLifeSnapshot/InnerTransition/InnerDecision）
-- `core.py`（118KB）— `CharacterInterior` 深模块，仅 `project`/`experience`/`consider` 三入口
-- `inbound_author.py`（218KB）/ `inbound_wire.py`（521KB）/ `structured_role.py` — 模型输出物化 + 表达校验。**2026-08-20（`c1a8140b`）**：slim 必填 `meaning_of_this`（怎么理解他/处境）与 `my_state`（我此刻什么感觉）；宿主不再接受 `mood` 简写，也不再把 Affect/expectation 硬填 5000（`present_prompt.py` 指令 + `structured_role.py` 校验）。compact appraisal 走 `appraisal_model_view.py` 行表视图（`2fbf8087`）。
-- `snapshot_compiler.py` — 从 Capsule 确定性编译 8-facet 快照
-- `world_stimulus.py`（123KB）— 已提交世界事件 → 内心刺激 → `experience()` → InnerTransition
-- `production.py` — 生产组装 + 后台驱动（proactive/private impression/silence/reconsideration）。`drain_private_impression_once` 在 `WORLD_V2_PRIVATE_IMPRESSION_DAILY_MODEL_CALL_LIMIT>0` 时打开农场（默认 3/日）；0 仍是 H14 的关农场
-- 主观状态事件流：Appraisal/Affect/Aspiration/Thread/Private Impression 都是"模型提议 → compiler → acceptance runtime → reducer 投影"模式。Appraisal/Affect 有完整接受运行时；Aspiration 无独立 acceptance（DomainMutationPayload）。
-
-### 生活生态（Life Ecology）
-- `activity_lifecycle_*` — 日常活动：模型从不透明 token 目录选 opening → compiler 派生权威字段 → 原子落账（ActivityStarted/Completed 等）。`activity_timing.py` 是纯规则（完成须 ≥60s 等）
-- `life_ecology_runtime.py` — 调度器：clock tick 后按序跑 biographical→activity→aftermath→life_development→npc_initiative→open_world→visual_evidence→media。**2026-08-20**：`life_development_runtime.py` 增加稀疏 disturbance occasion（~6% 质量、可重放纯函数 draw）；disturbance 时 World Author 收到 `pressure_surfaces`，propose 须至少一个 outcome 带 `dynamic_life_direction` / `objective_biographical_transition` / provisional NPC/place；**克隆 2–3 天多样性尚未验收**（见 `output/flat-world/REPORT.md`）。
-- `biographical_lifecycle*` — Life Arc 开/关（从已结算 outcome 提取），驱动 NPC 出现/离场
-- `npc_ecology.py`（2038 行）— NPC 私有决策（actor 模型）+ 世界裁决（world author），产出 NPC Plan/Occurrence 走普通 aftermath 路径被主角消费。种子在 `configs/world_seed.yaml`（38 处 npc）。**2026-08-20（`9e574380`）**：`life_ecology_runtime.py` 在 `aftermath_status=="settled"` 时若 `NpcEcology.has_stimulus()` 为真仍跑 NPC lane——此前 settled 永远挡住 NPC，是全项目 NPC 产出 0 的直接门控之一（生产是否开始 mint 仍待回采）。
-- `world_life_context.py` — settled occurrence → 模型上下文（ActiveWorldOccurrencePremise）
-
-### 媒体系统（图片机）
-- 管线：生活事件 → `event_ecology_media.py` 冻结 PhotoCandidate（12 类 taxonomy）→ `media_selection_occasion.py` 判定是否问（她的 `media_request` / 线程相交 / 对话邻近 2h，不读措辞）→ `media_selection_worker.py` 交角色决定 → acceptance（provider grant+预算+关系；无投递槽不问）→ `media_planning_runtime.py`（桥到旧 `event_media.py` MediaPlanner v5）→ `media_execution_runtime.py`（普通：`image_generation.py` OpenAI 生成 → `OpenAIMediaInspector` 审查 → ≤1 次修复；P3：Civitai Krea2，`specialized_private_workflow_direct` 跳过视觉审查）→ `media_delivery_runtime.py` 自动发送。生成与投递均日 2 张、间隔 2h、同时 1 张。
-- **相册（2026-08-19）**：`photographable_inventory.py` 从投影直读可分享事实；条目带闭式 `hold_reason`（`expired` / `already_shared` / `skipped` / `unrenderable` / `failed` / `already_chosen` / `not_available`）。胶囊预算会挤瘦 `shareable_photos` 切片——空相册陈述仍必须出现，否则她会发明相册状态（见 `scripts/audit_context_truth.py` K1）。
-- 隐私分层：`media_eligibility.py` `MediaEligibilityRouter` 划 ordinary/personal/intimate。P3 强度由她的 `declared_display` 决定（`declared_display_contract.py`），owner grant 只开可能性；close_friend 是关系地板。
-- `image_generation.py` 里 VolcArk/ComfyUI/Fallback **无实例化调用点**（本地 ComfyUI 可行性 2026-08-18 仍在测，结论未定）。Civitai Krea2 仅 P3 车道在 `qq_media_deployment` 有条件安装；缺密钥或模板 fail-closed，不降级 OpenAI。**现网（2026-08-18）** key 与模板齐全，身份 LoRA AIR `urn:air:krea2:lora:civitai:2868686@3240992`；克隆上已出 JPEG。普通生产仍接 OpenAI `gpt-image-2`。Civitai 异步对账、永不二次 POST；AIR 404 预检拒 POST。账本 `cost_actual` 是 Action 预约整数，生图花费在 `usage_events`。
-
-### 调度与健康（2026-08-20）
-- **统一到期登记**：`declared_due.collect_clock_wake_dues` 是 QQ 调度器唯一选型入口（`qq_c2c_host._scheduler_once_serialized` 必须恰好调用一次）；AST 守门测试在 `tests/world_v2/test_declared_due_wake.py`。宿主不得再手写 dues 清单。
-- **主动车道**：`social_initiative._post_silent_chain_active` 在 post-silent 进程 terminal 后释放 ambient（此前永久占位会饿死触景生情）。**S18 tier 顺序（`39d0a36a`）**：有可观测生活事件时 tier-B `situation_change` mint 优先于 ambient backfill。**连发未答盼头（`0a55f4e7`/`b7d5fcbc`）**：`proactive_action.consecutive_unanswered_expired_chase_count()` 投影连发次数进 proactive advisory；事实层，无硬顶。健康影子 due：仅当 `peek_next_due is None` **且** `unrecorded_cadence_still_open` 为假时清空（窗内尚未落盘 draw 仍报 `consideration_due`；ambient 过期 / 已结算链不再假 overdue，避免级联 `ledger_event_stream_stalled`）。
-
-### 散文边界（2026-08-19）
-- 生活作者写「发出去了」≠ 用户通道完成。权威字段：`user_channel_completion=none`（noticed 时必填）+ 恢复的 LLM 评论家 + 违规种 `completed_user_channel_act`。
-- 三条通路都已钉住：Open World / NPC ecology / 私人印象（及 life_development 同源闭包）。散文可以描写，不能冒充已投递的 Action/回执。
-
-### 成本与控制（2026-08-20）
-- **`BackgroundContextProfile`（`8f3b49bb`）**：7 套 profile（`life_ecology_core` / `stimulus_appraisal` / `private_impression` / `proactive_contact` / `memory_retention` / `interaction_background` / `novel_origin_review`）按 purpose 切片后台 snapshot/capsule；canonical 快照不变。守门 `assert_background_context_profile_coverage`（`tests/world_v2/test_background_context_profile.py`）。生产头实测相对 8/13 后台 prompt 均值约 **89%** token 降幅（`scripts/audit_background_context_slicing.py` 逻辑；完整脚本因 capsule 索引 reader 缺口可能 fail-closed，降幅数字来自同脚本 estimator + 生产头 snapshot）。
-- **DeepSeek 前缀缓存（`2694cd1a` 等）**：`present_prompt.py` stable→volatile 排序；`recent_dialogue` / appraisal / affect 拆 `stable_*` + `volatile_last_*`；`fact_predicate_stability.py` 稳定事实 recency 乘子固定为 `STABLE_FACT_RECENCY_BP`；`context_capsule.py` `minimum_retained_items` 为关系/affect/线程/稳定 fact 设整项保留地板（`4a2f79d9`）。
-- **关系慢路（`relationship_reducers.py`）**：ordinary 梯子改 **四主元轴**均值，阈值 **500/1800**（acquaintance/friend）；`close_friend` 仍 **7000/6200**（六轴均值）。旧摘要 `2ec7c087…` 进退役集。
-- **预算拒绝**：`model_usage_budget.py` 返回真实 `spend_cap` / `soft_daily_budget_exceeded`，不再伪装成别的错误码。克隆/脚本走 `DEEPSEEK_DEBUG_API_KEY` + `spend_account.py` debug 分账（`output/debug-spend/model_usage.sqlite`）。
-- **Text Turn Endpoint**：8188 服务活跃；默认 timeout **550ms**（`text_turn_endpoint.py`，`ec09eab1`）。200ms 时代曾 100% fallback 到词法合批。
-- **语义召回**：本地 embedding（8190）正常；`.env` 已开 embedding，生产自主 `recall` 命中仍 **0**（部署后无新入站验收，`ec09eab1` 前状态）。
-
-### 3 秒 / ¥80 成本口径（2026-09-12 实测，`d1e22c8e`）
-- **聊天快路径已达标**：生产默认 `stream` + compact gate，真实入站 8 回合端到端 **p50 2.08s / max 2.92s**，其中作者调用 p50 2.03s，其余阶段合计约 60ms。证据 `output/cost-latency/REPORT.md`。
-- **成本取决于前缀缓存**：单条 prompt **17.4K tokens**、命中 **54%**、输出 164 tokens → **¥0.0265/条**，热恋期 3000 条约 **¥79.5/月**。唯一被缓存的是 31,083 字符的系统合同；World Context（约 35K 字符）每回合全 miss，第一处分歧是 `inner_life_snapshot.capability_scope` 里的 `capability_ref` sha256。
-- **新硬边界 `WORLD_V2_BACKGROUND_DAILY_BUDGET_CNY`（默认 1.5，0 关闭）**：只约束非可见 lane，`inbound_turn` 等 visible purpose 不受它影响，额度用尽时唤醒以 `paused_by_budget` 安静收尾（不再逐 lane 记 `technical_failure`）。`budget_state()` 输出 `background_daily_cost_cny` / `background_daily_exhausted`。
-- **交互时限已可配**：`WORLD_V2_INTERACTIVE_TURN_BUDGET_SECONDS`（12.0）/ `WORLD_V2_INTERACTIVE_HEDGE_AFTER_SECONDS`（6.5）。默认（`WORLD_V2_INTERACTIVE_HEDGE_ENABLED=false`）下 stream 模式的 hedge backup 就是同一物理请求（`backup_role=stream_tail`），**调阈值买不到延迟**；真正会翻倍模型腿的是 core 的一次性 correction。打开 `WORLD_V2_INTERACTIVE_HEDGE_ENABLED` 后，端口新增 `propose_hedge`（同 pinned ModelInput、同角色作者、独立 `call_id`，走 complete transport），`start_backup` 优先用它；此时 stream 模式把第二个 slot 让给 hedge，head 胜出后才开 `stream_tail`。输家只留 `hedge_cancelled` 审计（无接受、无投递、无账本权威）。设计见 `/tmp/hedge-design.md`；成本与风险见同文。
-- **审核现状**：聊天侧没有审核模型调用（确定性机械层 + 紧致合同）；生活侧 `life_development_novel_origin_review` 仍是作者自审（¥0.031/次），`WORLD_V2_SOURCE_REVIEW_BASE_URL` / `_LOCAL_MODEL` 在 `src/` 无消费点（死配置）。
-
-### 一致性审计（日常运维）
-| 脚本 | 用途 |
+### 各核心模块职责
+| 模块（`src/companion_daemon/mind_v3/`） | 核心符号与职责 |
 |---|---|
-| `scripts/audit_context_truth.py` | 31 槽位「她看见的」vs 账本事实（K1–K6）；**生产头 seq 12956：`finding_count=0`**（`753f7792` 补 dialogue/photo/affect 槽）。产物 `output/context-audit/`，禁写 `data/` |
-| `scripts/audit_human_chat_behavior.py` | 80 条真人行为基线（`docs/design/human-chat-behavior-coverage.md`）；`--update-coverage` 回写文档。当前汇总 **✅21 / 🟡51 / 🔴8** |
-| `scripts/audit_background_context_slicing.py` | 后台 lane profile 切片 token 降幅 |
-| `scripts/audit_turn_latency.py` | QQ 入站→首气泡延迟 |
-| `scripts/audit_deepseek_spend.py` | DeepSeek 峰谷计价 + debug/production 分账 |
-| `scripts/audit_facts_reaching_her.py` | Fact 是否进 Present |
-| `scripts/audit_counterpart_identity.py` | 对方名字/昵称 Fact 链 |
-| `scripts/audit_lived_experience.py` | 关系动量、负面 Affect、复燃、文风（H22） |
+| `config.py` | `MindV3Config`、`load_mind_v3_config`：解析 `MIND_V3_*` 与公共 `Settings`，定义主供应商/输出模式/库路径/防抖与轮询间隔 |
+| `models.py` | `ChatMessage`、`WorldEvent`、`EpisodicMemory`、`NPCProfile`、`EmbodiedState`、`LivingNotebook`、`ScheduledWake`、`MindAction`、`CallTelemetry`（全量 CST `Asia/Shanghai`） |
+| `store.py` | `MindV3Store`：管理 `data/mind_v3.sqlite` 8 张表（`messages`、`world_events`、`episodic_memories`、`npcs`、`living_notebook`、`scheduled_wakes`、`media_assets`、`model_usage`）及 `kv_state` |
+| `mind_core.py` | `MindCore`：Tier-0 不可变前缀（`build_static_character_prefix`）+ Tier-1 慢成长（`render_evolving_chronicle` / `render_macro_horizon_tier1`）；`think()`、`bookkeep_turns()`、`consolidate_long_term_memory()`、`solitary_reflect()`、VAN 熔断 `compute_stimulus_salience`、`<想>/<说>` 解析器 `parse_plain_tag_action` |
+| `world_engine.py` | `WorldEngine`：Borbély 精力（`compute_borbely_energy`）、情绪底噪衰减（`decay_core_affect`）、确定性人生阶段（`compute_biographical_stage`）、`tick()`、`advance_macro_horizon()`、`render_present_world()` |
+| `memory_river.py` | `MemoryRiver`：`?mode=ro` 装载 `companion.epoch2.sqlite` 前史与 1024 维 `bge-m3` 向量；`spontaneous_recall()`（6D CCRT + BGE + 词法 + Ebbinghaus 衰减）、TTT `add_semantic_repertoire()`、`detect_prior_knowledge_mismatch()`、`detect_organic_resonance()`、`prospective_trigger_candidates()` |
+| `llm_client.py` | `UnifiedLLMClient`：适配 `openrouter`（双断点缓存）、`deepseek`、`tokenhub`（`hy4` 温度封顶）、`gemini`；`T > 1.05` `top_p` 护栏（`_resolve_top_p`）；成本估算 `estimate_cost_cny` |
+| `channel_qq.py` | `QQChannelPlugin`：OneBot v11 收发解析、时间线与 `Fuzzy-Trace` 折叠（`render_sensory_feed`）、多泡节奏延迟（`_compute_bubble_cadence_delays`）、120s 撤回、BV 号真实性校验 |
+| `outreach_governor.py` | `OutreachGovernor`：仅调控自动后台唤醒（4 级优先级、3h 半衰期社交压力、2 阶段 Attention Afterglow 与连续物理感官到达阻尼） |
+| `media_plugin.py` | `MediaPlugin`：表情包金库、豆包 Seed-ICL 2.0 语音、联网搜索、生活照生成、B 站与富附件理解（复用部分 `world_v2` 工具） |
+| `external_feeds.py` | `ExternalFeedsClient`：Open-Meteo 上海天气缓存与睡眠门控公开流（B 站热门、豆瓣书评/热映电影、知乎日报、中新文化 RSS） |
+| `interactions.py` | 双向现实交互（`transfer`、`instant_delivery`、`counterpart_parcel`、`custom`、`companion_parcel`），提交客观 `causal` 事件与 `unknown_boundary` |
+| `entropy_observer.py` & `living_lexicon.py` | 0ms 低信息熵观察器（带情感/关系三重豁免）与单向活词采集（仅接收 `"feed"` / `"user"`） |
+| `dashboard_ui.py` & `critic_audit.py` | 本地回环 Dashboard HTML 渲染与 48h 零成本健康检查 / AI Human-Life Critic CLI |
 
-提案态成本规格（非权威）：`output/cost-standards/SPEC.md`。
+---
 
-### 外部感知
-- `world_v2/external_world_perception/` — RSS/NWS/USGS 源 → `hub.py` 采集/去重/嵌入/聚类 → `attention.py` 影子/实时注意力 → 模型决定 → ExternalPerceptionRecorded → 生活影响。靠 registry off/shadow/live 模式门控，半启用
-- QQ 附件：`perception_trigger_runtime.py` 闭式语法决定是否分析 → `character_interior/qq_attachment_perception.py` 角色考虑 → `perception_vision_transport.py`（阿里百炼 `qwen3-vl-flash`，思考关闭；缺 `QWEN_API_KEY` fail-closed）
+## 配置与关键边界
 
-### 适配器与支撑
-- `qq_client.py`（官方 HTTP）/ `qq_delivery.py`（双路分发）/ `onebot_adapter.py`（OneBot v11 文本/图片/face）/ `qq_outbound_owner.py`（出站租约锁）
-- `conversation_cadence.py` — 对话热度分类器（hot/warm/cold，供 model_call_policy 用），**不是**消息批处理
-- `budget.py` + `usage_metrics.py` — 月/日/软日 CNY 预算门 + 带版本价格表。**DeepSeek 峰谷计价**（北京 2026-08-17 起）：高峰 09:00–12:00 / 14:00–18:00 半开区间，官方 CNY 表，不再用 USD×7.2。
-- `spend_account.py` — **debug/production 分账**：仅 `data/` 下具名生产库记 `production`；克隆/测试默认 `debug`（`output/debug-spend/model_usage.sqlite`）。审计见 `scripts/audit_deepseek_spend.py`。
-- `llm.py` — `DeepSeekChatModel`/`OpenAICompatibleChatModel` + ProviderCircuitBreaker + 用量统计；每命名 turn 最多 8 次 provider 调用，连续 2 次失败冷却 30s。DeepSeek strict tools 把可选 object 编成 `anyOf`，不用 `type: ["object","null"]`
-- **备用供应商（2026-08-19 实测定案，`output/fallback-provider/REPORT.md`）**：角色退路主备 = 百炼 `qwen-plus`；对等热备 = OpenRouter `glm-4.7-flash`（compact gate 15/15）。**Hermes / Kimi / MiniMax 出局**当角色退路（Hermes 仍仅作 P3 英文镜头提示词作者）。生产级双供熔断切换尚未接线（配置级可切，工程 1–2 天）。
+### 实时配置说明（以 `.env` 与 `mind_v3/config.py` 为准）
+- **引擎与主路由**：`GIRL_AGENT_MIND_ENGINE`、`MIND_V3_PROVIDER`（`openrouter` / `deepseek` / `tokenhub` / `gemini`）、`MIND_V3_OUTPUT_MODE`（`plain_tags` / `json`）。
+- **后台 Cold-Writer 分流**：`MindV3Runtime.__init__` 在 `primary_provider` 为 `openrouter` 或 `tokenhub` 且存在 `DEEPSEEK_API_KEY` 时，自动将 `background_llm`（供 `bookkeeper`、`consolidate_long_term_memory`、`WorldEngine` 使用）切至 `deepseek`；具体路由以 `src/companion_daemon/mind_v3/runtime.py:MindV3Runtime.__init__` 为准。
+- **采样温度与惩罚参数**：Mind v3 前台表达温度（`fg_temp` 等）、`frequency_penalty`/`presence_penalty` 及后台写入器温度目前在 `src/companion_daemon/mind_v3/mind_core.py` 与 `world_engine.py` 源码中按供应商/域设定（不读取 `.env`）；`top_p` 保护阈值见 `mind_v3/llm_client.py:_resolve_top_p`。World V2 回退路径模型与温度以 `.env` `WORLD_V2_CHARACTER_*` 及 `src/companion_daemon/config.py:Settings` / `src/companion_daemon/llm.py` 为准。
 
-## 关键不变量（改代码前必知）
+### 运行与操作红线
+- **只读排查生产库**：`com.girl-agent.napcat` 运行期间，排查 `data/mind_v3.sqlite` 与 `data/companion.epoch2.sqlite` **必须加 `?mode=ro`**，严禁外部脚本创建可写连接抢锁。
+- **禁止擅动线上状态**：未经明确指令，不改 `.env`、不启停 `com.girl-agent.napcat`、不执行 `git push`、不触碰根目录未跟踪个人文件（如 `真题练习7.31.m4a`）。
+- **World V2 依赖守门**：`tests/mind_v3/test_import_boundary.py` 锁定 `mind_v3/*.py` 对 `world_v2` 的直接 import 白名单；修改或新增跨边界依赖前必须先讨论。
 
-- 一切写路径走 `WorldRuntime` 单入口；model-facing 的调用必须记录 ModelResult 供 replay
-- 提交批次经 `batch_invariants.validate_commit_batch`；CAS 冲突抛 `ConcurrencyConflict`
-- `vertical_registry.py` `assert_bounded_vertical_coverage` 是启动门
-- Producer-First Authority：新 authority 必须和第一个生产者同批落地（见 CONTEXT.md）
-- `configs/mechanism_closure.yaml` 标记 dormant 机制（如 resource_authority 四权威、v16 harness）
+---
 
-## 已确认的死代码/未接线（2026-08-20 复核）
+## 测试、审计与日常自检
 
-- `world_v2/scenario_runner.py` — 仅测试与 `scripts/verify_world_v2_scenarios.py` 引用，生产 runtime 不导入
-- `world_v2/scenario_corpus.py` — 被 `scenario_runner.py` 与离线 `formal_evaluation_pipeline.py` 引用，生产 ingest 路径不导入
-- `aspiration_seed_policy.py` — 仅测试引用；`src/` 无生产 import
-- `npc_initiative_weight_policy.py` — `npc_ecology.py` 仍 import，且 `_weighted_actor_decision` / `_weighted_world_decision` **仍定义**，生产路径无调用点（H23 拆除短路后的残留）
-- **`local-appraisal`（8188 旁路）** — launchd plist 已于 2026-08-07 清除（`tests/test_text_endpoint_deployment.py` 断言 installer 不再 load）；`config.py` 仅保留 `removed_local_appraisal_*` 迁移 Field
-- **`sillytavern`** — `config.py` 有 `SILLYTAVERN_BASE_URL` 与 launchd 可选 plist；**`src/` 无 import**，不是生产路径
-- `appearance_state` / `visible_physical_state` 记录者 — 宿主 seam 存在（`production_turn_application.record_*`），`src` 内无生产调用者，仅测试调用 `record_appearance_state`。投影读取已被 media snapshot 使用；2026-08-18 P3 `private_transition` 会冻已有 `appearance_state`，仍不产生 record 调用
-- `resource_authority_*` 四权威 — 官方 DORMANT（`mechanism_closure.yaml` 的 v16-situation-constituents）
-- `expression_decision_channel.py` — 守门断言，**仅测试/探针调用**；生产启动不跑（与 `assert_bounded_vertical_coverage` 不同）
-- **已不再是死代码**：`drain_private_impression_once` 在默认日上限 3 时会真正 `open_once` + `advance_due_once`（H31）。`limit=0` 或未绑 policy 才安静 `return None`（H14 行为保留给测试）。执行计划 H14/H22/H23 剩余缺口里「恒 return None」的表述已回写。CLAUDE.md 本清单此前从未单列该函数。
-- **已不再是死代码**：`collect_clock_wake_dues` / `declared_due` 已接线生产调度器（2026-08-19）。
+- **Mind v3 单元测试**：
+  - `.venv/bin/python -m pytest tests/mind_v3/ -q -p no:cacheprovider`
+  - 依赖边界专项：`.venv/bin/python -m pytest tests/mind_v3/test_import_boundary.py -q -p no:cacheprovider`
+- **Mind v3 运行库审计与长程基准**：
+  - 机械健康检查（零 LLM 成本）：`.venv/bin/python -m companion_daemon.mind_v3.critic_audit`
+  - 90 天动态仿真基准（使用临时库，不污染生产库）：`scripts/bench_mind_v3_90day.py`
+- **World V2 与全量回归**：
+  - `uv run python scripts/test_fast.py --tier smoke|character|host|full`
+  - World V2 只读诊断：`scripts/chat_with_world_v2.py`、`scripts/inspect_current_mind.py`、`scripts/audit_context_truth.py`
+- **开工 / 收尾漂移自检**：运行 `.agents/skills/girl-agent-docs-and-session-hygiene/SKILL.md` §4 的三组核对命令。
 
-## 测试布局
-
-- `tests/` 顶层 30 文件：适配器、预算、媒体选片契约、房间编译器
-- `tests/world_v2/`：character_interior 最大；含 ledger/sqlite、expression、npc_ecology、life_*、migration golden、formal_evaluation。2026-08-19 新增/加厚：`test_expression_decision_channel`、`test_declared_due_wake`、`test_social_initiative`（post-silent 释放）、相册/散文边界相关断言；2026-08-20：`test_background_context_profile`、`test_declared_due_wake`、disturbance/self-state 相关；离线机制基线 **`world-v2-offline-mechanism-baseline.87`**（`.86` disturbance + `.87` proactive citeable cap，`scenario_runner.py`）
-- **无直接测试**：`conversation_cadence.py`（间接）、`qq_outbound_owner.py`（间接）、`world_media.py`。`cli.py` 有 `tests/world_v2/test_simulator_cli.py`。顶层 media_* 多数已有对应测试；无独立测试文件的是 `media_moment.py` / `media_interaction.py` / `media_domain.py` / `media_authenticity.py` / `media_camera.py` / `media_facial.py` / `media_address.py`
-- `tests/support/` 是共享 fixture 构造器（非适配层）；`tests/js/` 是房间渲染器 JS 测试
-- 日常运维：`.venv/bin/python scripts/audit_context_truth.py`（31 槽）；`.venv/bin/python scripts/audit_human_chat_behavior.py`（80 条行为）
-
-## 已验证生产事实（2026-08-20 晚）
-
-- **QQ 宿主延迟**：`af687e9e` 部署后 `/health`（8787）约 **0.3–0.9s**（部署前 >30s）；`launchctl kickstart -k gui/501/com.girl-agent.napcat`。
-- **P0-a 情绪（克隆 `scripts/prove_her_own_feelings.py`，n=12，¥0.56）**：持久 Affect **4/12 propose**（warmth×2、sadness×1/hurt×1）；强度 **3200/3500×2/5500**（非清一色 5000）；**6/12 no_change**；`my_state` 与读他分离。**局限**：trial 9 明确高兴 probe 仍 no_change——模型倾向。证据：`output/her-own-feelings/REPORT.md`。
-- **P0-b 已读不回（克隆 trial 11）**：`timing_choice=silent`、`visible_message_count=0`、无 `ActionAuthorized`。证据：`output/her-own-feelings/trial-11/evidence.json`。
-- **P0-c 时间窗/召回**：部署后**无新入站回合**；语义召回与 text-endpoint `model_success` **未验收**。已接线：`recall_embedding` warmup、endpoint timeout **550ms**（`ec09eab1`）。
-- **P1 disturbance（`80a0f2c3`）**：600/10000 质量 + `validate_disturbance_consequence_closure`；代码+单测+基线 `.86`。**生活事件主题多样性 A/B 未验收**（`output/flat-world/REPORT.md` 仍缺克隆 2–3 天证据）。
-- **context audit**：生产头 seq **12956**，**`finding_count=0`**（`753f7792` 后，2026-08-20 本地跑通）。
-- **后台 prompt 切片**：生产头相对 8/13 后台 purpose 均值约 **89%** token 降幅（`BackgroundContextProfile`，见上）。
-- **生产预算**：当日 `soft_daily_exhausted` 仍成立；后台模型车道跳过；**勿改 `.env` 预算数字**。
-
-## 进行中，待验证（勿写成已完成）
-
-1. **B78 生活→想起他→开口**：tier-B `situation_change` + `39d0a36a` 顺序已接线；`dbf72df1` 将 proactive `citeable_sources` 上限对齐 8。生产 **`situation_change` mint 0**；`probe_initiative_lanes --phase life` 未完成。
-2. **缓存尾拆**：`present_prompt.py` 已拆 dialogue/appraisal/affect 的 stable/volatile；**全 lane 缓存命中率与 G5 目标未验收**。
-3. **扰动 A/B**：`80a0f2c3` 机制在库；克隆/生产生活主题多样性**未证明改善**。
+---
 
 ## 文档指引
 
-- 当前权威业务与架构意图：`docs/design/girl-agent-design-intent.md`
-- 当前唯一执行计划：`docs/design/harness-restructure-execution-plan.md`
-- 历史施工记录（L0–L3 期，可查证但不产生任务）：`docs/design/root-causes-and-long-coupling-luna-plan.md`
-- ADR：`docs/adr/0010-controlled-high-variance-character-agency.md` 必读
-- 其余 `docs/design/` 文件、成本与形象文档均是可追溯的历史或专项证据，只能由上述两份权威文档按需引用，不能成为并列路线图。
-- 真人聊天行为验收基线（非权威路线图）：`docs/design/human-chat-behavior-coverage.md`（80 条，机器源 `output/behavior-coverage/coverage.json`）。
+- **现行最高规范**：`AGENTS.md`、`.agents/skills/`
+- **现行真源地图与血泪坑**：`docs/operations/architecture-map-and-scars.md`（必读，分清 v3 与 v2）
+- **协作与线上排查习惯**：`docs/operations/collaboration-and-operation-habits.md`
+- **活人感北极星验收清单**：`docs/roadmap/living-presence-north-star.md`
+- **架构原则 ADR-0010**：`docs/adr/0010-controlled-high-variance-character-agency.md`
+- **历史/回退参考（World V2）**：`CONTEXT.md`、`docs/design/girl-agent-design-intent.md`、`docs/design/harness-restructure-execution-plan.md` 及 `docs/` 根目录下标注了历史警示的旧计划/修复文档

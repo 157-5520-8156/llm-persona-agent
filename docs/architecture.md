@@ -1,5 +1,7 @@
 # Cyber Companion Architecture
 
+> ⚠️ 截至 2026-11-30：本文描述 World V2 时期设计，现行引擎为 Mind v3，仅作历史参考。
+
 Date: 2026-07-09
 
 ## Goal

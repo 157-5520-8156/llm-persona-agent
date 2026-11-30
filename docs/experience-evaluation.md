@@ -1,5 +1,7 @@
 # Five-turn experience evaluation
 
+> ⚠️ 截至 2026-11-30：本文描述 World V2 时期设计，现行引擎为 Mind v3，仅作历史参考。
+
 The experience evaluator compares human-reviewed five-turn conversation variants. Its numeric
 dimensions are annotations, not an automatic claim that the companion is human-like. Facts must
 remain identical within and across variants so the comparison measures experience rather than a

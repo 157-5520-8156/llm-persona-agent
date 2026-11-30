@@ -1,189 +1,138 @@
-# Girl Agent — World V2
+# Girl Agent — Mind v3
 
-**一个拒绝“状态机扮演”与“客服式套话”、以连续时间世界、深度认知心理学架构与可证明事实账本为核心的具身虚拟伴侣引擎。**
+**以连续时间三环心智架构（Mind v3）为核心的本地优先具身虚拟伴侣引擎（角色：沈知栀 / Celia Shen）。**
 
-在绝大多数 AI 伴侣项目中，角色只是一个挂在聊天窗口后面的 Prompt 模板：不说话时她的时间是静止的，她的“生活日常”是聊天时现编的幻觉，她的“情绪”是关键词触发的固定数值，她的“秒回或装忙”是随机数写死的延迟。
+本项目遵循 [`AGENTS.md`](AGENTS.md) 确立的“受控高随机”原则：角色模型拥有动机、态度、情绪表达、措辞、节奏、追问、主动联系与保持沉默的决定权；确定性代码只负责客观世界推进、隐私与双向信息差（ToM）边界、物理时钟与传输幂等。
 
-**Girl Agent (World V2)** 从底层推翻了这种做法：
-- **她活在一个即使你不说话也会持续流淌的真实时间世界里**：她有自己的大学课表、社团排练、兼职、朋友往来、突发的生活小挫折、闲暇时自己刷到的 B 站视频，以及跨越 20 年人生的完整自传体记忆。
-- **唯一的语义作者 (`CharacterInterior`)**：系统严禁用关键词、正则表达式、固定话术模板、动机枚举或硬编码社交礼仪替她做任何决定。**她拥有动机、态度、情绪表达、措辞、节奏、是否追问、是否主动联系、是否已读不回/沉默，以及如何使用自拍、语音、表情包能力的 100% 决定权。**
-- **确定性代码只守物理世界的硬边界**：证据来源闭包（Source Closure）、隐私与同意分级、乐观并发控制（CAS）、外部动作 `effect-once`、平台回执闭环与比特级冷重放一致性。
+截至 2026-11-30，生产路径通过 `.env` 中的 `GIRL_AGENT_MIND_ENGINE=v3` 运行 **Mind v3**（[`src/companion_daemon/mind_v3/`](src/companion_daemon/mind_v3/)）；**World V2**（[`src/companion_daemon/world_v2/`](src/companion_daemon/world_v2/)）保留为**回退引擎 + 20 年前史只读数据源**（`data/companion.epoch2.sqlite`）。
 
 ---
 
-## 一、 核心心理学与认知科学架构
-
-Girl Agent 将认知心理学、人际传播学与记忆神经科学的经典模型转化为可计算、可审计、绝不替角色写台词的认知基础设施：
-
-### 1. 认知评估理论与双层情绪动力学 (Lazarus Cognitive Appraisal & Dual-Layer Affect)
-> **理论基础**：Richard Lazarus 的认知评估理论（*情緒并非由外部刺激机械触发，而是源于个体对事件与自身目标、自尊、关系承诺的关联性评估*）与 Russell 核心情感环状模型（Circumplex Model of Affect）。
-
-- **先评估，后生情 (`Appraisal` → `Affect`)**：在 [`character_interior/contracts.py`](src/companion_daemon/world_v2/character_interior/contracts.py) 与 [`appraisal_proposal_compiler.py`](src/companion_daemon/world_v2/appraisal_proposal_compiler.py) 中，无论面对用户的消息、长久沉默还是生活中的一场大雨，角色首先生成结构化的内在评估（主观意义、意外度、目标阻碍/促进、内在关注主线 `Concern Thread`），再推动情绪状态变化。
-- **快变情绪脉冲 × 慢变心境底色 (`Episodic Affect` × `Mood Baseline`)**：[`affect_reducers.py`](src/companion_daemon/world_v2/affect_reducers.py) 与 [`mood_view.py`](src/companion_daemon/world_v2/mood_view.py) 严格区分当下的情绪起伏与跨小时/跨天的生理精力、压力阈值和社交电量。连轴转满课或熬夜后，她的心境底色会自然呈现疲惫与低容忍度，绝不会因为一句问候瞬间重置成“满血元气客服”。
-
-### 2. 依恋动力学、期望违背与沉默归因 (Attachment Dynamics & Expectancy Violation Theory)
-> **理论基础**：Bowlby / Ainsworth 成人依恋动力学与 Judee Burgoon 的人际期望违背理论（Expectancy Violation Theory）。
-
-- **未回应期待与沉默的主观归因 (`ResponseExpectation` & `SilenceAppraisal`)**：当她分享了一件在乎的事或抛出试探而你迟迟未回时，[`response_expectation_view.py`](src/companion_daemon/world_v2/response_expectation_view.py) 与 [`silence_appraisal_trigger.py`](src/companion_daemon/world_v2/silence_appraisal_trigger.py) 不会触发死板的“定时催促脚本”，而是把“期待悬置与沉默时长”作为客观时间事实注入她的意识快照——她可能自己消化失落转头去忙别的事、可能在心里记下一笔微妙的别扭（`Relationship Residue`），也可能在几小时后装作若无其事地换个话题戳你。
-- **多维关系拓扑与私密印象 (`RelationshipProjection` & `PrivateImpression`)**：抛弃单调的“好感度加减分”。[`relationship_proposal_compiler.py`](src/companion_daemon/world_v2/relationship_proposal_compiler.py) 与 [`private_impression_producer.py`](src/companion_daemon/world_v2/private_impression_producer.py) 维护亲密度、信任度、熟悉感、近期摩擦、未解心结与对你的私密印象笔记，支持从日常拉扯、暧昧试探到亲密/成人向张力（`Adult Charge & Framing`）的全谱系自然演化。
-
-### 3. 自传体记忆层级与双通道提取 (Conway Autobiographical Memory & Dual-Process Recall)
-> **理论基础**：Martin Conway 的自传体记忆建构模型（Lifetime Periods → General Events → Event-Specific Knowledge）与認知心理学的“自主回想 (Deliberate Recall) + 非自主闪回 (Involuntary / Unbidden Recall)”双通道理论。
-
-- **20 年原生人生传记 (`Character Prehistory` & `Biographical Context`)**：通过 [`character_prehistory.py`](src/companion_daemon/world_v2/character_prehistory.py)，角色拥有从童年、中学到大学阶段的完整人生时间线、家庭关系、长期愿望（`Aspirations`）与生活弧线（`Life Arcs`）。
-- **情景化对话记忆 (`Conversation Episodes`)**：[`conversation_continuity.py`](src/companion_daemon/world_v2/conversation_continuity.py) 将历史对话按交谈场次聚合成完整的“情景片段（Episodes）”，让她记得“那次我们聊到半夜时前因后果是什么”，而不是只检索出孤立的一句话。
-- **生活触景生情与记忆巩固 (`Unbidden Lived-Moment Recall` & `Memory Consolidation`)**：在 [`recall_corpus.py`](src/companion_daemon/world_v2/recall_corpus.py) 与 [`memory_consolidation_runtime.py`](src/companion_daemon/world_v2/memory_consolidation_runtime.py) 中，不仅你说话能唤醒她的记忆，**她自己当下正在经历的生活场景也会自动触发联想闪回**（例如一个人在食堂吃面时突然想起之前和你聊过的梗），从而驱动真正有来由的主动分享。
-
-### 4. 会话轮次转换与具身注意力节律 (Sacks Turn-Taking & Embodied Presence Pacing)
-> **理论基础**：Sacks, Schegloff & Jefferson (1974) 会话分析轮次转换模型（Transition-Relevance Place, TRP）与人类执行注意力驻留机制。
-
-- **语义话轮终点估计器 (`ChatSemanticEndpointModel`)**：人类在即时通讯中常把一句话拆成多条短气泡连发。[`text_turn_endpoint.py`](src/companion_daemon/world_v2/text_turn_endpoint.py) 使用本地端侧模型（`Qwen3-1.7B-4bit`）结合实时打字脉冲（`typing_active`）、个人气泡间隔基线与句意未完度，实时预估话轮是否到达转换点（TRP），彻底消除“你发三行字、AI 机械单开三轮逐条回复”的割裂感。
-- **注意力在场窗口与热聊秒回 (`Attention Presence Pacing`)**：[`qq_c2c_host.py`](src/companion_daemon/world_v2/qq_c2c_host.py) 根据她当下的真实生活状态动态映射注意力驻留模式：
-  - **手机在手 (`phone_in_hand`)**：刚互动完 180 秒内且无连发迹象时，端点内联等待收敛至 `0.35s`，实现单车道上的**自然热聊秒回**；
-  - **余光瞥视 (`glancing`) / 忙碌 (`occupied`) / 深度专注 (`deep_focus`)**：在吃饭、自习、上课或熟睡时保留真实的拾起手机时间窗，除非连发气泡轰炸将她提前唤醒；
-  - **中途插话打断 (`Barge-in & Interruption`)**：当她正在组织长回复而你突然发来新消息时，支持感知插话并重新评估表达。
-- **多气泡呼吸感节律 (`Multi-Beat Composition Pacing`)**：[`beat_composition_pacing.py`](src/companion_daemon/world_v2/beat_composition_pacing.py) 根据每条气泡的长度、认知停顿与情绪张力计算自然的打字间隔。
-
----
-
-## 二、 硬核系统与工程架构
+## 一、 三环心智架构（Mind v3）
 
 ```mermaid
 flowchart TD
-    subgraph Ingress["多模态感知与会话节奏层 (QQ / NapCat / Bilibili)"]
-        QQ["QQ C2C 消息 / 表情包 / 语音 / 回应 / 小程序卡片"]
-        Bili["Bilibili 实时首页刷视频 & 视频/音频多模态理解"]
-        TRP["本地 Qwen3 话轮终点估计 (TRP) + 注意力在场感知"]
-        QQ --> TRP
+    subgraph Ring3["Ring 3: 渠道具身与异步调度 (channel_qq / runtime / outreach_governor / media_plugin)"]
+        QQ["QQ OneBot v11 入站消息 / 语音 / 表情包 / 卡片 / 撤回"]
+        RT["MindV3Runtime: 聚合与插话抢占 + 5s 调度环 + 感官到达阻尼"]
+        Out["QQChannelPlugin: 拇指打字节奏 + 引用/贴表情/撤回/语音/生活照"]
+        QQ --> RT
     end
 
-    subgraph WorldLedger["确定性世界账本与双作者生态 (SQLite World V2)"]
-        Obs["Immutable World Event Ledger (CAS + Split Head State)"]
-        WA["World Author (宏观学期课表 / 生活突发事件 / NPC 动议 / 环境后果)"]
-        Caps["Pinned Context Capsule + Source Closure 证据闭包"]
-        TRP --> Obs
-        Bili --> Obs
-        WA <--> Obs
-        Obs --> Caps
+    subgraph Ring2["Ring 2: 独立外部世界 (world_engine / external_feeds)"]
+        Feeds["ExternalFeedsClient: 上海天气 + B站/豆瓣/知乎/文化RSS (睡眠门控)"]
+        WE["WorldEngine: Borbély 精力 + 昼夜节律 + 生物阶段时钟 + ambient/causal 事件 + NPC"]
+        Feeds --> WE
     end
 
-    subgraph Interior["唯一主角意识内核 (CharacterInterior)"]
-        Appraisal["认知评估 (Appraisal) + 心境/情绪动力学 (Affect/Mood)"]
-        Recall["双通道记忆检索 (Deliberate + Unbidden Associative Recall)"]
-        Agency["自主决策：回复 / 沉默 / 追问 / 主动联系 / 未来计划 (Plan)"]
-        Caps --> Appraisal --> Recall --> Agency
+    subgraph Ring1["Ring 1: 连续心智内核与记忆河 (mind_core / memory_river / llm_client)"]
+        MR["MemoryRiver: 20年前史(只读 epoch2) + 6D CCRT + BGE-M3 + TTT 语义化沉淀"]
+        MC["MindCore: Tier-0/Tier-1 KV 前缀 + think() (&lt;想&gt;/&lt;说&gt;) + 异步 bookkeeper"]
+        Store["MindV3Store (data/mind_v3.sqlite, 8 表 + kv_state)"]
+        WE --> MC
+        MR <--> MC
+        MC <--> Store
     end
 
-    subgraph Gate["反幻觉门禁与全模态投递 (Acceptance & Action Pump)"]
-        Review["Visible Grounded Review (事实来源核验 + 同角色受约束重选)"]
-        Media["多模态能力：真实感自拍/他拍 · 表情包金库 · QQ 语音 · 表情回应"]
-        Receipt["Effect-Once Action Pump → 平台回执闭环 → 冷重放验证"]
-        Agency --> Review --> Media --> Receipt --> Obs
-    end
+    RT --> MC
+    MC --> Out
+    MC -. "防抖异步 JSON (0ms 阻塞)" .-> BK["bookkeep_turns / consolidate / solitary_reflect"]
+    BK --> Store
 ```
 
-### 1. 双作者世界生态：客观发生 ≠ 主观体验 (`World Author` × `CharacterInterior`)
-普通 Agent 的“今天去了哪里”是在回复你时现编的一段话。在 World V2 中，一次生活经历必须由**两个彼此隔离的作者**共同完成：
-1. **外部世界作者 (`World Author`)**：负责推动客观世界运转——按学期日历展开每周课表（[`world_planning.py`](src/companion_daemon/world_v2/world_planning.py)、[`day_skeleton.py`](src/companion_daemon/world_v2/day_skeleton.py)）、生成长程生活展望（[`world_outlook_runtime.py`](src/companion_daemon/world_v2/world_outlook_runtime.py)）、驱动 NPC 室友/朋友的独立动议（[`npc_initiative.py`](src/companion_daemon/world_v2/npc_initiative.py)），并为角色正在执行的计划结算客观环境后果（[`world_consequence_contract.py`](src/companion_daemon/world_v2/world_consequence_contract.py)，包含顺利完成、意外插曲或生活小挫折）。
-2. **角色主观回应 (`Character Life Response` → `Experience.2`)**：客观事件结算后，[`character_life_response_runtime.py`](src/companion_daemon/world_v2/character_life_response_runtime.py) 将客观结果交给角色模型产生**私密主观感受**，再由 [`character_life_experience_runtime.py`](src/companion_daemon/world_v2/character_life_experience_runtime.py) 铸造为双源绑定的 `Experience.2`。**“课表上有早八”只代表客观安排，只有她真正经历并产生主观反应后才成为她的记忆。**
+### 1. 入口与运行调度（`napcat_cli.py` / `app.py` / `runtime.py`）
+- **生产路由入口**：[`src/companion_daemon/napcat_cli.py`](src/companion_daemon/napcat_cli.py) 中的 `create_app()` 检查 `.env` 的 `GIRL_AGENT_MIND_ENGINE`；为 `v3` 时直接挂载 [`mind_v3/app.py`](src/companion_daemon/mind_v3/app.py) 的 `create_mind_v3_app()`（默认监听 `127.0.0.1:8787`）。独立服务入口见 [`mind_v3/cli.py`](src/companion_daemon/mind_v3/cli.py)。
+- **HTTP 接口**：`POST /onebot/event` 校验事件令牌后非阻塞入队（忽略群聊与心跳）；`GET /health` 返回运行态、模型、缓存与调度摘要；本地回环（`127.0.0.1` / `localhost`）提供 `GET /dashboard`、`/mind-v3/snapshot`、`/mind-v3/dashboard/data`、`/mind-v3/interactions`（双向现实交互如转账/外卖/包裹）及媒体/语音只读路由。
+- **异步调度协调**：[`MindV3Runtime`](src/companion_daemon/mind_v3/runtime.py) 协调入站多气泡聚合与生成期插话抢占（`_ingress_epoch`）、连续物理感官到达（`poll_sensory_inbox`）、5 秒主循环 `_scheduler_loop`（推进 `run_world_tick`、`run_organic_triggers`、`process_due_wakes`）及启动断线 QQ 历史回补（`backfill_missed_qq_messages`）。
 
-### 2. 严密的事实来源闭包与反幻觉重选 (`Source Closure & Grounded Review`)
-- **加密证据链绑定**：所有进入模型视野的经历、课表、B 站视频、过往对话均携带不可伪造的 `authority_event_ref`、`world_revision` 与 SHA-256 `payload_hash`。
-- **零模板冒充的受约束重选**：[`visible_grounded_review.py`](src/companion_daemon/world_v2/visible_grounded_review.py) 核验角色输出中的事实声明是否越界或捏造未发生的历史。一旦发现无根据的事实幻觉，系统将**精确失败原因与可用证据清单返回给同一角色模型进行一次受约束重选**；绝不放行幻觉，也绝不用本地硬编码话术冒充角色。
+### 2. Ring 1 — 连续心智内核与后台异步记账（`MindCore` & `bookkeeper`）
+- **`MindCore`**（[`src/companion_daemon/mind_v3/mind_core.py`](src/companion_daemon/mind_v3/mind_core.py)）：
+  - **双层 KV-Cache 前缀**：Tier-0 不可变前缀（`build_static_character_prefix`，由 `configs/character.yaml`、`MemoryRiver.core_life_atlas` 九大 20 年因果弧与动作/格式合同构成）+ Tier-1 慢周期成长续篇（`render_evolving_chronicle`）与跨周/跨月主线（`render_macro_horizon_tier1`）。
+  - **前台思考 `think()`**：在 `plain_tags` 模式下输出纯中文 `<想>...</想>`、`<说>...</说>` 与 `[标签]` 动作（同步支持 `json` 模式 `parse_mind_action`），并在兼容供应商上使用按块锚定的原生多轮历史（`_build_native_chat_history`）。配合 VAN 突显度熔断（`compute_stimulus_salience`）、0ms 低熵观察（[`entropy_observer.py`](src/companion_daemon/mind_v3/entropy_observer.py)）、单向活词土壤（[`living_lexicon.py`](src/companion_daemon/mind_v3/living_lexicon.py)）与统计重复/节奏觉察组织当轮感知上下文。
+- **后台异步 `bookkeeper` 与慢变量整理**：
+  - `plain_tags` 前台不等待结构化写库：`MindV3Runtime._enqueue_bookkeep_turn()` 收集每轮对话与未发出的 `<想>` 独白，按防抖参数聚合后由 `MindCore.bookkeep_turns()` 调用独立 Cold-Writer（`bookkeeper_llm`）输出严格 JSON，异步更新 `LivingNotebook`、`affect_delta`、现实行动意图、`aftermath_seconds` / `afterglow`、单向活词（仅采纳对方原话）与 TTT 个人观点沉淀（`semantic_takeaway`）。
+  - 另有慢周期 `consolidate_long_term_memory()` 统一回顾现实经历、独处、NPC、文化见闻与聊天记录以更新 Tier-1 成长续篇；重大现实 `causal` 事件先经纯私密 `solitary_reflect()`（零 `<说>` 通道）消化，仅当自主产生 `[想找他]` 时才触发外呼考量。
+- **`UnifiedLLMClient`**（[`src/companion_daemon/mind_v3/llm_client.py`](src/companion_daemon/mind_v3/llm_client.py)）：统一支持 `openrouter`（双断点 `cache_control`）、`deepseek`、`tokenhub`、`gemini`，内置高温 `top_p` 护栏（阈值以 `llm_client.py:_resolve_top_p` 为准），并将每次调用的 token、缓存命中与人民币估算成本写入 `MindV3Store`。
 
-### 3. 真实外部世界感知与全模态表达 (`Bilibili Omni-Perception` & `Embodied Media`)
-- **她真的在刷 B 站 (`External World Perception`)**：[`external_world_perception/bilibili.py`](src/companion_daemon/world_v2/external_world_perception/bilibili.py) 实现了完整的 B 站信息流漏斗、字幕流提取、480×270 故事板网格切片与 `Qwen-Omni` 音视频多模态理解。她不仅会在闲暇时自己刷视频并主动把好玩的视频分享给你，还能直接点开你发给她的 B 站链接或 QQ 小程序卡片，看完视频内容后和你讨论细节。
-- **具身视觉与多模态输出**：
-  - **上下文绑定的真实感摄影**：[`event_ecology_media.py`](src/companion_daemon/world_v2/event_ecology_media.py) 与 [`media_embodiment.py`](src/companion_daemon/media_embodiment.py) 将她当前的所在地点、穿着、光线、微表情与镜头语言绑定，支持从日常随手拍、对镜自拍到亲密氛围照的自主创作与视觉质检；
-  - **语义表情包金库 (`Sticker Vault`)**：[`sticker_vault.py`](src/companion_daemon/world_v2/sticker_vault.py) 支持她根据情绪自主挑选猫猫梗图/表情包，并能精准看懂你发的表情包与 QQ 表情回应（`Reaction`）；
-  - **双向语音交互 (`QQ Voice`)**：[`qq_voice.py`](src/companion_daemon/world_v2/qq_voice.py) 支持入站语音转写与出站自然语音合成。
+### 3. Ring 1 — 自传体记忆河（`MemoryRiver`）
+- [`MemoryRiver`](src/companion_daemon/mind_v3/memory_river.py) 以只读 URI（`?mode=ro`）读取 World V2 账本 `data/companion.epoch2.sqlite` 中的 `world_v2_recall_documents` 与 `world_recall_embedding_cache`（1024 维 `bge-m3` 向量），并结合 `autobiographical_traces` 挂载 20 年成长记忆与补充段落。
+- `spontaneous_recall()` 融合 6 维 CCRT 共鸣、本地 `bge-m3` 向量相似度、CJK 2-gram 与 Ebbinghaus 三级时间衰减；`add_semantic_repertoire()` 负责剥离时空外壳的 TTT 个人语料沉淀与旧观点覆盖；`detect_prior_knowledge_mismatch()` 与 `prospective_trigger_candidates()` / `detect_organic_resonance()` 负责双向信息差校验与触景生情触发。
 
-### 4. 4GB+ 生产账本的亚秒级增量引擎与极致成本控制
-- **Split Head State 与 `bytearray` 原地尾部追加**：[`sqlite_ledger.py`](src/companion_daemon/world_v2/sqlite_ledger.py) 采用分片头状态行存储（`world_v2_head_state_items`）、增量语义哈希与 `bytearray` 原地尾部追加技术。即使生产数据库增长至 **4.3 GB+、84,000+ 账本序列、200 MB+ 审计状态**，单次 `ModelResultRecorded,ProposalRecorded` 提交的状态增量编码与全量 SHA-256 完整性校验也仅需 **`~198ms`**（相比全量拼接提速 **7.5 倍**）。
-- **零拷贝结构不可变证明与快照复用**：[`immutable_value_cache.py`](src/companion_daemon/world_v2/immutable_value_cache.py) 基于 `weakref` 实现 `FrozenModel` O(1) 结构不可变缓存，配合 [`context_read_scope.py`](src/companion_daemon/world_v2/context_read_scope.py) 与 [`context_capsule.py`](src/companion_daemon/world_v2/context_capsule.py) 消除同一轮内的重复编译，将 500+ 条复合生活经历的权限校验与材料编译压缩至 **`~178ms`**。
-- **Prefix Cache 友好与分层路由**：固定 Prompt 前缀布局最大化主模型 KV Cache 命中率，配合按量计费的轻量模型后台分层路由与休眠跳过机制，在保持全天候连续生活推演的同时将后台日均成本控制在 **¥1–2** 量级。
+### 4. Ring 2 — 独立外部世界（`WorldEngine` & `ExternalFeedsClient`）
+- [`WorldEngine`](src/companion_daemon/mind_v3/world_engine.py) 独立推演客观现实与 `EmbodiedState`：包含 Borbély 双进程精力模型（`compute_borbely_energy`）、昼夜节律与睡眠稳态、确定性上海人生阶段时钟（`compute_biographical_stage`）、带 `unknown_boundary` 的 `causal` / `ambient` 事件、核心与动态 NPC 演化、`advance_macro_horizon()` 宏观生活主线，以及 `render_present_world()`（入站压缩与过时场景隔离）。
+- [`ExternalFeedsClient`](src/companion_daemon/mind_v3/external_feeds.py) 拉取 Open-Meteo 上海天气（带缓存）及睡眠门控公开文化/生活流（B 站热门、豆瓣书评与热映电影、知乎日报、中新文化 RSS，强制 7 天内新鲜度）。
 
-### 5. 全景命运世界线控制台 (`World V2 Dashboard`)
-内置单页 6 域 Bento 实时观测台（[`world_v2_dashboard_ui.py`](src/companion_daemon/world_v2/world_v2_dashboard_ui.py)）：
-- **命运世界线 (`Fate Worldline`)**：可视化长程世界展望、人生阶段弧线与关键转折；
-- **7 日全周日程与实际轨迹对照**：同屏对比“客观课表/安排”与“她的自主计划及实际执行结果”；
-- **意识与情绪透视**：实时查看最近一轮的 `Appraisal` 评估、情绪张力、关系残余与记忆召回命中链路；
-- **实时成本仪表盘 (`Cost Meter`)**：按日/按模块追踪 Token 消耗与真实人民币账单。
+### 5. Ring 3 — QQ 具身渠道、唤醒治理与持久化（`channel_qq` / `OutreachGovernor` / `MediaPlugin` / `MindV3Store`）
+- [`QQChannelPlugin`](src/companion_daemon/mind_v3/channel_qq.py)：OneBot v11 私聊解析与投递，按北京时间渲染带自然时间隔断和 `Fuzzy-Trace` 折叠的窗口记录（`render_sensory_feed`）；发送时计算多气泡打字节奏延迟（`_compute_bubble_cadence_delays`）、校验出站 B 站 BV 号、执行 QQ 120 秒撤回窗口与引用回复。
+- [`OutreachGovernor`](src/companion_daemon/mind_v3/outreach_governor.py)：仅约束自动后台唤醒（4 级优先级、半衰期 3 小时指数衰减社交压力、2 阶段 Attention Afterglow 及连续感官渗透），绝不拦截活跃回复。
+- [`MediaPlugin`](src/companion_daemon/mind_v3/media_plugin.py)：负责表情包金库、豆包 Seed-ICL 2.0 语音、联网搜索、生活照生成及入站语音/B 站/富附件解析（部分能力复用 `world_v2` 工具模块）。
+- [`MindV3Store`](src/companion_daemon/mind_v3/store.py)：将 Mind v3 全部运行时状态持久化至单一轻量 SQLite WAL 库 `data/mind_v3.sqlite`（8 张业务表 + `kv_state`）。
+
+### 6. World V2 的定位（回退引擎 + 前史数据源）
+- **回退引擎**：将 `.env` 中 `GIRL_AGENT_MIND_ENGINE` 设为 `v2`（或移除）时，`napcat_cli.py` 回退至 `world_v2/qq_c2c_onebot_app.py`（写入 `data/companion.epoch2.sqlite`）；`companion-daemon`（`app.py`，8765 端口）与 `companion-sim` 也属于 World V2。
+- **前史数据源与临时代码依赖**：Mind v3 运行时只读消费 `data/companion.epoch2.sqlite` 的 20 年前史与 BGE 向量，并通过受控白名单直接复用少数 `world_v2` 媒体/卫生工具模块（由 [`tests/mind_v3/test_import_boundary.py`](tests/mind_v3/test_import_boundary.py) 守门防止新增依赖）。
 
 ---
 
-## 三、 快速开始
+## 二、 快速开始与配置
 
 ### 环境要求
-- Python 3.12+
-- [`uv`](https://docs.astral.sh/uv/)
+- Python 3.12+ 与 [`uv`](https://docs.astral.sh/uv/)（固定虚拟环境 `.venv`）
 
 ```bash
 uv sync
 ```
 
-在项目根目录配置 `.env`（切勿提交 `.env`、生产 SQLite 数据库或私人聊天记录）：
-- 主角色模型与后台推理：`DEEPSEEK_API_KEY`（及可选按量计费备用/分层模型密钥）
-- 多模态视觉、语音、生图与 Embedding：按需配置对应 OpenAI-compatible 密钥
-- 本地端侧话轮终点估计器：默认连接本机 MLX Server (`mlx-community/Qwen3-1.7B-4bit`)
+### 核心配置（`.env` + `configs/character.yaml`）
+配置结构见 [`src/companion_daemon/mind_v3/config.py`](src/companion_daemon/mind_v3/config.py)（`load_mind_v3_config`）与 [`src/companion_daemon/config.py`](src/companion_daemon/config.py)：
+- **引擎开关**：`GIRL_AGENT_MIND_ENGINE=v3`
+- **主角色路由与格式**：`MIND_V3_PROVIDER`（支持 `openrouter` / `deepseek` / `tokenhub` / `gemini`）、`MIND_V3_OUTPUT_MODE`（`plain_tags` / `json`）、对应 API Key 与可选模型覆写（`MIND_V3_OPENROUTER_MODEL`、`MIND_V3_DEEPSEEK_MODEL`、`MIND_V3_TOKENHUB_MODEL`、`MIND_V3_GEMINI_MODEL`、`MIND_V3_*_REASONING_EFFORT`、`MIND_V3_BOOKKEEPER_DEBOUNCE_SECONDS`）。
+  - 当 `MIND_V3_PROVIDER` 为 `openrouter` 或 `tokenhub` 且配置了 `DEEPSEEK_API_KEY` 时，`MindV3Runtime` 自动将后台 `bookkeeper` 与 `WorldEngine` 分流至 `deepseek`（见 [`runtime.py`](src/companion_daemon/mind_v3/runtime.py)）。
+  - 注：当前 Mind v3 各路径的采样温度与惩罚参数位于 [`mind_core.py`](src/companion_daemon/mind_v3/mind_core.py) 与 [`world_engine.py`](src/companion_daemon/mind_v3/world_engine.py) 源码中，不从 `.env` 读取。
+- **数据库路径**：`MIND_V3_DB_PATH`（默认 `data/mind_v3.sqlite`，可写）、`MIND_V3_PREHISTORY_DB_PATH`（默认 `data/companion.epoch2.sqlite`，严格只读）。
+- **QQ OneBot / NapCat 与本地 Embedding**：`QQ_ADAPTER=napcat`、`NAPCAT_API_URL`、`NAPCAT_ACCESS_TOKEN`、`NAPCAT_EVENT_TOKEN`、`NAPCAT_ALLOWED_PRIVATE_USER_IDS`；本机向量服务 `WORLD_V2_RECALL_EMBEDDING_BASE_URL` / `WORLD_V2_RECALL_EMBEDDING_MODEL`（默认 `http://127.0.0.1:8190/v1` / `bge-m3`）。
+- **World V2 回退配置**：`WORLD_V2_CHARACTER_PROVIDER`、`WORLD_V2_CHARACTER_MODEL`、`WORLD_V2_CHARACTER_TEMPERATURE` 等。
 
-如果需要显式指定代理：
+### 启动服务与 Dashboard
 ```bash
-export OPENAI_PROXY_URL=http://127.0.0.1:7897
-```
-
-### 启动 NapCat / OneBot QQ 私聊宿主
-
-```bash
+# 通过 NapCat / OneBot 统一生产入口启动（根据 GIRL_AGENT_MIND_ENGINE=v3 路由 Mind v3）
 scripts/run_napcat_adapter.sh
-```
-通用 OneBot v11 入口：
-```bash
+
+# 通用 OneBot v11 入口
 scripts/run_onebot_adapter.sh
-```
-详细 NapCat 配置说明见 [`docs/napcat-setup.md`](docs/napcat-setup.md)。
 
-### 打开全景 Dashboard
-
-在 `.env` 中配置只读算子令牌：
-```dotenv
-WORLD_V2_DASHBOARD_OPERATOR_TOKEN=replace-with-a-random-local-secret
+# 或直接启动独立 Mind v3 FastAPI 服务
+.venv/bin/python -m companion_daemon.mind_v3.cli --host 127.0.0.1 --port 8787
 ```
-浏览器访问：
+
+本地回环访问 Mind v3 Dashboard（需通过 `127.0.0.1` / `localhost` 访问）：
 ```bash
-open http://127.0.0.1:8765/dashboard
+open http://127.0.0.1:8787/dashboard
 ```
+详细 NapCat 接线步骤见 [`docs/napcat-setup.md`](docs/napcat-setup.md)。
 
-### 本地模拟与分层测试门禁
-
-完整测试套件包含 5,000+ 条覆盖账本冷重放、证据闭包、并发 CAS 与多模态链路的回归测试。日常开发推荐使用分层极速入口：
-
+### 测试与健康体检
 ```bash
-# 最小 schema / appraisal 冒烟测试
-uv run python scripts/test_fast.py --tier smoke
+# Mind v3 全部单元测试（含 World V2 依赖边界守门）
+.venv/bin/python -m pytest tests/mind_v3/ -q -p no:cacheprovider
 
-# 默认：CharacterInterior / LLM 核心链路
-uv run python scripts/test_fast.py
+# Mind v3 运行库零成本机械健康/成本审计（可加 --run-ai-critic 运行 48h 评价）
+.venv/bin/python -m companion_daemon.mind_v3.critic_audit
 
-# 调度、QQ Host、话轮节奏与延迟触发
-uv run python scripts/test_fast.py --tier host
-
-# 仅重跑上次失败的用例
-uv run python scripts/test_fast.py --last-failed
-
-# 提交前完整门禁
+# 完整全量回归（涵盖 mind_v3、world_v2 与顶层适配测试）
 uv run python scripts/test_fast.py --tier full
 ```
 
 ---
 
-## 四、 核心架构文档索引
+## 三、 核心文档与协作索引
 
-开始修改 World V2 或排查线上问题前，请先阅读：
+开始修改代码或排查线上问题前，请先阅读：
 
-- [`AGENTS.md`](AGENTS.md)：协作宗旨与“角色决定 vs. 系统硬边界”最高准则。
-- [`CONTEXT.md`](CONTEXT.md)：World V2 领域词汇表与权威概念边界。
+- [`AGENTS.md`](AGENTS.md)：协作宗旨、双引擎边界、温度分域与“角色决定 vs. 系统硬边界”最高准则。
+- [`CLAUDE.md`](CLAUDE.md)：面向 AI Agent 的 Mind v3 代码库地图、路由、脚本与不变量索引。
+- [`docs/operations/architecture-map-and-scars.md`](docs/operations/architecture-map-and-scars.md)：1 页真源地图（含 v3 现行真源 + v2 回退索引）与历史血泪坑清单。
+- [`docs/operations/collaboration-and-operation-habits.md`](docs/operations/collaboration-and-operation-habits.md)：工程协作习惯、线上只读排障与迭代流程。
+- [`docs/roadmap/living-presence-north-star.md`](docs/roadmap/living-presence-north-star.md)：活人感北极星验收清单。
 - [`docs/adr/0010-controlled-high-variance-character-agency.md`](docs/adr/0010-controlled-high-variance-character-agency.md)：ADR-0010 受控高随机与角色完全自治架构决议。
-- [`docs/design/girl-agent-design-intent.md`](docs/design/girl-agent-design-intent.md)：产品体验总纲与设计意图。
-- [`docs/operations/collaboration-and-operation-habits.md`](docs/operations/collaboration-and-operation-habits.md)：工程定位与运行维护规范。
-- [`docs/cost-control.md`](docs/cost-control.md) & [`docs/visual-identity.md`](docs/visual-identity.md)：成本控制体系与视觉身份规范。
+- [`.agents/skills/`](.agents/skills/)：本仓库去抽象化工程技能（含 `girl-agent-docs-and-session-hygiene`、`girl-agent-iteration-discipline`、`girl-agent-harness-governance` 等）。

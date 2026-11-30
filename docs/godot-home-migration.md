@@ -1,5 +1,7 @@
 # 小屋迁移：Canvas TileRoom → Godot 4
 
+> ⚠️ 截至 2026-11-30：本文描述 World V2 时期设计，现行引擎为 Mind v3，仅作历史参考。
+
 ## 决定
 
 Canvas TileRoom 的实验性 2.5D 渲染不再作为小屋的目标实现。它保留在仓库中，供历史

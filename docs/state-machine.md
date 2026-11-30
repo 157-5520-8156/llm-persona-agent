@@ -1,5 +1,7 @@
 # Emotional State Machine
 
+> ⚠️ 截至 2026-11-30：本文描述 World V2 时期设计，现行引擎为 Mind v3，仅作历史参考。
+
 沈知栀的状态机目标不是简单地给回复套语气，而是形成闭环。当前设计明确借鉴 EchoText 的 Plutchik 情绪系统，但运行在本项目自己的 QQ/微信/MCP 中枢里：
 
 ```text
