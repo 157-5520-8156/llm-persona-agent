@@ -43,6 +43,7 @@ from .memory_river import (
 from .models import (
     SHANGHAI_TZ,
     CallTelemetry,
+    EmbodiedTransitionProposal,
     LivingNotebook,
     MindAction,
     to_shanghai,
@@ -3456,12 +3457,19 @@ class MindCore:
                     )
                     if last_th_at is None or last_th_at <= conv_max_at:
                         self.store.save_kv(ACTIVE_INNER_THREAD_KV_KEY, [], at=now_cst)
+        raw_emb_prop = raw_out.get("embodied_proposal")
+        embodied_proposal = (
+            EmbodiedTransitionProposal.from_dict(raw_emb_prop)
+            if isinstance(raw_emb_prop, dict)
+            else None
+        )
         return {
             "notebook_update": nb_upd,
             "affect_delta": affect_delta,
             "life_intention": life_intent,
             "aftermath_seconds": aftermath_s,
             "afterglow": afterglow,
+            "embodied_proposal": embodied_proposal,
             "action": synth_action,
             "now_cst": now_cst,
         }

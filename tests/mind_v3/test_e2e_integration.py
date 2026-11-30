@@ -15,6 +15,7 @@ from companion_daemon.mind_v3.models import (
     SHANGHAI_TZ,
     CallTelemetry,
     ChatMessage,
+    EmbodiedTransitionProposal,
     MindAction,
     WorldEvent,
     now_shanghai,
@@ -451,8 +452,15 @@ async def test_closed_living_loop_agency_world_memory_digest_and_shared_tom(
         # Cognitive boundary closed automatically!
         assert rt.store.recent_world_events(limit=5)[-1].shared_with_user is True
         assert rt.memory.detect_prior_knowledge_mismatch("听说你在愚园路书店偶遇苏汀学姐聊北京复试了？") is None
-        # Self-chosen sleep via life_intention set asleep=True cleanly!
-        assert rt.world.load_embodied().asleep is True
+        # Structured sleep transition normalizes public venue back to residence and sets asleep=True!
+        rt.world.apply_state_proposal(
+            EmbodiedTransitionProposal(sleep_transition="enter", activity="洗漱睡觉"),
+            now=t2,
+        )
+        emb_bed = rt.world.load_embodied()
+        assert emb_bed.asleep is True
+        assert emb_bed.location_kind == "residence"
+        assert "宿舍" in emb_bed.location
     finally:
         await rt.aclose()
 
@@ -735,13 +743,19 @@ async def test_wave1_organic_triggers_replace_hourly_polling_with_zero_noise_and
         assert fake_llm.calls[-1]["purpose"] == "mind_v3_prospective_reminder"
         assert await rt.run_organic_triggers(now=datetime(2026, 11, 26, 14, 25, tzinfo=SHANGHAI_TZ)) is None
 
-        # 4. Late-night drowsiness -> `circadian_winddown` ONCE & honors self-chosen sleep
+        # 4. Late-night drowsiness -> `circadian_winddown` ONCE & structured sleep transition
         emb = rt.world.load_embodied()
         emb.awake_hours = 16.0
         emb.asleep = False
         rt.world.save_embodied(emb)
-        kind3 = await rt.run_organic_triggers(now=datetime(2026, 11, 26, 23, 30, tzinfo=SHANGHAI_TZ))
+        t_winddown = datetime(2026, 11, 26, 23, 30, tzinfo=SHANGHAI_TZ)
+        kind3 = await rt.run_organic_triggers(now=t_winddown)
         assert kind3 == "circadian_winddown"
+        assert rt.world.get_pending_intention() == "洗漱睡觉"
+        rt.world.apply_state_proposal(
+            EmbodiedTransitionProposal(sleep_transition="enter", activity="洗漱睡觉"),
+            now=t_winddown,
+        )
         assert rt.world.load_embodied().asleep is True
 
         # 5. Prolonged >=18h silence + lingering thought -> 6D CCRT rumination (when awake)
@@ -915,7 +929,10 @@ async def test_wave2_biographical_clock_macro_horizon_consolidation_and_bedtime_
     try:
         # 2. Bedtime sleep fix: sleeping at 22:58 stays asleep at 23:10 (never false-wakes!)
         t_bed = datetime(2026, 11, 25, 22, 58, tzinfo=SHANGHAI_TZ)
-        rt.world.apply_self_intention("洗漱睡觉", now=t_bed)
+        rt.world.apply_state_proposal(
+            EmbodiedTransitionProposal(sleep_transition="enter", activity="洗漱睡觉"),
+            now=t_bed,
+        )
         assert rt.world.load_embodied().asleep is True
         ev_2310 = await rt.world.tick(now=datetime(2026, 11, 25, 23, 10, tzinfo=SHANGHAI_TZ))
         assert ev_2310 is None

@@ -9,7 +9,12 @@ import pytest
 
 from companion_daemon.mind_v3.clock import SHANGHAI_TZ, FakeClock
 from companion_daemon.mind_v3.config import MindV3Config, REPO_ROOT
-from companion_daemon.mind_v3.models import CallTelemetry, ChatMessage, LivingNotebook
+from companion_daemon.mind_v3.models import (
+    CallTelemetry,
+    ChatMessage,
+    EmbodiedTransitionProposal,
+    LivingNotebook,
+)
 from companion_daemon.mind_v3.runtime import MindV3Runtime
 
 
@@ -277,8 +282,10 @@ async def test_fake_clock_sleep_wake_duration_and_afternoon_mood_cleanup(tmp_pat
         # Disable world LLM so deterministic circadian wake produces exact wake duration check
         rt.world.llm = None
 
-        # 23:10 -> goes to sleep under FakeClock
-        rt.world.apply_self_intention("洗漱睡觉")
+        # 23:10 -> goes to sleep under FakeClock via structured proposal
+        rt.world.apply_state_proposal(
+            EmbodiedTransitionProposal(sleep_transition="enter", activity="洗漱睡觉")
+        )
         emb_sleep = rt.world.load_embodied()
         assert emb_sleep.asleep is True
         assert rt.world._load_meta()["sleep_started_at"] == "2025-05-10T23:10:00+08:00"

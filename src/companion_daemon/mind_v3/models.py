@@ -6,7 +6,7 @@ from datetime import datetime
 import math
 from typing import Any
 
-from .clock import SHANGHAI_TZ, now_shanghai
+from .clock import SHANGHAI_TZ, now_shanghai as now_shanghai
 
 
 def to_shanghai(dt: datetime | str | None) -> datetime | None:
@@ -72,9 +72,122 @@ class NPCProfile:
     last_updated_at: datetime | None = None
 
 
+VALID_LOCATION_KINDS: frozenset[str] = frozenset(
+    {"residence", "campus_study", "dining", "public_venue", "transit"}
+)
+
+
+def normalize_location_kind(value: Any, *, default: str = "residence") -> str:
+    """Normalize a location_kind value into the closed set of 5 physical venue kinds."""
+    if value is None:
+        return default
+    raw = str(value).strip().lower()
+    if not raw:
+        return default
+    if raw in VALID_LOCATION_KINDS:
+        return raw
+    return "public_venue"
+
+
+@dataclass(slots=True)
+class EmbodiedTransitionProposal:
+    """Structured state-transition proposal emitted by WorldEngine/Bookkeeper and validated by WorldEngine."""
+
+    location_kind: str | None = None
+    location: str | None = None
+    activity: str | None = None
+    sleep_transition: str | None = None  # "enter" | "wake" | None
+    activity_absorption: float | None = None
+    co_presence: str | None = None
+    physical_friction: str | None = None
+    physical_feel: str | None = None
+    appearance: str | None = None
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: Any,
+        *,
+        currently_asleep: bool = False,
+    ) -> "EmbodiedTransitionProposal | None":
+        if not isinstance(data, dict):
+            return None
+
+        raw_kind = data.get("location_kind")
+        loc_kind = (
+            normalize_location_kind(raw_kind, default="public_venue")
+            if raw_kind is not None and str(raw_kind).strip()
+            else None
+        )
+        raw_loc = data.get("location")
+        loc = raw_loc.strip() if isinstance(raw_loc, str) and raw_loc.strip() else None
+
+        raw_act = data.get("activity") if "activity" in data else data.get("current_activity")
+        act = raw_act.strip() if isinstance(raw_act, str) and raw_act.strip() else None
+
+        sleep_trans: str | None = None
+        raw_st = data.get("sleep_transition")
+        if isinstance(raw_st, str) and raw_st.strip().lower() in {"enter", "wake"}:
+            sleep_trans = raw_st.strip().lower()
+        elif isinstance(data.get("asleep"), bool):
+            if data["asleep"]:
+                sleep_trans = "enter"
+            elif currently_asleep:
+                sleep_trans = "wake"
+
+        act_abs: float | None = None
+        raw_abs = data.get("activity_absorption")
+        if raw_abs is not None and not isinstance(raw_abs, bool):
+            try:
+                f = float(raw_abs)
+                if math.isfinite(f):
+                    act_abs = max(0.0, min(1.0, f))
+            except (TypeError, ValueError):
+                pass
+
+        co_p = (
+            data["co_presence"].strip()
+            if "co_presence" in data and isinstance(data["co_presence"], str)
+            else None
+        )
+        phys_f = (
+            data["physical_friction"].strip()
+            if "physical_friction" in data and isinstance(data["physical_friction"], str)
+            else None
+        )
+        phys_feel = (
+            data["physical_feel"].strip()
+            if isinstance(data.get("physical_feel"), str) and data["physical_feel"].strip()
+            else None
+        )
+        app = (
+            data["appearance"].strip()
+            if isinstance(data.get("appearance"), str) and data["appearance"].strip()
+            else None
+        )
+
+        if all(
+            v is None
+            for v in (loc_kind, loc, act, sleep_trans, act_abs, co_p, phys_f, phys_feel, app)
+        ):
+            return None
+        return cls(
+            location_kind=loc_kind,
+            location=loc,
+            activity=act,
+            sleep_transition=sleep_trans,
+            activity_absorption=act_abs,
+            co_presence=co_p,
+            physical_friction=phys_f,
+            physical_feel=phys_feel,
+            appearance=app,
+        )
+
+
 @dataclass(slots=True)
 class EmbodiedState:
     location: str = "华东师大宿舍"
+    location_kind: str = "residence"
     current_activity: str = "空闲休息"
     physical_friction: str = ""
     appearance: str = "穿干净舒服的日常卫衣，自然黑色中长发松松披着或扎低马尾"
@@ -96,6 +209,7 @@ class EmbodiedState:
     def to_dict(self) -> dict[str, Any]:
         return {
             "location": self.location,
+            "location_kind": self.location_kind,
             "current_activity": self.current_activity,
             "physical_friction": self.physical_friction,
             "appearance": self.appearance,
@@ -132,6 +246,7 @@ class EmbodiedState:
         raw_loc = data.get("location")
         return cls(
             location=str(raw_loc) if raw_loc is not None else "华东师大宿舍",
+            location_kind=normalize_location_kind(data.get("location_kind"), default="residence"),
             current_activity=str(data.get("current_activity") or "空闲休息"),
             physical_friction=str(data.get("physical_friction") or ""),
             appearance=str(data.get("appearance") or "穿干净舒服的日常卫衣"),

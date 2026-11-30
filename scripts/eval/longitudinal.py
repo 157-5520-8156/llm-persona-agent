@@ -31,6 +31,7 @@ if str(REPO_ROOT) not in sys.path:
 if str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 
+from companion_daemon.mind_v3.models import EmbodiedTransitionProposal  # noqa: E402
 from scripts.eval._common import (  # noqa: E402
     LONGITUDINAL_DIR,
     SHANGHAI_TZ,
@@ -600,8 +601,14 @@ async def run_longitudinal(
                         wake_dt = _dt(8, 35)
                         sim_clock.set(wake_dt)
                         emb_w = rt.world.load_embodied()
-                        emb_w.asleep = False
-                        rt.world.reset_affect_on_sleep(embodied=emb_w, now=wake_dt, slept_hours=7.3, save=True)
+                        if emb_w.asleep:
+                            rt.world.apply_state_proposal(
+                                EmbodiedTransitionProposal(sleep_transition="wake"),
+                                now=wake_dt,
+                                force_wake=True,
+                            )
+                        else:
+                            rt.world.reset_affect_on_sleep(embodied=emb_w, now=wake_dt, slept_hours=7.3, save=True)
                         rt.mind.apply_sleep_homeostasis(now=wake_dt, slept_well=True)
                         day_trace.append("- **Morning Wake (08:35)**: sleep homeostasis reset applied")
 
@@ -646,8 +653,11 @@ async def run_longitudinal(
                             await _check_budget()
                             emb_day = rt.world.load_embodied()
                             if emb_day.asleep:
-                                emb_day.asleep = False
-                                rt.world.save_embodied(emb_day)
+                                rt.world.apply_state_proposal(
+                                    EmbodiedTransitionProposal(sleep_transition="wake"),
+                                    now=wt_dt,
+                                    force_wake=True,
+                                )
                             ev_wt = await rt.run_world_tick(now=wt_dt)
                             await _check_budget()
                             if ev_wt is not None:
@@ -674,11 +684,17 @@ async def run_longitudinal(
                             sim_clock.set(turn_dt)
 
                             emb_t = rt.world.load_embodied()
-                            emb_t.asleep = False
+                            if emb_t.asleep:
+                                emb_t = rt.world.apply_state_proposal(
+                                    EmbodiedTransitionProposal(sleep_transition="wake"),
+                                    now=turn_dt,
+                                    force_wake=True,
+                                )
                             if beat.energy_override is not None:
                                 emb_t.energy_level = beat.energy_override
                             if beat.high_absorption:
                                 emb_t.location = "华东师大教书院教室"
+                                emb_t.location_kind = "campus_study"
                                 emb_t.current_activity = "正在上专业研讨课并做笔记，手机倒扣静音"
                                 emb_t.activity_absorption = 0.86
                             else:
@@ -822,11 +838,13 @@ async def run_longitudinal(
 
                     sleep_dt = max(_dt(23, 40), sim_clock.now() + timedelta(minutes=10))
                     sim_clock.set(sleep_dt)
-                    emb_sleep = rt.world.load_embodied()
-                    emb_sleep.asleep = True
-                    emb_sleep.current_activity = "熟睡中"
-                    emb_sleep.updated_at = sleep_dt
-                    rt.world.save_embodied(emb_sleep)
+                    rt.world.apply_state_proposal(
+                        EmbodiedTransitionProposal(
+                            sleep_transition="enter",
+                            activity="熟睡中",
+                        ),
+                        now=sleep_dt,
+                    )
                 except BudgetExceededError:
                     budget.stopped_due_to_budget = True
 

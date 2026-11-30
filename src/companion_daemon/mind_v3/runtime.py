@@ -2501,6 +2501,15 @@ class MindV3Runtime:
                     )
                 await self._reconcile_world_from_action(synth_action, now=now_cst)
 
+            raw_emb_prop = res.get("embodied_proposal")
+            if raw_emb_prop is not None and hasattr(self.world, "apply_state_proposal"):
+                try:
+                    prop_res = self.world.apply_state_proposal(raw_emb_prop, now=now_cst)
+                    if inspect.isawaitable(prop_res):
+                        await prop_res
+                except Exception as exc:
+                    logger.warning("world.apply_state_proposal failed: %s", exc)
+
             # Equal-treatment Zillmann autonomic core-affect perturbation from bookkeeper
             raw_aff_bk = res.get("affect_delta")
             if isinstance(raw_aff_bk, dict) and hasattr(self.world, "perturb_core_affect"):

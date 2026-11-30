@@ -37,6 +37,7 @@ from companion_daemon.mind_v3.models import (
     CallTelemetry,
     ChatMessage,
     EmbodiedState,
+    EmbodiedTransitionProposal,
     LivingNotebook,
     MindAction,
     ScheduledWake,
@@ -982,9 +983,15 @@ async def test_audit_r2_recall_anti_telepathy_negative_napcat_id_and_dual_quote(
         assert act_dual.reply_to_bubble_index == 0
         assert act_dual.messages == ["胖成煤气罐了", "好嘞记着啦"]
 
-        # 4) apply_self_intention waking from sleep clears physical_friction & physical_feel
-        rt.world.apply_self_intention("困了先睡觉", now=_cst(2026, 11, 26, 23, 30))
-        rt.world.apply_self_intention("起床吃早饭", now=_cst(2026, 11, 27, 8, 0))
+        # 4) Structured wake transition clears physical_friction & physical_feel
+        rt.world.apply_state_proposal(
+            EmbodiedTransitionProposal(sleep_transition="enter", activity="睡觉"),
+            now=_cst(2026, 11, 26, 23, 30),
+        )
+        rt.world.apply_state_proposal(
+            EmbodiedTransitionProposal(sleep_transition="wake", activity="起床吃早饭"),
+            now=_cst(2026, 11, 27, 8, 0),
+        )
         w_wake = rt.world.render_present_world(_cst(2026, 11, 27, 8, 5))
         assert "入睡中" not in w_wake
         assert "正在睡觉，没看手机" not in w_wake
@@ -2993,6 +3000,7 @@ async def test_track_a_wave5_sleep_location_reset_stale_intention_quarantine_and
         rt.world.save_embodied(
             EmbodiedState(
                 location="华东师大闵行校区图书馆三楼",
+                location_kind="campus_study",
                 current_activity="整理期刊笔记",
                 co_presence="旁边有几个自习同学",
                 asleep=False,
@@ -3001,6 +3009,7 @@ async def test_track_a_wave5_sleep_location_reset_stale_intention_quarantine_and
         )
         woke = rt.world.reset_affect_on_sleep(now=t_sat_wake, slept_hours=7.5)
         assert "图书馆" not in woke.location and "宿舍" in woke.location
+        assert woke.location_kind == "residence"
         assert "期刊笔记" not in woke.current_activity
         assert woke.co_presence == ""
 
@@ -3012,7 +3021,13 @@ async def test_track_a_wave5_sleep_location_reset_stale_intention_quarantine_and
             at=t_winter,
         )
         rt.world.save_embodied(
-            EmbodiedState(location="老街书店柜台后", current_activity="盘货", asleep=False, updated_at=t_winter - timedelta(hours=12))
+            EmbodiedState(
+                location="老街书店柜台后",
+                location_kind="public_venue",
+                current_activity="盘货",
+                asleep=False,
+                updated_at=t_winter - timedelta(hours=12),
+            )
         )
         woke_jx = rt.world.reset_affect_on_sleep(now=t_winter, slept_hours=8.0)
         assert "嘉兴" in woke_jx.location
@@ -3023,6 +3038,7 @@ async def test_track_a_wave5_sleep_location_reset_stale_intention_quarantine_and
         rt.world.save_embodied(
             EmbodiedState(
                 location="华东师大闵行校区图书馆三楼",
+                location_kind="campus_study",
                 current_activity="翻资料",
                 asleep=False,
                 updated_at=t_pub,
@@ -3514,10 +3530,11 @@ async def test_commit1_track_a_invariants_bigrams_tags_sticker_correct_fact_and_
         assert not any("下周要去医院复查牙科" in a for a in nb_priv.concrete_anchors)
 
         # 5) Unified sleep-entry venue invariant across all 3 paths
-        # 5a) `apply_self_intention(wants_sleep)` while at library
+        # 5a) Structured `apply_state_proposal(sleep_transition="enter")` while at library
         rt.world.save_embodied(
             EmbodiedState(
                 location="华东师大闵行校区图书馆三楼",
+                location_kind="campus_study",
                 current_activity="整理古代文学论文笔记",
                 physical_friction="图书馆自习区不能发语音",
                 co_presence="斜对面几个同学在敲键盘",
@@ -3525,19 +3542,24 @@ async def test_commit1_track_a_invariants_bigrams_tags_sticker_correct_fact_and_
                 updated_at=t0,
             )
         )
-        rt.world.apply_self_intention("好困，先睡觉了", now=t0 + timedelta(minutes=10))
+        rt.world.apply_state_proposal(
+            EmbodiedTransitionProposal(sleep_transition="enter", activity="睡觉"),
+            now=t0 + timedelta(minutes=10),
+        )
         e1 = rt.world.load_embodied()
         assert e1.asleep is True
+        assert e1.location_kind == "residence"
         assert "宿舍" in e1.location and "图书馆" not in e1.location
         assert e1.co_presence == ""
         assert e1.physical_friction == "正在睡觉，没看手机"
 
-        # 5b) `_update_circadian(deep_night_settle)` while at canteen during winter break
+        # 5b) `_update_circadian(deep_night_settle)` while at study room during winter break
         t_win = _cst(2027, 1, 25, 2, 15)
         rt.store.save_kv("macro_life_horizon", {"current_base_note": "浙江嘉兴老家与父母书店（寒假返乡）"}, at=t_win)
         rt.world.save_embodied(
             EmbodiedState(
                 location="校外通宵自习室",
+                location_kind="campus_study",
                 current_activity="赶提纲",
                 physical_friction="不能大声说话",
                 co_presence="旁边还有人在背书",
@@ -3550,6 +3572,7 @@ async def test_commit1_track_a_invariants_bigrams_tags_sticker_correct_fact_and_
         e2 = rt.world.load_embodied()
         rt.world._update_circadian(e2, meta_2, t_win)
         assert e2.asleep is True
+        assert e2.location_kind == "residence"
         assert "嘉兴" in e2.location and "自习室" not in e2.location
         assert e2.co_presence == ""
         assert e2.physical_friction == "正在睡觉，没看手机"
@@ -3584,6 +3607,7 @@ async def test_commit1_track_a_invariants_bigrams_tags_sticker_correct_fact_and_
         rt.world.save_embodied(
             EmbodiedState(
                 location="华东师大河东食堂",
+                location_kind="dining",
                 current_activity="看手机",
                 physical_friction="食堂里人挺吵",
                 co_presence="旁边有人收拾餐盘",
@@ -4065,5 +4089,197 @@ async def test_commit4_no_recent_facts_deterministic_exclude_and_asymmetric_visi
             query_hint="深夜逛便利店买热豆浆路灯下影子拉得老长",
         )
         assert "影子拉得老长" in p_scrolled
+    finally:
+        await rt.aclose()
+
+
+@pytest.mark.asyncio
+async def test_commit1_structured_embodied_invariants_and_bookkeeper_proposal(tmp_path: Path) -> None:
+    """Locks Commit 1 Track A structured embodied invariants & zero-keyword transition validation:
+    1) `EmbodiedState.from_dict` defaults missing `location_kind` to `"residence"` and unknown values to `"public_venue"`;
+    2) Public-venue sleep entry (`enter`) normalizes back to residence, clears `co_presence`, sets sleep physics & `sleep_started_at`;
+    3) Wake guard rejects `slept_hours < 0.5h` unless `force_wake=True`, and valid wake resets via `reset_affect_on_sleep`;
+    4) Transit, cross-`location_kind` move, and `>=60m` stale gap clear residual `co_presence` and `physical_friction`;
+    5) `apply_self_intention("我才不去图书馆")` / `"好困才不想睡觉"` never teleport or force sleep;
+    6) Late-night `dining` staleness triggers without Chinese restaurant keywords;
+    7) `flush_bookkeeper_now` delivers `embodied_proposal` even when `had_life_intention=True`.
+    """
+    from companion_daemon.mind_v3.clock import FakeClock
+
+    # 1) EmbodiedState.from_dict backwards compatibility
+    assert EmbodiedState.from_dict({"location": "华东师大宿舍"}).location_kind == "residence"
+    assert EmbodiedState.from_dict({"location": "某处", "location_kind": "unknown_spot"}).location_kind == "public_venue"
+    assert EmbodiedState.from_dict({"location": "食堂", "location_kind": "dining"}).location_kind == "dining"
+
+    t0 = _cst(2026, 11, 29, 20, 0)
+    clock = FakeClock(t0)
+    cfg = _make_config(tmp_path)
+    llm = _StubPlainLLM(
+        responses=[
+            "<想>去夜宵店喝碗热汤吧</想>\n<说>\n我去买碗热汤啦\n</说>\n[现实去做] 去吃热汤",
+        ],
+        json_responses=[
+            {
+                "notebook_update": {},
+                "life_intention": "去吃热汤",
+                "embodied_proposal": {
+                    "location_kind": "dining",
+                    "location": "Campus Bistro",
+                    "activity": "喝热汤",
+                },
+            }
+        ],
+    )
+    rt = MindV3Runtime(config=cfg, llm=llm, reply_target_factory=_FakeReplyTarget, pacing_enabled=False, clock=clock)
+    try:
+        # 5) Pure negation/text intentions NEVER teleport or enter sleep
+        rt.world.save_embodied(
+            EmbodiedState(
+                location="华东师大宿舍",
+                location_kind="residence",
+                current_activity="在屋里看书",
+                co_presence="周祺在收拾书包",
+                asleep=False,
+                updated_at=t0,
+            )
+        )
+        rt.world.apply_self_intention("我才不去图书馆", now=t0 + timedelta(minutes=2))
+        e_neg1 = rt.world.load_embodied()
+        assert e_neg1.location == "华东师大宿舍"
+        assert e_neg1.location_kind == "residence"
+        assert e_neg1.asleep is False
+        assert rt.world.get_pending_intention() == "我才不去图书馆"
+
+        rt.world.apply_self_intention("好困才不想睡觉", now=t0 + timedelta(minutes=4))
+        assert rt.world.load_embodied().asleep is False
+
+        # 7) Bookkeeper `embodied_proposal` flows through even when foreground set `had_life_intention=True`!
+        await rt.handle_inbound_burst(
+            [ChatMessage(id=None, speaker="user", text="晚上去哪吃", at=t0 + timedelta(minutes=6), platform_msg_id="u-c1")],
+            now=t0 + timedelta(minutes=6),
+        )
+        assert await rt.flush_bookkeeper_now() is True
+        e_dining = rt.world.load_embodied()
+        assert e_dining.location == "Campus Bistro"
+        assert e_dining.location_kind == "dining"
+        assert e_dining.co_presence == ""  # Cross-kind move cleared dorm co_presence!
+
+        # 6) Late-night dining quarantine WITHOUT Chinese canteen keywords!
+        t_late = _cst(2026, 11, 29, 23, 45)
+        e_dining.updated_at = t_late - timedelta(minutes=10)
+        rt.world.save_embodied(e_dining)
+        wb_late = rt.world.render_present_world(t_late)
+        assert "Campus Bistro" not in wb_late
+        assert "早已自然结束" in wb_late
+
+        # 4) Transit & >=60m stale gap clear residual co_presence & physical_friction
+        rt.world.apply_state_proposal(
+            EmbodiedTransitionProposal(
+                location_kind="campus_study",
+                location="二教 204",
+                activity="自习",
+                co_presence="前排两个同学在讨论",
+                physical_friction="教室需要保持安静",
+            ),
+            now=t0 + timedelta(minutes=10),
+        )
+        e_study = rt.world.load_embodied()
+        assert e_study.co_presence == "前排两个同学在讨论"
+        assert e_study.physical_friction == "教室需要保持安静"
+        rt.world.apply_state_proposal(
+            EmbodiedTransitionProposal(location_kind="transit", location="回宿舍路上", activity="走回宿舍"),
+            now=t0 + timedelta(minutes=20),
+        )
+        e_transit = rt.world.load_embodied()
+        assert e_transit.location_kind == "transit"
+        assert e_transit.co_presence == ""
+        assert e_transit.physical_friction == ""
+
+        # 2) Public-venue sleep entry normalizes to residence & clears co_presence
+        rt.world.apply_state_proposal(
+            EmbodiedTransitionProposal(
+                location_kind="public_venue",
+                location="校外通宵咖啡馆",
+                activity="趴桌上",
+                co_presence="店员在收拾杯子",
+                physical_friction="环境吵",
+            ),
+            now=t0 + timedelta(minutes=25),
+        )
+        t_sleep = t0 + timedelta(minutes=30)
+        e_sleep = rt.world.apply_state_proposal(
+            EmbodiedTransitionProposal(sleep_transition="enter"),
+            now=t_sleep,
+        )
+        assert e_sleep.asleep is True
+        assert e_sleep.location_kind == "residence"
+        assert "宿舍" in e_sleep.location and "咖啡馆" not in e_sleep.location
+        assert e_sleep.co_presence == ""
+        assert e_sleep.energy_level == 0.05
+        assert e_sleep.activity_absorption == 1.0
+        assert e_sleep.physical_friction == "正在睡觉，没看手机"
+        assert e_sleep.physical_feel == "入睡中"
+        assert rt.world._load_meta().get("sleep_started_at") == t_sleep.isoformat()
+
+        # 3) Wake guard rejects slept_hours < 0.5h unless force_wake=True
+        e_early = rt.world.apply_state_proposal(
+            EmbodiedTransitionProposal(sleep_transition="wake"),
+            now=t_sleep + timedelta(minutes=20),
+        )
+        assert e_early.asleep is True
+        assert rt.world._load_meta().get("sleep_started_at") == t_sleep.isoformat()
+
+        # Valid wake after >= 0.5h (or force_wake=True)
+        t_wake = t_sleep + timedelta(hours=7, minutes=30)
+        e_wake = rt.world.apply_state_proposal(
+            EmbodiedTransitionProposal(sleep_transition="wake"),
+            now=t_wake,
+        )
+        assert e_wake.asleep is False
+        assert e_wake.location_kind == "residence"
+        assert e_wake.co_presence == ""
+        assert e_wake.appearance == EmbodiedState().appearance
+        assert "sleep_started_at" not in rt.world._load_meta()
+        assert rt.world._load_meta().get("last_woke_up_at") == t_wake.isoformat()
+
+        # force_wake=True bypasses <0.5h check cleanly & preserves supplied appearance
+        t_nap = t_wake + timedelta(hours=4)
+        rt.world.apply_state_proposal(EmbodiedTransitionProposal(sleep_transition="enter"), now=t_nap)
+        e_forced = rt.world.apply_state_proposal(
+            EmbodiedTransitionProposal(sleep_transition="wake", appearance="米白针织衫配牛仔裤"),
+            now=t_nap + timedelta(minutes=10),
+            force_wake=True,
+        )
+        assert e_forced.asleep is False
+        assert e_forced.appearance == "米白针织衫配牛仔裤"
+
+        # Morning wake tick via WorldEngine.tick(): circadian wake + echoed `sleep_transition="wake"`
+        # MUST NOT discard daily outfit (`appearance`), `location`, or `current_activity`!
+        t_night = _cst(2026, 11, 30, 23, 30)
+        rt.world.apply_state_proposal(EmbodiedTransitionProposal(sleep_transition="enter"), now=t_night)
+        llm.json_responses = [
+            {
+                "embodied_update": {
+                    "location": "华东师大宿舍书桌前",
+                    "location_kind": "residence",
+                    "current_activity": "起床换好衣服整理书包",
+                    "appearance": "浅灰卫衣配藏青帆布包，黑发扎低马尾",
+                    "physical_feel": "睡饱后头脑清醒",
+                    "co_presence": "周祺在洗漱",
+                    "sleep_transition": "wake",
+                    "asleep": False,
+                    "activity_absorption": 0.2,
+                },
+                "event": None,
+            }
+        ]
+        t_morning = _cst(2026, 12, 1, 7, 30)
+        await rt.world.tick(now=t_morning)
+        e_morn = rt.world.load_embodied()
+        assert e_morn.asleep is False
+        assert e_morn.appearance == "浅灰卫衣配藏青帆布包，黑发扎低马尾"
+        assert e_morn.location == "华东师大宿舍书桌前"
+        assert e_morn.current_activity == "起床换好衣服整理书包"
+        assert e_morn.co_presence == "周祺在洗漱"
     finally:
         await rt.aclose()

@@ -31,8 +31,10 @@ from .memory_river import _soft_hazy_clip
 from .models import (
     SHANGHAI_TZ,
     EmbodiedState,
+    EmbodiedTransitionProposal,
     NPCProfile,
     WorldEvent,
+    normalize_location_kind,
     to_shanghai,
 )
 from .store import MindV3Store
@@ -659,19 +661,6 @@ def _render_sensory_weather(raw_weather: str) -> str:
     return "，".join(bits) if bits else txt
 
 
-_HOME_LOC_MARKERS = ("宿舍", "寝室", "卧室", "家里", "床", "老家")
-_IN_TRANSIT_LOC_MARKERS = ("途中", "路上")
-
-
-def _is_home_sleep_location(location: str) -> bool:
-    loc = str(location or "").strip()
-    return (
-        bool(loc)
-        and any(m in loc for m in _HOME_LOC_MARKERS)
-        and not any(t in loc for t in _IN_TRANSIT_LOC_MARKERS)
-    )
-
-
 class WorldEngine:
     """Independent external reality engine persisted via MindV3Store."""
 
@@ -848,8 +837,9 @@ class WorldEngine:
         e.physical_friction = ""
         # Reset ephemeral overnight venue/activity/appearance on wake so yesterday's library/canteen
         # never lingers as a zombie location after sleeping!
-        if not _is_home_sleep_location(e.location):
+        if e.location_kind != "residence" or not (e.location or "").strip():
             e.location = self._resolve_home_sleep_location(local)
+        e.location_kind = "residence"
         e.current_activity = "刚睡醒，还在屋里缓着"
         e.co_presence = ""
         e.appearance = EmbodiedState().appearance
@@ -875,33 +865,164 @@ class WorldEngine:
             return "浙江嘉兴老家卧室"
         return EmbodiedState().location
 
-    def _enter_sleep_state(
+    def apply_state_proposal(
         self,
-        embodied: EmbodiedState,
-        meta: dict[str, Any],
-        local: datetime,
+        proposal: EmbodiedTransitionProposal | dict[str, Any] | None,
         *,
-        current_activity: str | None = None,
-        physical_feel: str | None = None,
-    ) -> None:
-        """Deterministic sleep-entry invariant: never fall asleep in a public venue."""
-        embodied.asleep = True
-        embodied.energy_level = 0.05
-        embodied.activity_absorption = 1.0
-        was_public = not _is_home_sleep_location(embodied.location)
-        if was_public:
-            embodied.location = self._resolve_home_sleep_location(local)
-            embodied.co_presence = ""
-        if current_activity is not None:
-            embodied.current_activity = current_activity
-        elif was_public or not any(
-            k in str(embodied.current_activity or "") for k in ("睡", "关灯", "熄灯", "躺")
-        ):
-            embodied.current_activity = "睡觉中"
-        if physical_feel is not None:
-            embodied.physical_feel = physical_feel
-        embodied.physical_friction = "正在睡觉，没看手机"
-        meta["sleep_started_at"] = local.isoformat()
+        now: datetime | None = None,
+        force_wake: bool = False,
+        embodied: EmbodiedState | None = None,
+        meta: dict[str, Any] | None = None,
+        save: bool = True,
+        stale_reference_at: datetime | None = None,
+    ) -> EmbodiedState:
+        """Single-point deterministic physical-invariant validator for ALL embodied state transitions."""
+        local = to_shanghai(now) or self._clock.now()
+        e = embodied if embodied is not None else self.load_embodied()
+        m = meta if meta is not None else self._load_meta()
+        if proposal is None:
+            return e
+        if isinstance(proposal, dict):
+            prop = EmbodiedTransitionProposal.from_dict(proposal, currently_asleep=bool(e.asleep))
+        else:
+            prop = proposal
+        if prop is None:
+            return e
+
+        def _clean_activity(val: str | None) -> str:
+            return (val or "").strip()[:80]
+
+        sleep_trans = (prop.sleep_transition or "").strip().lower() if prop.sleep_transition else ""
+        if sleep_trans == "enter":
+            was_asleep = bool(e.asleep)
+            proposed_kind = (
+                normalize_location_kind(prop.location_kind, default=e.location_kind)
+                if prop.location_kind is not None
+                else e.location_kind
+            )
+            proposed_loc = prop.location.strip() if isinstance(prop.location, str) and prop.location.strip() else ""
+            non_residence = e.location_kind != "residence" or proposed_kind != "residence"
+            if non_residence or not (proposed_loc or (e.location or "").strip()):
+                e.location = self._resolve_home_sleep_location(local)
+            elif proposed_loc:
+                e.location = proposed_loc
+            e.location_kind = "residence"
+            e.asleep = True
+            e.co_presence = ""
+            e.energy_level = 0.05
+            e.activity_absorption = 1.0
+            e.physical_friction = "正在睡觉，没看手机"
+            e.physical_feel = (prop.physical_feel or "").strip() or "入睡中"
+            act_str = _clean_activity(prop.activity)
+            if act_str:
+                e.current_activity = act_str
+            elif non_residence or not was_asleep or not (e.current_activity or "").strip():
+                e.current_activity = "睡觉中"
+            if prop.appearance and prop.appearance.strip():
+                e.appearance = prop.appearance.strip()
+            e.updated_at = local
+            if not was_asleep or not m.get("sleep_started_at"):
+                m["sleep_started_at"] = local.isoformat()
+            if save:
+                self.save_embodied(e)
+                self._save_meta(m, at=local)
+                if self.get_pending_intention():
+                    self.store.save_kv("pending_life_intention", "", at=local)
+            return e
+
+        if sleep_trans == "wake" and e.asleep:
+            sleep_started = to_shanghai(m.get("sleep_started_at")) or stale_reference_at or e.updated_at
+            slept_hours = (
+                max(0.0, (local - sleep_started).total_seconds() / 3600.0)
+                if sleep_started is not None
+                else 7.5
+            )
+            if (not force_wake) and slept_hours < 0.5:
+                return e
+            self.reset_affect_on_sleep(now=local, slept_hours=slept_hours, embodied=e, save=False)
+            m.pop("sleep_started_at", None)
+            m["last_woke_up_at"] = local.isoformat()
+            act_str = _clean_activity(prop.activity)
+            if act_str:
+                e.current_activity = act_str
+            if prop.appearance and prop.appearance.strip():
+                e.appearance = prop.appearance.strip()
+            if prop.physical_feel and prop.physical_feel.strip():
+                e.physical_feel = prop.physical_feel.strip()
+            if save:
+                self.save_embodied(e)
+                self._save_meta(m, at=local)
+            return e
+
+        if e.asleep:
+            return e
+
+        ref_at = stale_reference_at if stale_reference_at is not None else e.updated_at
+        if embodied is None and ref_at is not None and local > ref_at:
+            e.activity_absorption = effective_activity_absorption(e, local)
+            v_dec, a_dec = decay_core_affect(
+                e.core_affect_valence,
+                e.core_affect_arousal,
+                updated_at=e.affect_updated_at or ref_at,
+                now=local,
+            )
+            e.core_affect_valence = v_dec
+            e.core_affect_arousal = a_dec
+            e.affect_updated_at = local
+            elapsed_h = max(0.0, (local - ref_at.astimezone(SHANGHAI_TZ)).total_seconds() / 3600.0)
+            e.awake_hours = round(min(24.0, e.awake_hours + elapsed_h), 2)
+            e.energy_level = compute_borbely_energy(
+                awake_hours=e.awake_hours,
+                sleep_debt_hours=e.sleep_debt_hours,
+                local=local,
+                asleep=False,
+                slept_well=e.slept_well,
+            )
+
+        prev_kind = e.location_kind
+        prev_loc = (e.location or "").strip()
+        prev_stale = ref_at is not None and (local - ref_at.astimezone(SHANGHAI_TZ)).total_seconds() >= 3600.0
+        prop_loc = prop.location.strip() if isinstance(prop.location, str) and prop.location.strip() else ""
+        if prop.location_kind is not None and str(prop.location_kind).strip():
+            new_kind = normalize_location_kind(prop.location_kind, default=prev_kind)
+        elif prop_loc and prop_loc != prev_loc:
+            new_kind = "public_venue"
+        else:
+            new_kind = prev_kind
+
+        cross_kind = new_kind != prev_kind
+        is_transit = new_kind == "transit"
+        if is_transit or cross_kind or prev_stale:
+            e.co_presence = ""
+            e.physical_friction = ""
+            if prev_stale:
+                e.physical_feel = "状态自然"
+            if prev_stale and not prop_loc and prop.location_kind is None and e.location_kind != "residence":
+                e.location = ""
+
+        e.location_kind = new_kind
+        if prop_loc:
+            e.location = prop_loc
+        act_str = _clean_activity(prop.activity)
+        if act_str:
+            e.current_activity = act_str
+        if prop.appearance and prop.appearance.strip():
+            e.appearance = prop.appearance.strip()
+        if prop.physical_feel and prop.physical_feel.strip():
+            e.physical_feel = prop.physical_feel.strip()
+        if prop.co_presence is not None:
+            e.co_presence = prop.co_presence.strip()
+        if prop.physical_friction is not None:
+            e.physical_friction = prop.physical_friction.strip()
+        if prop.activity_absorption is not None:
+            e.activity_absorption = round(max(0.0, min(0.95, float(prop.activity_absorption))), 4)
+        elif is_transit or cross_kind:
+            e.activity_absorption = max(e.activity_absorption, 0.35)
+        e.updated_at = local
+        if save:
+            self.save_embodied(e)
+            self._save_meta(m, at=local)
+        return e
 
     # -------------------- Character Self-Agency (Mind -> World) --------------------
     def get_pending_intention(self) -> str:
@@ -909,102 +1030,14 @@ class WorldEngine:
         return str(raw or "").strip()
 
     def apply_self_intention(self, intention: str, *, now: datetime | None = None) -> None:
-        """Honor a life action chosen by MindCore itself (agency stays with the character!)."""
+        """Record character self-chosen life intention and update awake activity via state invariants."""
         clean = str(intention or "").strip()
         if not clean:
             return
         local = to_shanghai(now) or self._clock.now()
-        embodied = self.load_embodied()
-        meta = self._load_meta()
-
-        wants_sleep = any(
-            k in clean for k in ("睡觉", "睡了", "先睡", "早点睡", "入睡", "午睡", "睡一会儿")
-        ) and not any(neg in clean for neg in ("不睡", "睡不着", "睡醒", "醒了"))
-
-        if wants_sleep:
-            self._enter_sleep_state(
-                embodied,
-                meta,
-                local,
-                current_activity="睡觉中",
-                physical_feel="入睡中",
-            )
-            self.store.save_kv("pending_life_intention", "", at=local)
-        else:
-            was_asleep = bool(embodied.asleep)
-            if was_asleep:
-                sleep_started = to_shanghai(meta.get("sleep_started_at")) or embodied.updated_at
-                slept_h = (
-                    max(0.5, (local - sleep_started).total_seconds() / 3600.0)
-                    if sleep_started is not None
-                    else 7.5
-                )
-                self.reset_affect_on_sleep(now=local, slept_hours=slept_h, embodied=embodied, save=False)
-                meta.pop("sleep_started_at", None)
-                meta["last_woke_up_at"] = local.isoformat()
-            else:
-                # Decay previous activity_absorption & autonomic affect BEFORE stamping new updated_at!
-                embodied.activity_absorption = effective_activity_absorption(embodied, local)
-                v_dec, a_dec = decay_core_affect(
-                    embodied.core_affect_valence,
-                    embodied.core_affect_arousal,
-                    updated_at=embodied.affect_updated_at or embodied.updated_at,
-                    now=local,
-                )
-                embodied.core_affect_valence = v_dec
-                embodied.core_affect_arousal = a_dec
-                embodied.affect_updated_at = local
-                if embodied.updated_at is not None:
-                    elapsed_h = max(0.0, (local - embodied.updated_at.astimezone(SHANGHAI_TZ)).total_seconds() / 3600.0)
-                    embodied.awake_hours = round(min(24.0, embodied.awake_hours + elapsed_h), 2)
-                embodied.energy_level = compute_borbely_energy(
-                    awake_hours=embodied.awake_hours,
-                    sleep_debt_hours=embodied.sleep_debt_hours,
-                    local=local,
-                    asleep=False,
-                    slept_well=embodied.slept_well,
-                )
-
-            prev_stale = (
-                (not was_asleep)
-                and embodied.updated_at is not None
-                and (local - embodied.updated_at.astimezone(SHANGHAI_TZ)).total_seconds() >= 3600.0
-            )
-            moving_keywords = (
-                "回寝室", "回宿舍", "去图书馆", "去食堂", "出门", "出去", "下楼",
-                "回学校", "去教室", "去便利店", "去超市", "去洗澡", "洗漱", "在路上",
-                "去操场", "去河边",
-            )
-            is_moving = any(k in clean for k in moving_keywords)
-            if prev_stale or is_moving:
-                # Never stamp a brand-new `updated_at` onto stale 1h+ co_presence / friction / public venue!
-                embodied.co_presence = ""
-                embodied.physical_friction = ""
-                if prev_stale:
-                    embodied.physical_feel = "状态自然"
-                if any(k in clean for k in ("回寝室", "回宿舍", "洗漱", "去洗澡")):
-                    embodied.location = "华东师大闵行校区·宿舍/回寝途中"
-                elif "图书馆" in clean:
-                    embodied.location = "华东师大闵行校区·图书馆"
-                elif "食堂" in clean:
-                    embodied.location = "华东师大闵行校区·食堂"
-                elif is_moving:
-                    embodied.location = "华东师大闵行校区·校园途中"
-                elif prev_stale:
-                    # Non-moving intention after >=1h stale gap must NEVER resurrect a stale public venue!
-                    _HOME_LOC_MARKERS = ("宿舍", "寝室", "卧室", "家里", "床", "老家")
-                    if not any(m in str(embodied.location or "") for m in _HOME_LOC_MARKERS):
-                        embodied.location = ""
-                if any(k in clean for k in ("去洗澡", "洗漱")):
-                    embodied.activity_absorption = 0.78
-                elif is_moving:
-                    embodied.activity_absorption = max(embodied.activity_absorption, 0.35)
-            embodied.current_activity = clean[:80]
-            self.store.save_kv("pending_life_intention", clean[:120], at=local)
-
-        embodied.updated_at = local
-        self.save_embodied(embodied)
-        self._save_meta(meta, at=local)
+        self.store.save_kv("pending_life_intention", clean[:120], at=local)
+        if not self.load_embodied().asleep:
+            self.apply_state_proposal(EmbodiedTransitionProposal(activity=clean), now=local)
 
     # -------------------- World Events --------------------
     def add_event(self, ev: WorldEvent) -> None:
@@ -1273,20 +1306,17 @@ class WorldEngine:
                 or (slept_hours >= 9.0)
             )
             if should_wake:
-                effective_sleep = slept_hours if slept_hours > 0.5 else 7.5
-                self.reset_affect_on_sleep(
+                self.apply_state_proposal(
+                    EmbodiedTransitionProposal(
+                        sleep_transition="wake",
+                        activity="刚醒不久，在宿舍缓神收拾",
+                    ),
                     now=local,
-                    slept_hours=effective_sleep,
                     embodied=embodied,
+                    meta=meta,
                     save=False,
                 )
-                embodied.current_activity = "刚醒不久，在宿舍缓神收拾"
-                embodied.physical_friction = ""
-                embodied.physical_feel = (
-                    "刚睡醒，精神还不错" if embodied.slept_well else "睡得有点短，还有点犯困"
-                )
-                meta.pop("sleep_started_at", None)
-                return True, round(effective_sleep, 1)
+                return True, round(slept_hours, 1)
 
             # Still asleep: ensure sleep_started_at is recorded; NEVER settle sleep yet.
             embodied.energy_level = 0.05
@@ -1337,12 +1367,16 @@ class WorldEngine:
             and not recent_user_chat_active
         )
         if ((2 <= local.hour < 6) and embodied.awake_hours >= 20.0) or deep_night_settle:
-            self._enter_sleep_state(
-                embodied,
-                meta,
-                local,
-                current_activity="睡觉中",
-                physical_feel="实在熬不住睡着了",
+            self.apply_state_proposal(
+                EmbodiedTransitionProposal(
+                    sleep_transition="enter",
+                    activity="睡觉中",
+                    physical_feel="实在熬不住睡着了",
+                ),
+                now=local,
+                embodied=embodied,
+                meta=meta,
+                save=False,
             )
             return False, None
         if embodied.awake_hours >= 15.5 or ((0 <= local.hour < 6) and embodied.awake_hours >= 13.0):
@@ -1558,7 +1592,7 @@ class WorldEngine:
         if (
             9 <= local.hour <= 21
             and dorm_streak >= 3
-            and any(k in (prev_location or emb.location or "") for k in ("宿舍", "寝室"))
+            and emb.location_kind == "residence"
             and not pending_intent
         ):
             sections.append(
@@ -1880,6 +1914,7 @@ class WorldEngine:
         self.last_semantic_takeaway = None
         embodied = self.load_embodied()
         meta = self._load_meta()
+        prev_emb_updated_at = embodied.updated_at
         prev_step_at = to_shanghai(meta.get("last_world_step_at")) or embodied.updated_at
         prev_location = embodied.location
         prev_activity = embodied.current_activity
@@ -2004,32 +2039,17 @@ class WorldEngine:
         if not isinstance(payload, dict):
             return None
 
-        # Apply embodied updates
+        # Apply embodied updates via single-point physical invariant validator
         emb_upd = payload.get("embodied_update") or payload.get("embodied")
         if isinstance(emb_upd, dict):
-            for field_name in ("location", "current_activity", "appearance", "physical_feel"):
-                val = emb_upd.get(field_name)
-                if isinstance(val, str) and val.strip():
-                    setattr(embodied, field_name, val.strip())
-            # physical_friction and co_presence may legitimately be cleared to ""
-            for clearable in ("physical_friction", "co_presence"):
-                if clearable in emb_upd and isinstance(emb_upd[clearable], str):
-                    setattr(embodied, clearable, emb_upd[clearable].strip())
-            if isinstance(emb_upd.get("asleep"), bool):
-                if emb_upd["asleep"] and not embodied.asleep:
-                    sleep_act = str(emb_upd.get("current_activity") or "").strip() or None
-                    self._enter_sleep_state(embodied, meta, local, current_activity=sleep_act)
-                elif not emb_upd["asleep"] and embodied.asleep:
-                    embodied.asleep = False
-                    embodied.activity_absorption = 0.20
-                    meta.pop("sleep_started_at", None)
-            if not embodied.asleep and emb_upd.get("activity_absorption") is not None:
-                try:
-                    raw_abs = float(emb_upd["activity_absorption"])
-                    if math.isfinite(raw_abs):
-                        embodied.activity_absorption = round(max(0.0, min(0.95, raw_abs)), 4)
-                except (TypeError, ValueError):
-                    pass
+            self.apply_state_proposal(
+                emb_upd,
+                now=local,
+                embodied=embodied,
+                meta=meta,
+                save=False,
+                stale_reference_at=None if just_woke_up else prev_emb_updated_at,
+            )
 
         # Reload latest core_affect from store so async world LLM round-trip NEVER clobbers
         # concurrent bookkeeper / solitary affect perturbations!
@@ -2157,7 +2177,7 @@ class WorldEngine:
         if self.get_pending_intention():
             self.store.save_kv("pending_life_intention", "", at=local)
 
-        if not embodied.asleep and any(k in (embodied.location or "") for k in ("宿舍", "寝室")):
+        if not embodied.asleep and embodied.location_kind == "residence":
             meta["consecutive_dorm_ticks"] = int(meta.get("consecutive_dorm_ticks") or 0) + 1
         else:
             meta["consecutive_dorm_ticks"] = 0
@@ -2192,11 +2212,10 @@ class WorldEngine:
             if e.updated_at is not None
             else 0.0
         )
-        _MEAL_VENUE_MARKERS = ("食堂", "面馆", "餐馆", "饭店", "打饭", "打菜", "热菜", "吃晚饭", "吃午饭")
         is_late_night_meal_mismatch = (
             (not e.asleep)
             and (local.hour >= 22 or local.hour < 6)
-            and any(k in f"{e.location} {e.current_activity}" for k in _MEAL_VENUE_MARKERS)
+            and e.location_kind == "dining"
         )
         is_stale_scene = (
             (not e.asleep)

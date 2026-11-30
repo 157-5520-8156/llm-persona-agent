@@ -19,7 +19,12 @@ from companion_daemon.mind_v3.external_feeds import (
     filter_fresh_feed_items,
     format_shanghai_weather,
 )
-from companion_daemon.mind_v3.models import SHANGHAI_TZ, EmbodiedState, WorldEvent
+from companion_daemon.mind_v3.models import (
+    SHANGHAI_TZ,
+    EmbodiedState,
+    EmbodiedTransitionProposal,
+    WorldEvent,
+)
 from companion_daemon.mind_v3.store import MindV3Store
 from companion_daemon.mind_v3.world_engine import WorldEngine
 
@@ -855,6 +860,7 @@ async def test_world_single_thread_monotony_break_and_feed_fresh_slang_intake() 
     engine.save_embodied(
         EmbodiedState(
             location="秋实食堂二楼",
+            location_kind="dining",
             current_activity="刚端着老鸭粉丝汤坐下吹气",
             co_presence="食堂里人来人往端着餐盘",
             physical_feel="刚端汤有点热",
@@ -874,11 +880,19 @@ async def test_world_single_thread_monotony_break_and_feed_fresh_slang_intake() 
     assert "排队挤得转不开身" not in rendered_stale
     assert "约 7 小时" in rendered_stale or "约 7.3 小时" in rendered_stale
 
-    # apply_self_intention moving/stale clears old co_presence & physical_friction instead of freshening them!
-    engine.apply_self_intention("准备回寝室", now=datetime(2026, 11, 27, 19, 45, tzinfo=SHANGHAI_TZ))
+    # Structured transition / stale proposal clears old co_presence & physical_friction instead of freshening them!
+    engine.apply_state_proposal(
+        EmbodiedTransitionProposal(
+            location_kind="residence",
+            location="华东师大宿舍",
+            activity="准备回寝室",
+        ),
+        now=datetime(2026, 11, 27, 19, 45, tzinfo=SHANGHAI_TZ),
+    )
     e_after_move = engine.load_embodied()
     assert e_after_move.co_presence == ""
     assert e_after_move.physical_friction == ""
+    assert e_after_move.location_kind == "residence"
     assert "宿舍" in e_after_move.location or "寝" in e_after_move.location
 
     # Compact inbound view trims untouched default NPC bios while keeping mentioned NPCs!

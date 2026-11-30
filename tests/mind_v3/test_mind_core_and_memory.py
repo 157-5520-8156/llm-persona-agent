@@ -2153,6 +2153,7 @@ async def test_entropy_observer_exemptions_day0_horizon_and_solitary_reflection(
     we.save_embodied(
         EmbodiedState(
             location="华东师大闵行校区·河西食堂",
+            location_kind="dining",
             current_activity="吃晚饭打了两样热菜",
             asleep=False,
             awake_hours=14.0,
