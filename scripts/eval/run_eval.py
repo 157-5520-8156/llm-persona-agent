@@ -1059,6 +1059,45 @@ def _compile_outputs(
     )
 
 
+def _write_text_atomic(path: Path, text: str) -> None:
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+
+
+def _flush_outputs(
+    target_dir: Path,
+    *,
+    label: str,
+    k: int,
+    max_cny: float,
+    stopped_due_to_budget: bool,
+    selected_specs: list[ScenarioSpec],
+    sample_results: list[dict[str, Any]],
+    wall_sec: float,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    dlg_md, trace_md, metrics, cost = _compile_outputs(
+        label=label,
+        k=k,
+        max_cny=max_cny,
+        stopped_due_to_budget=stopped_due_to_budget,
+        selected_specs=selected_specs,
+        sample_results=sample_results,
+        wall_sec=wall_sec,
+    )
+    _write_text_atomic(target_dir / "dialogue_only.md", dlg_md)
+    _write_text_atomic(target_dir / "full_trace.md", trace_md)
+    _write_text_atomic(
+        target_dir / "metrics.json",
+        json.dumps(metrics, ensure_ascii=False, indent=2) + "\n",
+    )
+    _write_text_atomic(
+        target_dir / "cost.json",
+        json.dumps(cost, ensure_ascii=False, indent=2) + "\n",
+    )
+    return metrics, cost
+
+
 async def run_evaluation(
     *,
     label: str,
@@ -1083,49 +1122,86 @@ async def run_evaluation(
     target_dir = out_dir or (RUNS_DIR / label)
     target_dir.mkdir(parents=True, exist_ok=True)
 
+    k_val = max(1, int(k))
+    total_scen = len(selected)
+    total_samples = total_scen * k_val
+    cap_suffix = f"/{max_cny:.2f}" if max_cny > 0 else ""
+
     t0 = time.monotonic()
     results: list[dict[str, Any]] = []
-    with fast_channel_sleep():
-        for sp in selected:
-            for sample_idx in range(1, max(1, int(k)) + 1):
+    final_metrics: dict[str, Any] = {}
+    final_cost: dict[str, Any] = {}
+    last_flushed_count = -1
+
+    def _flush_now() -> tuple[dict[str, Any], dict[str, Any]]:
+        nonlocal final_metrics, final_cost, last_flushed_count
+        final_metrics, final_cost = _flush_outputs(
+            target_dir,
+            label=label,
+            k=k_val,
+            max_cny=max_cny,
+            stopped_due_to_budget=budget.stopped_due_to_budget,
+            selected_specs=selected,
+            sample_results=results,
+            wall_sec=time.monotonic() - t0,
+        )
+        last_flushed_count = len(results)
+        return final_metrics, final_cost
+
+    try:
+        with fast_channel_sleep():
+            for scen_idx, sp in enumerate(selected, start=1):
+                scen_t0 = time.monotonic()
+                print(
+                    f"[eval] [{scen_idx}/{total_scen}] start {sp.scenario_id} (k={k_val})",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                for sample_idx in range(1, k_val + 1):
+                    if budget.stopped_due_to_budget:
+                        break
+                    try:
+                        res = await _run_one_sample(
+                            sp,
+                            sample_idx,
+                            budget=budget,
+                            seed_data=seed_data,
+                            provider=provider,
+                            user_mode=user_mode,
+                            offline_feeds=offline_feeds,
+                        )
+                        results.append(res)
+                        print(
+                            f"[eval] [{scen_idx}/{total_scen}] {sp.scenario_id} "
+                            f"sample {sample_idx}/{k_val} done "
+                            f"(wall={res['wall_sec']:.1f}s, cum=¥{budget.current_total():.4f})",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                    except BudgetExceededError:
+                        budget.stopped_due_to_budget = True
+                        break
+
+                metrics, cost = _flush_now()
+                scen_wall = time.monotonic() - scen_t0
+                print(
+                    f"[eval] [{scen_idx}/{total_scen}] flushed {sp.scenario_id} "
+                    f"| samples={len(results)}/{total_samples} "
+                    f"| turns={metrics['total_turns']} "
+                    f"| cost=¥{cost['total_cost_cny']:.4f}{cap_suffix} "
+                    f"| kv_hit={cost['cache_hit_pct']:.1f}% "
+                    f"| err={cost['total_errors']} "
+                    f"| scen={scen_wall:.1f}s total={metrics['wall_sec']:.1f}s",
+                    file=sys.stderr,
+                    flush=True,
+                )
                 if budget.stopped_due_to_budget:
                     break
-                try:
-                    res = await _run_one_sample(
-                        sp,
-                        sample_idx,
-                        budget=budget,
-                        seed_data=seed_data,
-                        provider=provider,
-                        user_mode=user_mode,
-                        offline_feeds=offline_feeds,
-                    )
-                    results.append(res)
-                except BudgetExceededError:
-                    budget.stopped_due_to_budget = True
-                    break
-            if budget.stopped_due_to_budget:
-                break
+    finally:
+        if last_flushed_count != len(results) or not final_cost:
+            _flush_now()
 
-    wall_sec = time.monotonic() - t0
-    dlg_md, trace_md, metrics, cost = _compile_outputs(
-        label=label,
-        k=max(1, int(k)),
-        max_cny=max_cny,
-        stopped_due_to_budget=budget.stopped_due_to_budget,
-        selected_specs=selected,
-        sample_results=results,
-        wall_sec=wall_sec,
-    )
-    (target_dir / "dialogue_only.md").write_text(dlg_md, encoding="utf-8")
-    (target_dir / "full_trace.md").write_text(trace_md, encoding="utf-8")
-    (target_dir / "metrics.json").write_text(
-        json.dumps(metrics, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
-    (target_dir / "cost.json").write_text(
-        json.dumps(cost, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
-    return {"out_dir": str(target_dir), "metrics": metrics, "cost": cost}
+    return {"out_dir": str(target_dir), "metrics": final_metrics, "cost": final_cost}
 
 
 def main() -> int:
