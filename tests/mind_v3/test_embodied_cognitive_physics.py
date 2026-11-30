@@ -1394,14 +1394,8 @@ async def test_track_b_direction_a_context_hygiene_anti_echo_and_tier1_promotion
             assert "嘉兴老街书店秋冬流水" in call["system_prompt"]
             assert "嘉兴老街书店秋冬流水" not in call["user_prompt"]
 
-        # 2) `set_pending_inner_thoughts` & `active_inner_thread`: capped to 1 compact thought + leading-quote safe!
+        # 2) Single-slot `active_inner_thread`: replaces older slot & leading-quote balanced clipping!
         long_quoted = "“" + "其实心里一直还在惦记月底回老街帮家里整理书架和看看爸爸复查的事，顺便把论文提纲再过一遍，" * 3 + "”"
-        mind.set_pending_inner_thoughts(["第一条早该被顶掉的念头", long_quoted])
-        assert len(mind._pending_inner_thoughts) == 1
-        assert mind._pending_inner_thoughts[0].startswith("“")
-        assert mind._pending_inner_thoughts[0].endswith("…”")
-        assert len(mind._pending_inner_thoughts[0]) <= 104
-
         mind.record_inner_thought_thread("前两轮旧状态：吹风机还搁在腿边温温的，先慢慢把发尾吹干", now=t0)
         mind.record_inner_thought_thread(long_quoted, now=t0 + timedelta(minutes=6))
         rendered_thread = mind._render_active_inner_thread(now_cst=t0 + timedelta(minutes=10))
@@ -1409,20 +1403,22 @@ async def test_track_b_direction_a_context_hygiene_anti_echo_and_tier1_promotion
         assert "吹风机还搁在腿边" not in rendered_thread
         assert rendered_thread.endswith("…”")
 
-        # 3) `_render_fresh_solitary_residue`: 18h synced with WorldEngine (<=2 compact traces, ZERO QQ turn-count erasure!)
+        # 3) Event-linked solitary reflection attaches 1 line under its WorldEvent (zero standalone section)
+        ev_sol = WorldEvent(
+            event_id="we:sol-attach-1",
+            occurred_at=t0 - timedelta(hours=1),
+            causal_weight="causal",
+            summary="妈妈发来消息说老街书店门口雨棚修好了",
+        )
+        store.add_world_event(ev_sol)
         long_imp = "「" + "刚才听妈妈说老街书店门口雨棚修好了，爸爸的腰也缓和了不少，听完心里松了口气，" * 3 + "」"
         store.save_kv(
             "solitary_reflections",
-            [
-                {"at": (t0 - timedelta(hours=2)).isoformat(), "impression": "下午听完讲座顺路去书店翻到一本旧诗集"},
-                {"at": t0.isoformat(), "impression": long_imp},
-            ],
+            [{"at": t0.isoformat(), "event_id": "we:sol-attach-1", "impression": long_imp, "thought": "松口气"}],
             at=t0,
         )
-        res = mind._render_fresh_solitary_residue(now_cst=t0 + timedelta(minutes=25))
-        assert res.count("\n- [") == 2
-        assert "旧诗集" in res
-        assert "老街书店门口雨棚" in res and res.endswith("…」")
+        wb_sol = we.render_present_world(t0 + timedelta(minutes=25), compact_inbound=True)
+        assert "当时心里记着：" in wb_sol and "老街书店门口雨棚" in wb_sol and "…" in wb_sol
 
         # 4) Rollback-sensitive `_measure_self_repetition_cue`: distinct openers => locked_opener == "" & repeated_bigrams!
         distinct_self_replies = [
@@ -2500,52 +2496,10 @@ async def test_track_a_wave3_five_deterministic_harness_fixes(tmp_path: Path) ->
         hits_direct = "\n".join(await rt.memory.spontaneous_recall("暴雨停电点白蜡烛念聊斋故事", now=t0, top_k_prehistory=2))
         assert "白蜡烛" in hits_direct  # direct entity probe still recalls!
 
-        # 2) `_render_active_inner_thread`: relational_feel verbatim echo suppressed; short label does NOT wipe secret!
+        # 2) Unified single-slot `active_inner_thread`: replaces in-place, clears on bookkeeper archival, clears on sleep!
         mind = rt.mind
-        mind.record_inner_thought_thread(
-            "隔了快一天才冒出来第一句还是三花猫，昨晚那顿好吃的没提心里轻轻被晾了一下。",
-            now=t0 - timedelta(minutes=6),
-        )
-        suppressed_rf = mind._render_active_inner_thread(
-            now_cst=t0,
-            relational_feel="隔了快一天才冒出来，第一句还是三花猫，昨晚那顿好吃的没提，心里轻轻被晾了一下，就是有点别扭",
-        )
-        assert suppressed_rf == ""
-        preserved_rf = mind._render_active_inner_thread(
-            now_cst=t0,
-            relational_feel="平时聊得来有点别扭",
-        )
-        assert "三花猫" in preserved_rf
-
-        # 3) `_render_fresh_solitary_residue`: voiced solitary thought suppressed; unvoiced private reflection preserved!
-        rt.store.save_kv(
-            "solitary_reflections",
-            [
-                {
-                    "at": (t0 - timedelta(minutes=25)).isoformat(),
-                    "impression": "期中论文刚交掉本以为能松口气，晚上一滑到各校研究生方向心里又悄悄绷起来。",
-                    "thought": "期中论文刚交掉本以为能松口气，晚上一滑到各校研究生方向心里又悄悄绷起来。",
-                },
-                {
-                    "at": (t0 - timedelta(minutes=15)).isoformat(),
-                    "impression": "其实昨晚偷偷哭过一场，这事绝对不能跟任何人提。",
-                    "thought": "其实昨晚偷偷哭过一场，这事绝对不能跟任何人提。",
-                },
-            ],
-            at=t0,
-        )
-        res_voiced = mind._render_fresh_solitary_residue(
-            now_cst=t0,
-            voiced_self_texts=["我前两门期中论文刚交掉，本以为能松口气，晚上一滑到各校研究生方向心里又悄悄绷起来"],
-        )
-        assert "期中论文" not in res_voiced
-        assert "偷偷哭过一场" in res_voiced
-
-        # 4) Single-slot conversational inner-thought projection: NEVER stack pending + stale T-2 inner_thread!
-        rt.store.save_kv("active_inner_thread", [], at=t0)
         mind.record_inner_thought_thread("R1旧念头：别只审我不交卷啊等他答表情包", now=t0 - timedelta(minutes=11))
         mind.record_inner_thought_thread("R2新念头：他说留熊猫头还挺符合他嘴欠路线的，手有点冷", now=t0 - timedelta(minutes=5))
-        mind.set_pending_inner_thoughts(["R2新念头：他说留熊猫头还挺符合他嘴欠路线的，手有点冷"])
         prompt_single = await mind._build_sensory_prompt(
             now_cst=t0,
             wakeup_kind="inbound_qq",
@@ -2553,13 +2507,38 @@ async def test_track_a_wave3_five_deterministic_harness_fixes(tmp_path: Path) ->
             qq_feed_block="对方：算了不说这个了",
             query_hint="算了不说这个了",
         )
-        assert "刚刚还没归档的内心念头：" in prompt_single
-        assert "近四十五分钟聊天里自己心里还没说完的私下念头：" not in prompt_single
+        assert "近四十五分钟聊天里自己心里还没说完的私下念头：" in prompt_single
+        assert "R2新念头" in prompt_single
         assert "R1旧念头" not in prompt_single
 
-        # Sleep homeostasis clears stale `_pending_inner_thoughts` too!
+        # 3) Event-linked solitary reflection attaches directly under that WorldEvent, and >18h drops off
+        rt.world.add_event(
+            WorldEvent(
+                event_id="we:wave3-ev",
+                occurred_at=t0 - timedelta(hours=1),
+                causal_weight="causal",
+                summary="期中论文刚交掉又滑到各校研究生方向",
+            )
+        )
+        rt.store.save_kv(
+            "solitary_reflections",
+            [
+                {
+                    "at": (t0 - timedelta(minutes=15)).isoformat(),
+                    "event_id": "we:wave3-ev",
+                    "impression": "心里还是悄悄绷着，这事没想跟谁细聊。",
+                    "thought": "其实昨晚偷偷哭过一场，这事绝对不能跟任何人提。",
+                },
+            ],
+            at=t0,
+        )
+        wb_linked = rt.world.render_present_world(t0, compact_inbound=True)
+        assert "当时心里记着：心里还是悄悄绷着" in wb_linked
+        assert "第一人称余波" not in prompt_single
+
+        # 4) Sleep homeostasis clears single-slot `active_inner_thread` cleanly!
         mind.apply_sleep_homeostasis(now=t0 + timedelta(hours=18), slept_well=True)
-        assert mind._pending_inner_thoughts == []
+        assert rt.store.load_kv("active_inner_thread") == []
 
         # 5) Compound `update_undercurrent` clause-level BGE supersession + relative-date anchoring!
         async def _fake_embed_clause(text: str) -> list[float]:
@@ -3117,7 +3096,7 @@ async def test_track_a_wave6_sleep_mood_clock_dates_clip_lingering_bge_single_op
     target = _FakeReplyTarget()
     rt = MindV3Runtime(config=cfg, llm=llm, reply_target_factory=lambda: target, pacing_enabled=False)
     try:
-        # 1) Sleep homeostasis timeless mood + render_notebook stale wake-prefix stripping
+        # 1) Sleep homeostasis writes neutral mood (no '刚睡醒') & render_notebook renders it cleanly without regex hack
         t_night = _cst(2026, 11, 26, 23, 0)
         t_wake = _cst(2026, 11, 27, 8, 30)
         t_aft = _cst(2026, 11, 27, 16, 30)
@@ -3126,10 +3105,8 @@ async def test_track_a_wave6_sleep_mood_clock_dates_clip_lingering_bge_single_op
         rt.store.save_notebook(rt.mind.notebook, at=t_night)
         rt.mind.apply_sleep_homeostasis(now=t_wake, slept_well=True)
         assert "刚睡醒" not in rt.mind.notebook.current_mood and "松弛平静" in rt.mind.notebook.current_mood
-        stale_wake_nb = LivingNotebook(current_mood="刚睡醒，状态松弛平静", updated_at=t_wake)
-        assert "刚睡醒" in render_notebook(stale_wake_nb, now_cst=t_wake + timedelta(minutes=20))
-        rendered_late = render_notebook(stale_wake_nb, now_cst=t_aft)
-        assert "刚睡醒" not in rendered_late and "状态松弛平静" in rendered_late
+        rendered_late = render_notebook(rt.mind.notebook, now_cst=t_aft)
+        assert "松弛平静" in rendered_late and "刚睡醒" not in rendered_late
 
         # 2) flush_bookkeeper_now passes batch timestamp (NOT wall-clock now_shanghai()) to observe_chat_cadence
         cadence_ts_seen: list[datetime] = []
@@ -3212,18 +3189,15 @@ async def test_track_a_wave6_sleep_mood_clock_dates_clip_lingering_bge_single_op
         r_wo_normal = detect_opener_and_phrase_lockin(["我去食堂吃饭了", "我刚回到宿舍", "我在桌上写论文"])
         assert r_wo_normal.locked_opener == ""
 
-        # 7) _render_active_inner_thread filters already-voiced opening sentences & clips unvoiced residue <=68c
+        # 7) Single-slot _render_active_inner_thread renders <=45m thought cleanly & clears past 45m
         t_th = _cst(2026, 11, 28, 16, 0)
         rt.mind.record_inner_thought_thread(
-            "交了就好，我刚醒看到这句松了口气。其实昨晚把日期说岔了一句有点尴尬，但今天先不主动提这个小乌龙了。",
+            "其实昨晚把日期说岔了一句有点尴尬，但今天先不主动提这个小乌龙了。",
             now=t_th - timedelta(minutes=4),
         )
-        th_block = rt.mind._render_active_inner_thread(
-            now_cst=t_th,
-            voiced_self_texts=["啊——交了就好", "我刚醒，看到这句整个人先松一口气"],
-        )
-        assert "交了就好" not in th_block
+        th_block = rt.mind._render_active_inner_thread(now_cst=t_th)
         assert "日期说岔" in th_block
+        assert rt.mind._render_active_inner_thread(now_cst=t_th + timedelta(minutes=45)) == ""
 
         # 8) Deep-water (`low_bandwidth=False`) BGE prehistory recall admits topical dense=0.52 + shared_ov>=2
         def _uvec(cx: float) -> list[float]:
@@ -3685,5 +3659,120 @@ async def test_commit2_tier1_convergence_and_native_history_copresence_comeback(
             native_history_mode=True,
         )
         assert "当前共同看着的内容" not in p_expired
+    finally:
+        await rt.aclose()
+
+
+@pytest.mark.asyncio
+async def test_commit3_world_events_weight_split_digested_visibility_and_single_slot_thread(
+    tmp_path: Path,
+) -> None:
+    """Locks Commit 3 Track A invariants:
+    1) Weight-split `render_present_world`: 48h `causal` events (even with empty `unknown_boundary`) survive
+       flooding >=10 later `ambient` events, while today's `ambient` stays capped at max 2;
+    2) Digested `WorldEvent` (in `digested_event_ids`) is NEVER hidden in `render_present_world`, while
+       `evaluate_organic_solitary_trigger` still respects `digested_event_ids`;
+    3) `run_solitary_reflection` propagates `event_id` into `solitary_reflections` so `render_present_world`
+       attaches 1 indented line under that `WorldEvent` within 18h (and drops past 18h), with NO standalone
+       `第一人称余波` section;
+    4) Single-slot `active_inner_thread`: empty `bookkeeper` keeps it, archival `bookkeeper` clears it on write.
+    """
+    cfg = _make_config(tmp_path)
+    llm = _StubPlainLLM(
+        responses=[
+            "<想>教务处把评奖通知提前了，这周得先把材料表补齐。</想>\n[眼里记下的] 教务处提前截止让我心里一下紧起来",
+        ],
+        json_responses=[
+            {"notebook_update": {}, "life_intention": None, "aftermath_seconds": None},
+            {
+                "notebook_update": {
+                    "add_lingering_thought": "实习答复这周应该有消息了，一直挂在心上",
+                },
+                "life_intention": None,
+                "aftermath_seconds": None,
+            },
+        ],
+    )
+    rt = MindV3Runtime(config=cfg, llm=llm, reply_target_factory=_FakeReplyTarget, pacing_enabled=False)
+    try:
+        t0 = _cst(2026, 11, 28, 10, 0)
+        ev_causal = WorldEvent(
+            event_id="we:causal-weight-split",
+            occurred_at=t0 - timedelta(hours=20),
+            causal_weight="causal",
+            summary="教务处昨天发通知把评奖材料截止提前到了下周二",
+            unknown_boundary="",
+        )
+        rt.world.add_event(ev_causal)
+        for i in range(10):
+            rt.world.add_event(
+                WorldEvent(
+                    event_id=f"we:amb-flood-{i}",
+                    occurred_at=t0 - timedelta(minutes=120 - i * 10),
+                    causal_weight="ambient",
+                    summary=f"今天日常琐事片段第{i}条刚好路过便利店",
+                )
+            )
+        wb_split = rt.world.render_present_world(t0, compact_inbound=True, query_hint="随便聊聊")
+        assert "评奖材料截止提前" in wb_split
+        assert "第8条" in wb_split and "第9条" in wb_split
+        assert "第7条" not in wb_split
+
+        # Trigger event_salience -> run_solitary_reflection persists event_id & marks digested_event_ids
+        rt.world.save_embodied(EmbodiedState(location="华东师大宿舍", asleep=False, updated_at=t0))
+        sol = await rt.run_solitary_reflection(now=t0)
+        assert sol is not None
+        meta = rt.store.load_kv("solitary_reflection_meta") or {}
+        assert "we:causal-weight-split" in (meta.get("digested_event_ids") or [])
+        assert rt.evaluate_organic_solitary_trigger(now=t0 + timedelta(minutes=45)) is None
+
+        # Digested event STILL stays visible in WorldEngine, with 1-line solitary impression attached under it!
+        wb_digested = rt.world.render_present_world(t0 + timedelta(minutes=30), compact_inbound=True, query_hint="晚饭吃啥")
+        assert "评奖材料截止提前" in wb_digested
+        assert "当时心里记着：教务处提前截止让我心里一下紧起来" in wb_digested
+
+        # Past 18h solitary annotation falls off while causal event within 48h stays!
+        wb_past_18h = rt.world.render_present_world(t0 + timedelta(hours=19), compact_inbound=True, query_hint="晚饭吃啥")
+        assert "评奖材料截止提前" in wb_past_18h
+        assert "当时心里记着：" not in wb_past_18h
+
+        # Single-slot active_inner_thread: empty bookkeeper preserves, archival bookkeeper clears on write!
+        t_chat = t0 + timedelta(hours=2)
+        rt.mind.record_inner_thought_thread("等实习答复这事有点悬，先别主动跟他说", now=t_chat)
+        await rt.mind.bookkeep_turns(
+            [
+                {
+                    "at": (t_chat + timedelta(minutes=1)).isoformat(),
+                    "wakeup_kind": "inbound_qq",
+                    "user_text": "在忙啥",
+                    "inner_thought": "等实习答复这事有点悬，先别主动跟他说",
+                    "self_messages": ["在看书呢"],
+                }
+            ]
+        )
+        assert rt.store.load_kv("active_inner_thread")  # Survived `{}` flush!
+        p_after_empty = await rt.mind._build_sensory_prompt(
+            now_cst=t_chat + timedelta(minutes=5),
+            wakeup_kind="inbound_qq",
+            world_block="",
+            qq_feed_block="",
+            query_hint="哦哦看什么书",
+        )
+        assert "等实习答复这事有点悬" in p_after_empty
+        assert "第一人称余波" not in p_after_empty
+
+        # Now bookkeeper archives into add_lingering_thought -> clears active_inner_thread on write!
+        await rt.mind.bookkeep_turns(
+            [
+                {
+                    "at": (t_chat + timedelta(minutes=6)).isoformat(),
+                    "wakeup_kind": "inbound_qq",
+                    "user_text": "哦哦看什么书",
+                    "inner_thought": "等实习答复这事有点悬，先别主动跟他说",
+                    "self_messages": ["随便翻翻散文"],
+                }
+            ]
+        )
+        assert rt.store.load_kv("active_inner_thread") == []
     finally:
         await rt.aclose()

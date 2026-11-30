@@ -1371,8 +1371,7 @@ async def test_deep_conversation_infrastructure_bandwidth_thread_chain_shared_re
         query_hint="感觉你这几天好像有点累，家里没事吧",
     )
     assert "房租涨了三成" in action1.inner_thought
-    # Before bookkeeper flush: `_pending_inner_thoughts` holds the same thought -> MUST appear ONLY ONCE!
-    mind.set_pending_inner_thoughts([action1.inner_thought])
+    # Single-slot `active_inner_thread` persisted synchronously -> appears ONLY ONCE!
     sensory_before_flush = await mind._build_sensory_prompt(
         now_cst=t_chat + timedelta(seconds=30),
         wakeup_kind="inbound_qq",
@@ -1382,8 +1381,7 @@ async def test_deep_conversation_infrastructure_bandwidth_thread_chain_shared_re
     )
     assert sensory_before_flush.count("房租涨了三成") == 1
 
-    # Simulate 45-second bookkeeper flush wiping `_pending_inner_thoughts` completely!
-    mind.set_pending_inner_thoughts([])
+    # Bookkeeper flush with empty `notebook_update={}` keeps the single-slot working memory intact!
     sensory_after_flush = await mind._build_sensory_prompt(
         now_cst=t_chat + timedelta(minutes=8),
         wakeup_kind="inbound_qq",
@@ -1453,8 +1451,7 @@ async def test_deep_conversation_infrastructure_bandwidth_thread_chain_shared_re
         for it in thread_after_neg
     )
 
-    # P1-3 Dedup: identical reflection already present in `solitary_reflections` (`fresh_residue`)
-    # MUST NOT double-render inside `active_inner_thread`!
+    # Unlinked solitary reflection does NOT render standalone section, so single-slot thread renders cleanly once!
     dup_thought = "刚才读完那篇旧书店报道心里有点发酸，先记在心里"
     store.save_kv(
         "solitary_reflections",
@@ -1473,13 +1470,13 @@ async def test_deep_conversation_infrastructure_bandwidth_thread_chain_shared_re
 
     # Expiry past 45 minutes: MUST NOT appear at +46m!
     sensory_expired = await mind._build_sensory_prompt(
-        now_cst=t_chat + timedelta(minutes=46),
+        now_cst=t_chat + timedelta(minutes=14 + 46),
         wakeup_kind="inbound_qq",
         world_block="",
         qq_feed_block="",
         query_hint="还在吗",
     )
-    assert "房租涨了三成" not in sensory_expired
+    assert "读完那篇旧书店报道" not in sensory_expired
 
     # Sleep homeostasis MUST explicitly clear `active_inner_thread` even within 45m!
     mind.record_inner_thought_thread("睡前还在惦记明天要不要给家里打个视频电话", now=t_chat + timedelta(minutes=50))
@@ -1536,7 +1533,7 @@ async def test_deep_conversation_infrastructure_bandwidth_thread_chain_shared_re
     await rt_e2e.handle_inbound_burst([m1], now=t_rt)
     flushed = await rt_e2e.flush_bookkeeper_now()
     assert flushed is True
-    assert mind_rt._pending_inner_thoughts == []  # Real bookkeeper flush wiped pending list!
+    assert bool(store_rt.load_kv(ACTIVE_INNER_THREAD_KV_KEY))  # Empty `notebook_update={}` keeps working memory!
     t_rt2 = t_rt + timedelta(minutes=8)
     m2 = ChatMessage(id=None, speaker="user", text="是学业还是实习的事呀，方便说说吗", at=t_rt2)
     m2.id = store_rt.add_message(m2)

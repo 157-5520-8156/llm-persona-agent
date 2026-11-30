@@ -1201,6 +1201,7 @@ class MindV3Runtime:
                         now=turn_now,
                         force=True,
                         reason_hint=str(cold_bge["spark"]) if cold_bge else ev.summary,
+                        event_id=ev.event_id,
                     )
                 except Exception as exc:
                     logger.warning("Cold-start private solitary reflection failed: %s", exc)
@@ -1233,6 +1234,7 @@ class MindV3Runtime:
                         now=turn_now,
                         force=True,
                         reason_hint=str(bge_spark["spark"]) if bge_spark else ev.summary,
+                        event_id=ev.event_id,
                     )
                 except Exception as exc:
                     logger.warning("Inner-first causal solitary reflection failed: %s", exc)
@@ -1311,6 +1313,7 @@ class MindV3Runtime:
                                 now=turn_now,
                                 force=True,
                                 reason_hint=str(spark["spark"]),
+                                event_id=ev.event_id,
                             )
                         except Exception as exc:
                             logger.warning("Private/counterpart resonance reflection failed: %s", exc)
@@ -1683,7 +1686,12 @@ class MindV3Runtime:
         # Pathway 3: Undigested real-world `causal` event (>=20m old, <=36h old)
         digested_ids = set(str(x) for x in (meta.get("digested_event_ids") or []) if x)
         recent_evs = self.store.recent_world_events(limit=8)
-        for ev in reversed(recent_evs):
+        causal_evs = (
+            self.store.recent_world_events_by_weight(causal_weight="causal", limit=8)
+            if hasattr(self.store, "recent_world_events_by_weight")
+            else recent_evs
+        )
+        for ev in reversed(causal_evs):
             if ev.causal_weight != "causal" or ev.event_id in digested_ids:
                 continue
             age_min = (turn_now - ev.occurred_at.astimezone(SHANGHAI_TZ)).total_seconds() / 60.0
@@ -1766,6 +1774,7 @@ class MindV3Runtime:
         now: datetime | None = None,
         force: bool = False,
         reason_hint: str = "",
+        event_id: str = "",
     ) -> dict[str, Any] | None:
         """Run one organic purely private solitary reflection (guaranteed 0 QQ messages)."""
         if not hasattr(self.mind, "solitary_reflect"):
@@ -1784,15 +1793,24 @@ class MindV3Runtime:
                 return None
             source, auto_hint, dedupe_token = trig
 
+        resolved_event_id = str(event_id or "").strip()
+        if not resolved_event_id and dedupe_token.startswith("event:"):
+            resolved_event_id = dedupe_token.split(":", 1)[1].strip()
+
         rpw_sol_params = inspect.signature(self.world.render_present_world).parameters
         rpw_sol_kw: dict[str, Any] = {}
         world_block = self.world.render_present_world(turn_now, **rpw_sol_kw)
         hint = (reason_hint or "").strip() or auto_hint
+        sol_params = inspect.signature(self.mind.solitary_reflect).parameters
+        sol_kw: dict[str, Any] = {}
+        if resolved_event_id and "event_id" in sol_params:
+            sol_kw["event_id"] = resolved_event_id
         async with self._turn_lock:
             result = await self.mind.solitary_reflect(
                 now=turn_now,
                 world_block=world_block,
                 reason_hint=hint,
+                **sol_kw,
             )
             if result.get("life_intention") and hasattr(self.world, "apply_self_intention"):
                 self.world.apply_self_intention(str(result["life_intention"]), now=turn_now)
@@ -1814,12 +1832,15 @@ class MindV3Runtime:
         meta_raw = self.store.load_kv("solitary_reflection_meta")
         meta = dict(meta_raw) if isinstance(meta_raw, dict) else {}
         digested_ids = [str(x) for x in (meta.get("digested_event_ids") or []) if x]
-        if dedupe_token.startswith("event:"):
-            ev_id = dedupe_token.split(":", 1)[1]
-            if ev_id and ev_id not in digested_ids:
-                digested_ids.append(ev_id)
+        if resolved_event_id and resolved_event_id not in digested_ids:
+            digested_ids.append(resolved_event_id)
         # Also mark recent causal events seen in this reflection as digested so they don't re-fire
-        for ev in self.store.recent_world_events(limit=4):
+        recent_causal_sol = (
+            self.store.recent_world_events_by_weight(causal_weight="causal", limit=4)
+            if hasattr(self.store, "recent_world_events_by_weight")
+            else self.store.recent_world_events(limit=4)
+        )
+        for ev in recent_causal_sol:
             if (
                 ev.causal_weight == "causal"
                 and (turn_now - ev.occurred_at.astimezone(SHANGHAI_TZ)).total_seconds() >= 0
@@ -2390,15 +2411,6 @@ class MindV3Runtime:
                     logger.warning("world.async_reconcile_from_speech failed: %s", exc)
 
     # -------------------- Debounced Single-Flight Serial Async Bookkeeper --------------------
-    def _sync_pending_thoughts_to_mind(self) -> None:
-        if hasattr(self.mind, "set_pending_inner_thoughts"):
-            thoughts = [
-                str(item.get("inner_thought") or "").strip()
-                for item in self._pending_bookkeep_turns
-                if str(item.get("inner_thought") or "").strip()
-            ]
-            self.mind.set_pending_inner_thoughts(thoughts)
-
     def _enqueue_bookkeep_turn(
         self,
         *,
@@ -2430,7 +2442,6 @@ class MindV3Runtime:
                 "delivered_msg_id": delivered_msg_id,
             }
         )
-        self._sync_pending_thoughts_to_mind()
 
         if self._bookkeep_timer_task is not None and not self._bookkeep_timer_task.done():
             self._bookkeep_timer_task.cancel()
@@ -2462,7 +2473,6 @@ class MindV3Runtime:
                 return False
             batch = list(self._pending_bookkeep_turns)
             self._pending_bookkeep_turns.clear()
-            self._sync_pending_thoughts_to_mind()
             try:
                 batch_now = to_shanghai(batch[-1].get("at")) or self._clock.now()
                 cadence_hint = ""

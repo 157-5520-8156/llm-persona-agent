@@ -588,10 +588,6 @@ def render_notebook(
                 )
         lines.append(f"{tide_header}\n{nb.dominant_tide.strip()}")
     mood_display = str(nb.current_mood or "").strip() or "平静放松"
-    if now_cst is not None and nb.updated_at is not None and mood_display.startswith(("刚睡醒", "刚醒")):
-        mood_age_m = (now_cst.astimezone(SHANGHAI_TZ) - nb.updated_at.astimezone(SHANGHAI_TZ)).total_seconds() / 60.0
-        if mood_age_m >= 75.0:
-            mood_display = re.sub(r"^刚睡?醒[，,、\s]*(?:还有点|有点)?", "", mood_display).strip() or "平静放松"
     lines.extend(
         [
             f"此刻心境：{mood_display}",
@@ -1244,7 +1240,6 @@ class MindCore:
         self._clock: Clock = resolve_clock(clock)
         self.output_mode: str = (getattr(config, "mind_output_mode", "json") or "json").strip().lower()
         self.notebook: LivingNotebook = self.store.load_notebook()
-        self._pending_inner_thoughts: list[str] = []
         self.static_prefix: str = build_static_character_prefix(
             character_yaml_path=config.character_yaml_path,
             core_life_atlas=memory.core_life_atlas,
@@ -1497,12 +1492,6 @@ class MindCore:
                 break
         return " ".join(parts).strip()[:360]
 
-    def set_pending_inner_thoughts(self, thoughts: list[str]) -> None:
-        """Keep ONLY the single latest compact unbooked inner thought visible (prevents 4x verbatim self-echo)."""
-        cleaned = [_soft_hazy_clip(str(t).strip(), max_chars=100) for t in (thoughts or []) if str(t).strip()]
-        cleaned = [c for c in cleaned if c]
-        self._pending_inner_thoughts = cleaned[-1:]
-
     def _latest_sleep_reset_at(self) -> datetime | None:
         """Return the latest physical sleep-wake boundary across kv_state and world_meta."""
         cands: list[datetime] = []
@@ -1517,137 +1506,46 @@ class MindCore:
         return max(cands) if cands else None
 
     def record_inner_thought_thread(self, thought: str, *, now: datetime) -> None:
-        """Persist short-lived (45m) conversational inner-thought working memory across bookkeeper flushes.
-
-        Allows unspoken multi-turn intent/hesitation from Turn N (e.g. tentatively opening up about
-        something heavy while gauging partner responsiveness) to survive past the 45s bookkeeper flush.
-        """
+        """Persist single-slot (45m) conversational inner-thought working memory across empty flushes."""
         clean = " ".join(str(thought or "").split()).strip()[:180]
         if len(clean) < 4:
             return
         now_cst = to_shanghai(now) or self._clock.now()
-        raw = self.store.load_kv(ACTIVE_INNER_THREAD_KV_KEY)
-        kept: list[dict[str, str]] = []
-        if isinstance(raw, list):
-            for item in raw:
-                if not isinstance(item, dict):
-                    continue
-                th = str(item.get("thought") or "").strip()
-                at_dt = to_shanghai(item.get("at"))
-                if not th or at_dt is None:
-                    continue
-                age_min = (now_cst - at_dt).total_seconds() / 60.0
-                if age_min < -1.0 or age_min > 45.0:
-                    continue
-                if _is_near_duplicate_thought(th, clean):
-                    continue
-                kept.append({"at": at_dt.isoformat(), "thought": th[:180]})
-        kept.append({"at": now_cst.isoformat(), "thought": clean})
-        self.store.save_kv(ACTIVE_INNER_THREAD_KV_KEY, kept[-3:], at=now_cst)
+        self.store.save_kv(
+            ACTIVE_INNER_THREAD_KV_KEY,
+            [{"at": now_cst.isoformat(), "thought": clean}],
+            at=now_cst,
+        )
 
     def _render_active_inner_thread(
         self,
         *,
         now_cst: datetime,
-        existing_texts: list[str] | None = None,
-        voiced_self_texts: list[str] | None = None,
-        relational_feel: str = "",
     ) -> str:
-        """Render non-expired (<=45m, post-sleep) unspoken conversational inner thoughts (deduped).
-
-        `voiced_self_texts` and `relational_feel` are checked asymmetrically against the full
-        `thought` (`len(bi_th)` as denominator, >=55%) so a short spoken cover-story or short
-        relational label NEVER wipes out a longer unspoken secret, while verbatim notebook
-        echoes (e.g. `relational_feel` mirroring `<想>`) are cleanly suppressed!
-        """
+        """Render the single non-expired (<=45m, post-sleep) working-memory inner thought."""
         raw = self.store.load_kv(ACTIVE_INNER_THREAD_KV_KEY)
         if not isinstance(raw, list) or not raw:
             return ""
         sleep_reset = self._latest_sleep_reset_at()
-
-        clean_existing = [str(ex or "").strip() for ex in (existing_texts or []) if str(ex or "").strip()]
-        existing_pool: list[tuple[str, set[str]]] = []
-        for ex in clean_existing:
-            s = _strip_prompt_line_tags(ex)
-            if len(s) >= 4:
-                existing_pool.append((s, _thought_bigrams(s)))
-
-        rf_clean = _strip_prompt_line_tags(str(relational_feel or ""))
-        rf_bi = _thought_bigrams(rf_clean) if len(rf_clean) >= 6 else set()
-
-        voiced_clean_parts = [
-            _strip_prompt_line_tags(str(v or ""))
-            for v in (voiced_self_texts or [])
-            if str(v or "").strip()
-        ]
-        voiced_union_clean = " ".join(p for p in voiced_clean_parts if p)
-        voiced_union_bi = _thought_bigrams(voiced_union_clean) if voiced_union_clean else set()
-
-        lines: list[str] = []
-        for item in reversed(raw[-4:]):
-            if not isinstance(item, dict):
-                continue
-            th = str(item.get("thought") or "").strip()
-            at_dt = to_shanghai(item.get("at"))
-            if not th or at_dt is None:
-                continue
-            age_min = (now_cst - at_dt).total_seconds() / 60.0
-            if age_min < 0.0 or age_min > 45.0:
-                continue
-            if sleep_reset is not None and at_dt < sleep_reset:
-                continue
-            if existing_pool and _line_covered_by_existing(th, existing_pool):
-                continue
-            if any(
-                (ex in th or th in ex or _is_near_duplicate_thought(th, ex))
-                for ex in clean_existing
-                if len(ex) >= 6
-            ):
-                continue
-            th_clean = _strip_prompt_line_tags(th)
-            th_bi = _thought_bigrams(th_clean)
-            if rf_bi and th_bi:
-                if (
-                    (th_clean and th_clean in rf_clean)
-                    or _is_near_duplicate_thought(th_clean, rf_clean)
-                    or (len(th_bi & rf_bi) / len(th_bi)) >= 0.55
-                ):
-                    continue
-            if voiced_union_bi:
-                if (th_clean and th_clean in voiced_union_clean) or (
-                    th_bi and (len(th_bi & voiced_union_bi) / len(th_bi)) >= 0.55
-                ):
-                    continue
-            # Filter sentence-by-sentence so already-voiced opening lines never repeat verbatim
-            # into the next `<想>` (breaks induction-head self-copy while preserving unvoiced residue!).
-            raw_sents = [s.strip() for s in re.split(r"[。！？\n]+", th) if s.strip()]
-            unvoiced_sents: list[str] = []
-            for sent in raw_sents:
-                s_clean = _strip_prompt_line_tags(sent)
-                s_bi = _thought_bigrams(s_clean)
-                if existing_pool and _line_covered_by_existing(sent, existing_pool):
-                    continue
-                if voiced_union_bi and s_bi:
-                    if (s_clean and s_clean in voiced_union_clean) or (
-                        len(s_bi & voiced_union_bi) / len(s_bi)
-                    ) >= 0.45:
-                        continue
-                unvoiced_sents.append(sent)
-            if not unvoiced_sents:
-                continue
-            filtered_th = "。".join(unvoiced_sents)
-            age_label = "刚才" if age_min < 1.5 else f"约 {int(round(age_min))} 分钟前"
-            compact_th = _soft_hazy_clip(filtered_th, max_chars=68)
-            if compact_th:
-                lines.append(f"- [{age_label}] {compact_th}")
-            if len(lines) >= 1:
-                break
-        if not lines:
+        latest = raw[-1]
+        if not isinstance(latest, dict):
             return ""
-        lines.reverse()
+        th = str(latest.get("thought") or "").strip()
+        at_dt = to_shanghai(latest.get("at"))
+        if not th or at_dt is None:
+            return ""
+        age_min = (now_cst - at_dt).total_seconds() / 60.0
+        if age_min < 0.0 or age_min > 45.0:
+            return ""
+        if sleep_reset is not None and at_dt < sleep_reset:
+            return ""
+        compact_th = _soft_hazy_clip(th, max_chars=80)
+        if not compact_th:
+            return ""
+        age_label = "刚才" if age_min < 1.5 else f"约 {int(round(age_min))} 分钟前"
         return (
             "\n近四十五分钟聊天里自己心里还没说完的私下念头：\n"
-            + "\n".join(lines)
+            f"- [{age_label}] {compact_th}"
         )
 
     def apply_sleep_homeostasis(
@@ -1658,14 +1556,13 @@ class MindCore:
     ) -> bool:
         """Pure physical sleep-consolidation reset (ZERO bp math).
 
-        Records the sleep boundary so pre-sleep acute reflections and active conversational threads
-        naturally clear, softens stale >=36h acute `dominant_tide` back into `undercurrents`, and
-        refreshes pre-sleep acute mood (never regex-deleting unresolved dated grievances).
+        Records the sleep boundary so active conversational threads naturally clear, softens stale
+        >=36h acute `dominant_tide` back into `undercurrents`, and refreshes pre-sleep acute mood
+        with a neutral state (never writing somatic '刚睡醒' into `current_mood`).
         """
         now_cst = to_shanghai(now) or self._clock.now()
         self.store.save_kv("last_sleep_reset_at", now_cst.isoformat(), at=now_cst)
         self.store.save_kv(ACTIVE_INNER_THREAD_KV_KEY, [], at=now_cst)
-        self._pending_inner_thoughts = []
         changed = False
 
         if (self.notebook.dominant_tide or "").strip():
@@ -1692,87 +1589,6 @@ class MindCore:
         if changed:
             self.store.save_notebook(self.notebook, at=now_cst)
         return changed
-
-    def _render_fresh_solitary_residue(
-        self,
-        *,
-        now_cst: datetime,
-        existing_texts: list[str] | None = None,
-        voiced_self_texts: list[str] | None = None,
-    ) -> str:
-        """Return compact fresh (<=18h, post-sleep) first-person perceptual/affective residue (100% synced with WorldEngine).
-
-        Uses asymmetric coverage against `voiced_self_texts` (`len(body_bi)` as denominator, >=50%)
-        so already-shared solitary thoughts stop nagging every subsequent bubble in a deep chat,
-        while unspoken private reflections stay 100% intact.
-        """
-        raw = self.store.load_kv("solitary_reflections")
-        if not isinstance(raw, list) or not raw:
-            return ""
-        sleep_reset = self._latest_sleep_reset_at()
-
-        existing_pool: list[tuple[str, set[str]]] = []
-        for ex in existing_texts or []:
-            s = _strip_prompt_line_tags(str(ex or ""))
-            if len(s) >= 6:
-                existing_pool.append((s, _thought_bigrams(s)))
-
-        voiced_clean_parts = [
-            _strip_prompt_line_tags(str(v or ""))
-            for v in (voiced_self_texts or [])
-            if str(v or "").strip()
-        ]
-        voiced_union_clean = " ".join(p for p in voiced_clean_parts if p)
-        voiced_union_bi = _thought_bigrams(voiced_union_clean) if voiced_union_clean else set()
-
-        fresh_lines: list[str] = []
-        for item in reversed(raw[-6:]):
-            if not isinstance(item, dict):
-                continue
-            impression = str(item.get("impression") or "").strip()
-            thought = str(item.get("thought") or "").strip()
-            at_dt = to_shanghai(item.get("at"))
-            if (not impression and not thought) or at_dt is None:
-                continue
-            age_min = (now_cst - at_dt).total_seconds() / 60.0
-            if age_min < 0.0 or age_min > 18.0 * 60.0:
-                continue
-            # Pre-sleep reflections naturally fade across a full night's sleep (except within 3h)
-            if sleep_reset is not None and at_dt < sleep_reset and age_min > 180.0:
-                continue
-            # Prefer vivid compact first-person perceptual trace (`impression`) over long essay prose
-            # to preserve selective attention and avoid literary-prose contagion in casual QQ chat.
-            if impression:
-                body = _soft_hazy_clip(impression, max_chars=75)
-            else:
-                body = _soft_hazy_clip(thought, max_chars=75)
-            if not body:
-                continue
-            if existing_pool and _line_covered_by_existing(body, existing_pool):
-                continue
-            if voiced_union_bi:
-                body_clean = _strip_prompt_line_tags(body)
-                body_bi = _thought_bigrams(body_clean)
-                if (body_clean and body_clean in voiced_union_clean) or (
-                    body_bi and (len(body_bi & voiced_union_bi) / len(body_bi)) >= 0.50
-                ):
-                    continue
-            if age_min < 60.0:
-                age_label = f"约 {max(1, int(round(age_min)))} 分钟前"
-            else:
-                age_h = round(age_min / 60.0, 1)
-                h_txt = str(int(age_h)) if age_h.is_integer() else f"{age_h:.1f}"
-                age_label = f"约 {h_txt} 小时前"
-            fresh_lines.append(f"- [{age_label}] {body}")
-            if len(fresh_lines) >= 2:
-                break
-        if not fresh_lines:
-            return ""
-        fresh_lines.reverse()
-        return (
-            "\n刚才自己心里还没散掉的第一人称余波：\n"
-            + "\n".join(fresh_lines)
-        )
 
     def _compute_silence_gap_hours(self, now_cst: datetime, *, is_inbound: bool) -> float:
         recent = self.store.recent_messages(limit=10)
@@ -2320,84 +2136,9 @@ class MindCore:
             recent_qq_texts=recent_qq_visible[-12:],
             extra_covered_texts=world_event_bullets,
         )
-        # Time-bounded voiced-self check (<=30 min across up to 40 recent bubbles, never evicted
-        # mid-session by multi-bubble exchanges!) so already-spoken solitary reflections & inner
-        # thoughts stop resurrecting while unspoken secrets stay intact!
-        recent_voiced_self = [
-            m.text
-            for m in recent_qq_msgs
-            if getattr(m, "speaker", "") == "self"
-            and (
-                (m_at := to_shanghai(getattr(m, "at", None))) is None
-                or 0.0 <= (now_cst - m_at).total_seconds() <= 1800.0
-            )
-        ]
-        fresh_residue = self._render_fresh_solitary_residue(
-            now_cst=now_cst,
-            existing_texts=[self.notebook.dominant_tide, *self.notebook.lingering_thoughts],
-            voiced_self_texts=recent_voiced_self,
-        )
-        if fresh_residue:
-            nb_block += fresh_residue
-        fresh_residue_items = [
-            ln.strip() for ln in fresh_residue.splitlines() if ln.strip().startswith("- ")
-        ]
-
-        # Unified single-slot conversational inner-thought projection: NEVER stack both an unbooked
-        # `_pending_inner_thoughts` AND a stale superseded T-2 `_render_active_inner_thread`!
-        visible_pending: list[str] = []
-        if self._pending_inner_thoughts:
-            voiced_union_clean_p = " ".join(
-                _strip_prompt_line_tags(v) for v in recent_voiced_self if str(v or "").strip()
-            )
-            voiced_union_bi_p = _thought_bigrams(voiced_union_clean_p) if voiced_union_clean_p else set()
-            rf_clean_p = _strip_prompt_line_tags(str(self.notebook.relational_feel or ""))
-            rf_bi_p = _thought_bigrams(rf_clean_p) if len(rf_clean_p) >= 6 else set()
-            nb_exist_p: list[tuple[str, set[str]]] = []
-            for ex in (
-                *fresh_residue_items,
-                self.notebook.dominant_tide,
-                *self.notebook.lingering_thoughts,
-                *self.notebook.undercurrents,
-            ):
-                s_ex = _strip_prompt_line_tags(str(ex or ""))
-                if len(s_ex) >= 4:
-                    nb_exist_p.append((s_ex, _thought_bigrams(s_ex)))
-            for p_th in self._pending_inner_thoughts[-1:]:
-                p_clean = _strip_prompt_line_tags(p_th)
-                p_bi = _thought_bigrams(p_clean)
-                if nb_exist_p and _line_covered_by_existing(p_th, nb_exist_p):
-                    continue
-                if rf_bi_p and p_bi and (
-                    (p_clean and p_clean in rf_clean_p)
-                    or _is_near_duplicate_thought(p_clean, rf_clean_p)
-                    or (len(p_bi & rf_bi_p) / len(p_bi)) >= 0.55
-                ):
-                    continue
-                if voiced_union_bi_p and p_bi and (
-                    (p_clean and p_clean in voiced_union_clean_p)
-                    or (len(p_bi & voiced_union_bi_p) / len(p_bi)) >= 0.55
-                ):
-                    continue
-                visible_pending.append(p_th)
-        if visible_pending:
-            pending_lines = "\n".join(f"- {t}" for t in visible_pending)
-            nb_block += f"\n刚刚还没归档的内心念头：\n{pending_lines}"
-        else:
-            inner_thread = self._render_active_inner_thread(
-                now_cst=now_cst,
-                existing_texts=[
-                    *self._pending_inner_thoughts,
-                    *fresh_residue_items,
-                    self.notebook.dominant_tide,
-                    *self.notebook.lingering_thoughts,
-                    *self.notebook.undercurrents,
-                ],
-                voiced_self_texts=recent_voiced_self,
-                relational_feel=self.notebook.relational_feel,
-            )
-            if inner_thread:
-                nb_block += inner_thread
+        inner_thread = self._render_active_inner_thread(now_cst=now_cst)
+        if inner_thread:
+            nb_block += inner_thread
         sections.append(f"【我的内心手账】\n{nb_block}")
 
         if (world_block or "").strip():
@@ -3629,6 +3370,33 @@ class MindCore:
                 now_cst=now_cst,
                 wakeup_kind="inbound_qq" if any_shared_msg else last_wakeup,
             )
+            archived_inner = any(
+                (isinstance(v, list) and any(_opt_str(x) for x in v)) or _opt_str(v) is not None
+                for k in (
+                    "add_lingering_thought",
+                    "update_undercurrent",
+                    "add_undercurrent",
+                    "update_counterpart_thread",
+                    "add_self_narrative",
+                    "self_narrative_add",
+                    "resolved_thought_keyword",
+                    "resolved_undercurrent_keyword",
+                )
+                if (v := nb_upd.get(k)) is not None
+            ) or (
+                (tide_s := _opt_str(nb_upd.get("dominant_tide"))) is not None
+                and tide_s.lower() not in {"clear", "清空", "平复", "消散", "退潮", "无", "空", "null", "none"}
+            )
+            if archived_inner:
+                cur_thread = self.store.load_kv(ACTIVE_INNER_THREAD_KV_KEY)
+                if isinstance(cur_thread, list) and cur_thread:
+                    last_th_at = (
+                        to_shanghai(cur_thread[-1].get("at"))
+                        if isinstance(cur_thread[-1], dict)
+                        else None
+                    )
+                    if last_th_at is None or last_th_at <= now_cst:
+                        self.store.save_kv(ACTIVE_INNER_THREAD_KV_KEY, [], at=now_cst)
         return {
             "notebook_update": nb_upd,
             "affect_delta": affect_delta,
@@ -4151,6 +3919,7 @@ class MindCore:
         now: datetime,
         world_block: str,
         reason_hint: str = "",
+        event_id: str = "",
     ) -> dict[str, Any]:
         """Purely private solitary inner-life reflection (100% FOR HERSELF — ZERO QQ output possible!).
 
@@ -4373,6 +4142,7 @@ class MindCore:
             prev_journal.append(
                 {
                     "at": now_cst.isoformat(),
+                    "event_id": str(event_id or "").strip(),
                     "reason": (reason_hint or "").strip()[:120],
                     "thought": thought[:500],
                     "impression": impression,

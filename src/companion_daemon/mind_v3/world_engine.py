@@ -2286,28 +2286,58 @@ class WorldEngine:
                 lines.append(f"- {cue}")
 
         cp = self.config.counterpart_name
-        # Pull enough recent events BEFORE filtering so routine ambient ticks never evict same-day causal arcs!
-        ev_limit = 6 if compact_inbound else 5
-        events = self.store.recent_world_events(limit=ev_limit)
-        # When an event was already digested first-person in a fresh (<=18h) solitary reflection,
-        # avoid repeating the verbose 3rd-person World Author prose in compact_inbound/spillover
-        # turns (prevents 4x redundant shouting & journalist copying) UNLESS the user's query
-        # directly probes that event's factual details/unknown_boundary!
-        digested_subjective_ids: set[str] = set()
-        if compact_inbound:
-            sol_meta = self.store.load_kv("solitary_reflection_meta")
-            sol_refs = self.store.load_kv("solitary_reflections")
-            has_fresh_sol = isinstance(sol_refs, list) and any(
-                isinstance(item, dict)
-                and (str(item.get("impression") or "").strip() or str(item.get("thought") or "").strip())
-                and (at_dt := to_shanghai(item.get("at"))) is not None
-                and 0.0 <= (local - at_dt).total_seconds() <= 18.0 * 3600.0
-                for item in sol_refs[-4:]
+        # Weight-split query: keep 48h `causal` events immune to ambient flooding while bounding today's ambient to 2.
+        since_48h = local - timedelta(hours=48)
+        if hasattr(self.store, "recent_world_events_by_weight"):
+            causal_pool = list(
+                self.store.recent_world_events_by_weight(
+                    causal_weight="causal", since=since_48h, limit=8
+                )
             )
-            if has_fresh_sol and isinstance(sol_meta, dict):
-                digested_subjective_ids = {
-                    str(x) for x in (sol_meta.get("digested_event_ids") or []) if str(x)
-                }
+            ambient_pool = list(
+                self.store.recent_world_events_by_weight(
+                    causal_weight="ambient", since=since_48h, limit=8
+                )
+            )
+        else:
+            raw_evs = [
+                ev
+                for ev in self.store.recent_world_events(limit=16)
+                if ev.occurred_at.astimezone(SHANGHAI_TZ) >= since_48h
+                or str(ev.event_id or "").startswith("we:ix:")
+            ]
+            causal_pool = [
+                ev
+                for ev in raw_evs
+                if ev.causal_weight == "causal" or str(ev.event_id or "").startswith("we:ix:")
+            ]
+            ambient_pool = [
+                ev
+                for ev in raw_evs
+                if ev.causal_weight != "causal" and not str(ev.event_id or "").startswith("we:ix:")
+            ]
+
+        # Collect latest <=18h solitary impression/thought keyed by event_id so each digested WorldEvent
+        # carries its subjective 1st-person trace inline (single landing spot, zero duplicate section).
+        latest_sol_by_event: dict[str, str] = {}
+        sol_refs = self.store.load_kv("solitary_reflections")
+        if isinstance(sol_refs, list):
+            for item in sol_refs:
+                if not isinstance(item, dict):
+                    continue
+                eid = str(item.get("event_id") or "").strip()
+                if not eid:
+                    continue
+                at_dt = to_shanghai(item.get("at"))
+                if at_dt is None:
+                    continue
+                age_s = (local - at_dt).total_seconds()
+                if age_s < 0.0 or age_s > 18.0 * 3600.0:
+                    continue
+                raw_note = str(item.get("impression") or "").strip() or str(item.get("thought") or "").strip()
+                if not raw_note:
+                    continue
+                latest_sol_by_event[eid] = raw_note if len(raw_note) <= 75 else (raw_note[:74] + "…")
 
         def _query_probes_event(ev_obj: WorldEvent) -> bool:
             q = (query_hint or "").strip()
@@ -2321,12 +2351,8 @@ class WorldEngine:
             s_bi = {s_chars[i : i + 2] for i in range(len(s_chars) - 1)}
             return len(q_bi & s_bi) >= 2
 
-        # ZERO keyword gating & ZERO memory hiding:
-        # In compact_inbound turns, keep high-salience undigested `causal` / `we:ix:` / probed events
-        # as foreground items, while compressing today's non-causal `ambient` background into 1 ultra-light
-        # neutral timeline trace WITHOUT `【私下发生·尚未向xx提过】` broadcast-urging tags!
-        raw_recent_ids = {ev.event_id for ev in events}
         ambient_bg_events: list[WorldEvent] = []
+        probed_or_ix_ambient: list[WorldEvent] = []
         if compact_inbound:
             # Single-point projection for non-causal ambient traces: if Celia ALREADY voiced a
             # routine ambient event in visible recent chat (<=30 min), don't echo it verbatim again
@@ -2417,22 +2443,30 @@ class WorldEngine:
                             return True
                 return False
 
-            foreground_events: list[WorldEvent] = []
-            for ev in events:
+            for ev in ambient_pool:
                 is_ix = str(ev.event_id or "").startswith("we:ix:")
-                probed = _query_probes_event(ev)
-                if ev.event_id in digested_subjective_ids and not probed:
-                    continue
-                if ev.causal_weight == "causal" or is_ix or probed:
-                    foreground_events.append(ev)
+                if is_ix or _query_probes_event(ev):
+                    probed_or_ix_ambient.append(ev)
                 elif (
                     ev.occurred_at.astimezone(SHANGHAI_TZ).date() == local.date()
                     and not _ambient_already_voiced(ev)
                 ):
                     ambient_bg_events.append(ev)
-            events = foreground_events[-2:]
             ambient_bg_events = ambient_bg_events[-2:]
+        else:
+            today_ambient = [
+                ev
+                for ev in ambient_pool
+                if ev.occurred_at.astimezone(SHANGHAI_TZ).date() == local.date()
+                or str(ev.event_id or "").startswith("we:ix:")
+            ][-2:]
+            probed_or_ix_ambient = today_ambient
 
+        today_event_ids = {
+            ev.event_id
+            for ev in [*causal_pool, *probed_or_ix_ambient, *ambient_bg_events]
+            if ev.occurred_at.astimezone(SHANGHAI_TZ).date() == local.date()
+        }
         older_open_arcs = [
             arc
             for arc in _select_active_open_arcs(
@@ -2441,9 +2475,16 @@ class WorldEngine:
                 limit=1 if compact_inbound else 3,
                 max_age_days=5.0,
             )
-            if arc.event_id not in raw_recent_ids
-            and (arc.event_id not in digested_subjective_ids or _query_probes_event(arc))
+            if arc.event_id not in today_event_ids
         ]
+        rendered_arc_ids = {arc.event_id for arc in older_open_arcs}
+        events = sorted(
+            [
+                *[ev for ev in causal_pool if ev.event_id not in rendered_arc_ids],
+                *[ev for ev in probed_or_ix_ambient if ev.event_id not in rendered_arc_ids],
+            ],
+            key=lambda ev: ev.occurred_at,
+        )[-6:]
         if older_open_arcs:
             lines.append("\n前几天尚未尘埃落定的事（仍在心上）：")
             for arc in older_open_arcs:
@@ -2455,12 +2496,21 @@ class WorldEngine:
                 if arc.unknown_boundary and not arc.shared_with_user and not compact_inbound:
                     arc_unk = arc.unknown_boundary[:70] + ("…" if len(arc.unknown_boundary) > 70 else "")
                     lines.append(f"  （客观未知边界：{arc_unk}）")
+                arc_sol = latest_sol_by_event.get(str(arc.event_id or "").strip())
+                if arc_sol:
+                    lines.append(f"  （当时心里记着：{arc_sol}）")
         if events:
+            has_prior_day = any(
+                ev.occurred_at.astimezone(SHANGHAI_TZ).date() < local.date()
+                for ev in events
+            )
             all_past_hour = all(
                 max(0.0, (local - ev.occurred_at.astimezone(SHANGHAI_TZ)).total_seconds() / 60.0) >= 60.0
                 for ev in events
             )
-            if is_stale_scene or all_past_hour:
+            if has_prior_day:
+                lines.append("\n近期真实发生的事：")
+            elif is_stale_scene or all_past_hour:
                 lines.append("\n今天早些时候的事（已结束）：")
             else:
                 lines.append("\n今天与近期真实发生的事：")
@@ -2504,6 +2554,9 @@ class WorldEngine:
                             else (ev.unknown_boundary[:63] + "…")
                         )
                         lines.append(f"  （客观未知边界：{unk}）")
+                ev_sol = latest_sol_by_event.get(str(ev.event_id or "").strip())
+                if ev_sol:
+                    lines.append(f"  （当时心里记着：{ev_sol}）")
 
         if ambient_bg_events:
             bg_snippets: list[str] = []

@@ -1266,8 +1266,8 @@ async def test_plain_tag_rapid_fire_and_debounced_serial_bookkeeper() -> None:
         leads = rt.world.get_user_leads()
         assert any("留声旧纸" in str(x) for x in leads)
         assert len(sent) == 3
-        # Pending thoughts cleared after flush
-        assert rt.mind._pending_inner_thoughts == []
+        # Single-slot active_inner_thread cleared on write once bookkeeper archived into lingering_thoughts
+        assert store.load_kv("active_inner_thread") == []
     finally:
         await rt.aclose()
         store.close()
@@ -2313,7 +2313,7 @@ async def test_unified_psychology_spillover_counterpart_threads_and_sleep_homeos
     assert "mind_v3_solitary_spillover" in llm.purposes
     assert "红楼梦" in " ".join(m.text for m in store.recent_messages(limit=5))
 
-    # Fresh <=18h first-person subjective impression appears inside inbound sensory prompt (deduped!)
+    # Unlinked solitary reflection (no event_id) creates NO standalone section in foreground prompt
     assert "豪门商战" in res["impression"]
     inbound_prompt = await mind._build_sensory_prompt(
         now_cst=now + timedelta(minutes=40),
@@ -2322,8 +2322,7 @@ async def test_unified_psychology_spillover_counterpart_threads_and_sleep_homeos
         qq_feed_block="",
         query_hint="在干嘛呢",
     )
-    assert "第一人称余波" in inbound_prompt
-    assert "豪门商战" in inbound_prompt
+    assert "第一人称余波" not in inbound_prompt
 
     # Second spillover while previous proactive message is still unanswered MUST defer (unless dominant_tide overrides)
     mind.notebook.dominant_tide = ""
@@ -2342,7 +2341,7 @@ async def test_unified_psychology_spillover_counterpart_threads_and_sleep_homeos
     assert res_deferred is not None
     assert dec_block.allowed is False and "unanswered_wait" in dec_block.reason
 
-    # 3. Sleep homeostasis: >=36h stale dominant_tide settles into undercurrents & pre-sleep residue fades!
+    # 3. Sleep homeostasis: >=36h stale dominant_tide settles into undercurrents & active_inner_thread clears!
     mind.notebook.dominant_tide = "前天那通家里电话带来的发闷还没散"
     store.save_notebook(mind.notebook, at=now)
     store.save_kv("dominant_tide_updated_at", now.isoformat(), at=now)
@@ -2351,9 +2350,10 @@ async def test_unified_psychology_spillover_counterpart_threads_and_sleep_homeos
     assert settled is True
     assert mind.notebook.dominant_tide == ""
     assert any("家里电话" in u for u in mind.notebook.undercurrents)
-    assert mind._render_fresh_solitary_residue(now_cst=wake_t) == ""
+    assert store.load_kv("active_inner_thread") == []
 
-    # 4. WorldEngine compact_inbound keeps fresh <=6h causal events clear & 7:3 tonal mirror works
+    # 4. WorldEngine compact_inbound NEVER hides digested causal events or unknown_boundary,
+    #    and attaches event_id-linked <=18h solitary residue directly as 1 indented line under the event!
     fresh_t = wake_t + timedelta(hours=2)
     long_summary = (
         "刚才妈妈沈岚打来电话，说嘉兴老街书店旁边的临街铺子突然涨租，爸爸搬新书时又不小心闪了腰，"
@@ -2369,11 +2369,11 @@ async def test_unified_psychology_spillover_counterpart_threads_and_sleep_homeos
         )
     )
     compact_world = we.render_present_world(fresh_t, compact_inbound=True)
-    assert "安心在上海写论文" in compact_world  # Undigested fresh causal event stays full clarity!
+    assert "安心在上海写论文" in compact_world
     assert "客观未知边界" in compact_world
 
-    # Once digested in fresh solitary_reflections, unrelated casual inbound avoids duplicating
-    # verbose 3rd-person World Author prose, while direct factual probing STILL surfaces it!
+    # Even once digested in fresh solitary_reflections, the WorldEvent + unknown_boundary remain intact
+    # AND the event_id-linked impression attaches directly under that event!
     store.save_kv(
         "solitary_reflection_meta",
         {"last_at": fresh_t.isoformat(), "digested_event_ids": ["we:fresh-causal-1"]},
@@ -2381,13 +2381,20 @@ async def test_unified_psychology_spillover_counterpart_threads_and_sleep_homeos
     )
     store.save_kv(
         "solitary_reflections",
-        [{"at": fresh_t.isoformat(), "thought": "家里又报喜不报忧", "impression": "刚听完妈妈语音，心里挺闷"}],
+        [
+            {
+                "at": fresh_t.isoformat(),
+                "event_id": "we:fresh-causal-1",
+                "thought": "家里又报喜不报忧",
+                "impression": "刚听完妈妈语音，心里挺闷",
+            }
+        ],
         at=fresh_t,
     )
     compact_casual = we.render_present_world(fresh_t + timedelta(minutes=10), compact_inbound=True, query_hint="晚饭吃了没")
-    assert "安心在上海写论文" not in compact_casual
-    compact_probed = we.render_present_world(fresh_t + timedelta(minutes=10), compact_inbound=True, query_hint="你爸腰伤去医院了吗")
-    assert "客观未知边界" in compact_probed
+    assert "安心在上海写论文" in compact_casual
+    assert "客观未知边界" in compact_casual
+    assert "刚听完妈妈语音，心里挺闷" in compact_casual
 
     for i in range(4):
         store.add_world_event(

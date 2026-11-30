@@ -300,30 +300,32 @@ async def test_fake_clock_sleep_wake_duration_and_afternoon_mood_cleanup(tmp_pat
         assert emb_woke.awake_hours == 0.5
         assert rt.world._load_meta()["last_woke_up_at"] == "2025-05-11T07:40:00+08:00"
 
-        # If notebook temporarily held "刚睡醒，还在缓神" at 07:40, it shows at 08:10 (30m)
-        # even after `_sync_shared_events_from_outbound` updates the notebook, and is stripped
-        # in the afternoon at 14:30 (6h+ later).
+        # Sleep homeostasis sets neutral mood directly without writing somatic '刚睡醒' into LivingNotebook,
+        # while WorldEngine handles somatic waking state (`已醒约 ...`).
         rt.mind.notebook = LivingNotebook(
-            current_mood="刚睡醒，还在缓神",
+            current_mood="有点困但平稳",
             concrete_anchors=["[05-11 07:40·私下未提] 早上醒来吃了一碗豆浆油条真香"],
-            updated_at=_cst(2025, 5, 11, 7, 40),
+            updated_at=_cst(2025, 5, 11, 2, 0),
         )
-        rt.store.save_notebook(rt.mind.notebook, at=_cst(2025, 5, 11, 7, 40))
+        rt.mind.apply_sleep_homeostasis(now=clock.now(), slept_well=True)
+        assert "刚睡醒" not in rt.mind.notebook.current_mood
+        assert "松弛平静" in rt.mind.notebook.current_mood
 
         clock.set(_cst(2025, 5, 11, 8, 10))
         await rt.handle_inbound_burst(
             [ChatMessage(id=None, speaker="user", text="早呀昨晚睡得咋样", at=clock.now(), platform_msg_id="m-morn")]
         )
-        # `_sync_shared_events_from_outbound` cleared `·私下未提` and stamped `updated_at` in simulated 08:10
-        assert rt.mind.notebook.updated_at == _cst(2025, 5, 11, 8, 10)
-        assert "刚睡醒" in render_notebook(rt.mind.notebook, now_cst=clock.now())
+        morning_prompt = llm.text_calls[-1]["user_prompt"]
+        assert "此刻心境：松弛平静" in morning_prompt
+        assert "此刻心境：刚睡醒" not in morning_prompt
+        assert "已醒约" in morning_prompt
 
         clock.set(_cst(2025, 5, 11, 14, 30))
         await rt.handle_inbound_burst(
             [ChatMessage(id=None, speaker="user", text="下午在干嘛呢", at=clock.now(), platform_msg_id="m-aft")]
         )
         afternoon_prompt = llm.text_calls[-1]["user_prompt"]
-        assert "此刻心境：还在缓神" in afternoon_prompt
+        assert "此刻心境：松弛平静" in afternoon_prompt
         assert "此刻心境：刚睡醒" not in afternoon_prompt
         assert "2025-05-11 14:30" in afternoon_prompt
     finally:
