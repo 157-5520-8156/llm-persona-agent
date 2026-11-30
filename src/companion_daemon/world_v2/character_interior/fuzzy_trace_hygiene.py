@@ -445,7 +445,7 @@ def detect_opener_and_phrase_lockin(
         seg
         for raw in turn_openers
         for seg in (leading_clean_segment(raw),)
-        if len(seg) >= 2
+        if len(seg) >= 1
     ]
     window = cleaned_openers[-8:]
     w_len = len(window)
@@ -465,24 +465,40 @@ def detect_opener_and_phrase_lockin(
 
     locked_opener = ""
     locked_hits = 0
-    if w_len >= 3:
+    if w_len >= 2:
+        # Pure statistical check for standalone punctuated 1-char opener lock-in (e.g. "嗯，..." / "嗯……..."
+        # where leading_clean_segment has len==1, distinct from normal multi-char clauses like "我去吃饭"):
+        # triggers ONLY when the exact same standalone 1-char opener repeats >=2x in the last 3 turns
+        # or >=3x in the last 8 turns (ZERO hardcoded vocabulary!).
+        recent3_single = Counter(seg for seg in window[-3:] if len(seg) == 1)
+        win8_single = Counter(seg for seg in window if len(seg) == 1)
+        if recent3_single:
+            s_tok, s_cnt3 = recent3_single.most_common(1)[0]
+            if s_cnt3 >= 2:
+                locked_opener, locked_hits = s_tok, win8_single[s_tok]
+        if not locked_opener and win8_single:
+            s_tok, s_cnt8 = win8_single.most_common(1)[0]
+            if s_cnt8 >= 3:
+                locked_opener, locked_hits = s_tok, s_cnt8
+    if not locked_opener and w_len >= 3:
         c1: Counter[str] = Counter()
         c2: Counter[str] = Counter()
         c3: Counter[str] = Counter()
         for seg in window:
             c1[seg[0]] += 1
-            c2[seg[:2]] += 1
+            if len(seg) >= 2:
+                c2[seg[:2]] += 1
             if len(seg) >= 3:
                 c3[seg[:3]] += 1
 
         top1, cnt1 = c1.most_common(1)[0]
-        top2, cnt2 = c2.most_common(1)[0]
+        top2, cnt2 = c2.most_common(1)[0] if c2 else ("", 0)
         top3, cnt3 = c3.most_common(1)[0] if c3 else ("", 0)
 
         top1_qualifies = (cnt1 >= 4) or (
             cnt1 >= 3 and top1 not in _COMMON_SINGLE_CHAR_OPENERS
         )
-        top2_qualifies = cnt2 >= 3
+        top2_qualifies = bool(top2) and cnt2 >= 3
         top3_qualifies = bool(top3) and cnt3 >= 3
 
         if top3_qualifies and cnt3 == cnt2 and (not top1_qualifies or cnt3 == cnt1):

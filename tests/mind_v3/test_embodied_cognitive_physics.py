@@ -1046,7 +1046,7 @@ async def test_72h_universal_infra_fixes_unread_burst_clock_date_anchor_cot_and_
     assert "[表情包] 猫猫探头" in hist[1]["content"]
     for ts, txt, _ in burst_specs:
         assert txt in latest, f"Silently dropped unread bucket: {txt}"
-        assert f"[{ts.strftime('%H:%M')}]" in latest
+        assert f"[{ts.strftime('%m-%d %H:%M')}]" in latest
 
     # 1b) Epoch-anchored chunking keeps history_messages[0] frozen across turns until >40 rows
     first_turn_before = hist[0]["content"]
@@ -3083,5 +3083,173 @@ async def test_track_a_wave5_sleep_location_reset_stale_intention_quarantine_and
         # Reverse boundary: when user explicitly probes the voiced ambient event, it STILL renders!
         wb_probed = rt.world.render_present_world(t_now, compact_inbound=True, query_hint="你去市区还是学校附近转转")
         assert "市区书店改成了学校附近" in wb_probed
+    finally:
+        await rt.aclose()
+
+
+@pytest.mark.asyncio
+async def test_track_a_wave6_sleep_mood_clock_dates_clip_lingering_bge_single_opener_thread_and_deep_recall(
+    tmp_path: Path,
+) -> None:
+    """Locks ALL 8 Track A Wave-6 deterministic engine fixes and their reverse boundaries:
+    1) `apply_sleep_homeostasis` writes timeless mood (no '刚睡醒') + `render_notebook` strips stale (>=75m) wake prefix;
+    2) `flush_bookkeeper_now` passes batch timestamp (not wall-clock `now_shanghai()`) to `observe_chat_cadence`;
+    3) `_build_native_chat_history` renders `%m-%d %H:%M` dates across multi-day history (KV-safe);
+    4) `render_present_world` ambient trace clip (<=72c) preserves key nouns ('冰美式') instead of amputating at 41c;
+    5) `lingering_thoughts` uses BGE cosine in-place supersession while keeping distinct thoughts intact;
+    6) Single-char standalone punctuated opener lock-in ('嗯，'/'嗯……') detected at >=2/3 without false-triggering on '我...' clauses;
+    7) `_render_active_inner_thread` strips already-voiced sentences and keeps unvoiced residue (<=68c);
+    8) Deep-water (`low_bandwidth=False`) BGE prehistory recall admits topical `dense=0.52` (`shared_ov>=2`) while rejecting on `low_bandwidth=True` and rejecting `dense=0.45` noise!
+    """
+    import math as _math
+    from companion_daemon.mind_v3.mind_core import render_notebook
+    from companion_daemon.mind_v3.models import EpisodicMemory
+    from companion_daemon.world_v2.character_interior.fuzzy_trace_hygiene import detect_opener_and_phrase_lockin
+
+    cfg = _make_config(tmp_path)
+    llm = _StubPlainLLM(json_responses=[{"notebook_update": {}, "life_intention": None}])
+    target = _FakeReplyTarget()
+    rt = MindV3Runtime(config=cfg, llm=llm, reply_target_factory=lambda: target, pacing_enabled=False)
+    try:
+        # 1) Sleep homeostasis timeless mood + render_notebook stale wake-prefix stripping
+        t_night = _cst(2026, 11, 26, 23, 0)
+        t_wake = _cst(2026, 11, 27, 8, 30)
+        t_aft = _cst(2026, 11, 27, 16, 30)
+        rt.mind.notebook.current_mood = "有点困"
+        rt.mind.notebook.updated_at = t_night
+        rt.store.save_notebook(rt.mind.notebook, at=t_night)
+        rt.mind.apply_sleep_homeostasis(now=t_wake, slept_well=True)
+        assert "刚睡醒" not in rt.mind.notebook.current_mood and "松弛平静" in rt.mind.notebook.current_mood
+        stale_wake_nb = LivingNotebook(current_mood="刚睡醒，状态松弛平静", updated_at=t_wake)
+        assert "刚睡醒" in render_notebook(stale_wake_nb, now_cst=t_wake + timedelta(minutes=20))
+        rendered_late = render_notebook(stale_wake_nb, now_cst=t_aft)
+        assert "刚睡醒" not in rendered_late and "状态松弛平静" in rendered_late
+
+        # 2) flush_bookkeeper_now passes batch timestamp (NOT wall-clock now_shanghai()) to observe_chat_cadence
+        cadence_ts_seen: list[datetime] = []
+        orig_obs = rt.qq.observe_chat_cadence
+
+        def _spy_obs(now_arg: datetime | None = None) -> dict[str, Any]:
+            if now_arg is not None:
+                cadence_ts_seen.append(now_arg)
+            return orig_obs(now_arg)
+
+        rt.qq.observe_chat_cadence = _spy_obs  # type: ignore[method-assign]
+        t_batch = _cst(2026, 11, 28, 11, 20)
+        rt._pending_bookkeep_turns.append(
+            {
+                "at": t_batch.isoformat(),
+                "wakeup_kind": "inbound_qq",
+                "user_text": "中午去吃烤鱼不",
+                "inner_thought": "先在宿舍待着",
+                "self_messages": ["中午先不出去啦"],
+            }
+        )
+        await rt.flush_bookkeeper_now()
+        assert cadence_ts_seen and abs((cadence_ts_seen[-1] - t_batch).total_seconds()) < 1.0
+
+        # 3) Multi-day native chat history stamps %m-%d %H:%M
+        rt.store.add_message(ChatMessage(id=None, speaker="user", text="东门难喝咖啡叫啥", at=_cst(2026, 11, 26, 19, 20)))
+        rt.store.add_message(ChatMessage(id=None, speaker="self", text="记不太清店名了", at=_cst(2026, 11, 26, 19, 22)))
+        rt.store.add_message(ChatMessage(id=None, speaker="user", text="征文交上去了", at=_cst(2026, 11, 27, 16, 30)))
+        rt.store.add_message(ChatMessage(id=None, speaker="self", text="交了就好", at=_cst(2026, 11, 27, 16, 32)))
+        rt.store.add_message(ChatMessage(id=None, speaker="user", text="路边三花像煤气罐", at=_cst(2026, 11, 28, 14, 15)))
+        hist_msgs, latest_blk = rt.mind._build_native_chat_history(
+            now_cst=_cst(2026, 11, 28, 14, 15),
+            is_inbound=True,
+        )
+        assert any("[11-26 19:20]" in m["content"] for m in hist_msgs if m["role"] == "user")
+        assert any("[11-27 16:30]" in m["content"] for m in hist_msgs if m["role"] == "user")
+        assert "[11-28 14:15]" in latest_blk
+
+        # 4) Ambient trace clip (<=72c) preserves 56-char '「白雾」的冰美式' without truncating at 41c
+        t_day3 = _cst(2026, 11, 28, 14, 15)
+        rt.world.add_event(
+            WorldEvent(
+                event_id="ev-baiwu-ice",
+                occurred_at=t_day3 - timedelta(minutes=45),
+                summary="中午在河东食堂吃了碗热汤面，出来时太阳晒得人发懒，她翻出聊天记录把那家叫「白雾」的冰美式店名发过去，附了句吐槽。",
+                causal_weight="ambient",
+            )
+        )
+        wb_ice = rt.world.render_present_world(t_day3, compact_inbound=True, query_hint="路边看见三花猫")
+        assert "冰美式" in wb_ice
+
+        # 5) lingering_thoughts BGE semantic supersession replaces paraphrased conflict while keeping distinct family note
+        async def _lt_embed(text: str) -> list[float]:
+            if "书店" in text:
+                return [0.0, 1.0, 0.0, 0.0]
+            if "闹脾气" in text or "闹情绪" in text:
+                return [0.98, 0.0, 0.199, 0.0] if "解释" in text else [1.0, 0.0, 0.0, 0.0]
+            return [0.0, 0.0, 1.0, 0.0]
+
+        rt.memory.embed_text = _lt_embed  # type: ignore[method-assign]
+        rt.mind.notebook.lingering_thoughts = [
+            "月底书店进货款怕爸妈又报喜不报忧",
+            "他把流程确认当成我闹情绪，心里还是有点堵",
+        ]
+        await rt.mind._apply_notebook_update(
+            MindAction(notebook_update={"add_lingering_thought": "他又拿还气不气猜我闹脾气，连解释的劲都没了"}),
+            now_cst=t_day3,
+            wakeup_kind="inbound_qq",
+        )
+        assert len(rt.mind.notebook.lingering_thoughts) == 2
+        assert any("书店进货款" in t for t in rt.mind.notebook.lingering_thoughts)
+        assert any("解释的劲都没了" in t for t in rt.mind.notebook.lingering_thoughts)
+        assert not any("流程确认" in t for t in rt.mind.notebook.lingering_thoughts)
+
+        # 6) Single-char standalone punctuated opener lock-in ('嗯，'/'嗯……') + reverse boundaries
+        r_en = detect_opener_and_phrase_lockin(["嗯……是有点闷", "是老街书店的事", "嗯，就是那种感觉"])
+        assert r_en.locked_opener == "嗯" and r_en.locked_hits == 2
+        r_en_once = detect_opener_and_phrase_lockin(["嗯……是有点闷", "是老街书店的事", "交房租我肯定认"])
+        assert r_en_once.locked_opener == ""
+        r_wo_normal = detect_opener_and_phrase_lockin(["我去食堂吃饭了", "我刚回到宿舍", "我在桌上写论文"])
+        assert r_wo_normal.locked_opener == ""
+
+        # 7) _render_active_inner_thread filters already-voiced opening sentences & clips unvoiced residue <=68c
+        t_th = _cst(2026, 11, 28, 16, 0)
+        rt.mind.record_inner_thought_thread(
+            "交了就好，我刚醒看到这句松了口气。其实昨晚把日期说岔了一句有点尴尬，但今天先不主动提这个小乌龙了。",
+            now=t_th - timedelta(minutes=4),
+        )
+        th_block = rt.mind._render_active_inner_thread(
+            now_cst=t_th,
+            voiced_self_texts=["啊——交了就好", "我刚醒，看到这句整个人先松一口气"],
+        )
+        assert "交了就好" not in th_block
+        assert "日期说岔" in th_block
+
+        # 8) Deep-water (`low_bandwidth=False`) BGE prehistory recall admits topical dense=0.52 + shared_ov>=2
+        def _uvec(cx: float) -> list[float]:
+            return [cx, _math.sqrt(max(0.0, 1.0 - cx * cx)), 0.0, 0.0]
+
+        async def _q_embed(_text: str) -> list[float]:
+            return [1.0, 0.0, 0.0, 0.0]
+
+        rt.memory.embed_text = _q_embed  # type: ignore[method-assign]
+        rt.memory.prehistory = [
+            EpisodicMemory(
+                mem_id="pre:bookstore52",
+                kind="prehistory",
+                text="来上海读书一年总惦记去老福州路看看实体二手书店生态，老书架气味让人静下来。",
+                occurred_at=_cst(2025, 3, 15, 14, 0),
+                known_by={"self"},
+                embedding=_uvec(0.52),
+            ),
+            EpisodicMemory(
+                mem_id="pre:noise45",
+                kind="prehistory",
+                text="实体书店旁边有家卖蛋饼的小摊，早八路过偶尔买一个。",
+                occurred_at=_cst(2025, 4, 10, 8, 0),
+                known_by={"self"},
+                embedding=_uvec(0.45),
+            ),
+        ]
+        q_bk = "我觉得现在小城开实体书店纯属自我感动，早晚全倒闭"
+        deep_hits = await rt.memory.spontaneous_recall(q_bk, now=t_th, top_k_prehistory=2, low_bandwidth=False)
+        low_hits = await rt.memory.spontaneous_recall(q_bk, now=t_th, top_k_prehistory=2, low_bandwidth=True)
+        assert any("老福州路" in h for h in deep_hits)
+        assert not any("卖蛋饼" in h for h in deep_hits)
+        assert not any("老福州路" in h for h in low_hits)
     finally:
         await rt.aclose()

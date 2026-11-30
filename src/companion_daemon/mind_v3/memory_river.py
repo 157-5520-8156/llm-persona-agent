@@ -1023,15 +1023,20 @@ class MemoryRiver:
                 lex = shared_ov / max(1, min(len(q_bi), 8)) if (q_bi and r_bi) else 0.0
                 score = (0.72 * dense + 0.28 * lex) if has_dense else lex
                 if has_dense:
-                    # Evaluate dense cosine directly alongside hybrid score so pure semantic recall
-                    # works (even at lex=0 / low_bandwidth) while ungrounded lexical collisions
-                    # with weak dense cosine (<0.56) never dump unrelated 20y essays on casual chat.
-                    dense_only_floor = 0.68 if low_bandwidth else 0.60
-                    fused_floor = 0.60 if low_bandwidth else 0.54
-                    lex_dense_floor = 0.60 if low_bandwidth else 0.56
+                    # Evaluate dense cosine directly alongside hybrid score so colloquial-to-prose
+                    # deep-talk recall works (BGE-M3 topical matches sit around 0.50-0.58) while
+                    # low_bandwidth stays strict and ungrounded lexical noise (<0.50) stays rejected.
+                    dense_only_floor = 0.68 if low_bandwidth else 0.58
+                    fused_floor = 0.60 if low_bandwidth else 0.52
+                    lex_dense_floor = 0.60 if low_bandwidth else 0.50
                     passes = (
                         dense >= dense_only_floor
                         or (score >= fused_floor and dense >= lex_dense_floor)
+                        or (
+                            (not low_bandwidth)
+                            and shared_ov >= 2
+                            and dense >= lex_dense_floor
+                        )
                         or (
                             lex >= (0.45 if low_bandwidth else 0.35)
                             and shared_ov >= 3
@@ -1042,7 +1047,7 @@ class MemoryRiver:
                             and len(q_bi) <= 4
                             and shared_ov >= 1
                             and lex >= 0.33
-                            and dense >= lex_dense_floor
+                            and dense >= 0.54
                         )
                     )
                 elif corpus_has_dense:

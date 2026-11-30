@@ -2461,10 +2461,11 @@ class MindV3Runtime:
             self._pending_bookkeep_turns.clear()
             self._sync_pending_thoughts_to_mind()
             try:
+                batch_now = to_shanghai(batch[-1].get("at")) or now_shanghai()
                 cadence_hint = ""
                 if hasattr(self.qq, "observe_chat_cadence"):
                     cadence_hint = str(
-                        self.qq.observe_chat_cadence(now_shanghai()).get("summary") or ""
+                        self.qq.observe_chat_cadence(batch_now).get("summary") or ""
                     )
                 bk_sig = inspect.signature(self.mind.bookkeep_turns)
                 if "channel_cadence_hint" in bk_sig.parameters:

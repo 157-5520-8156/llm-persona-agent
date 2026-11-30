@@ -579,9 +579,14 @@ def render_notebook(
                     "已非“刚才那一刻”）】"
                 )
         lines.append(f"{tide_header}\n{nb.dominant_tide.strip()}")
+    mood_display = str(nb.current_mood or "").strip() or "平静放松"
+    if now_cst is not None and nb.updated_at is not None and mood_display.startswith(("刚睡醒", "刚醒")):
+        mood_age_m = (now_cst.astimezone(SHANGHAI_TZ) - nb.updated_at.astimezone(SHANGHAI_TZ)).total_seconds() / 60.0
+        if mood_age_m >= 75.0:
+            mood_display = re.sub(r"^刚睡?醒[，,、\s]*(?:还有点|有点)?", "", mood_display).strip() or "平静放松"
     lines.extend(
         [
-            f"此刻心境：{nb.current_mood}",
+            f"此刻心境：{mood_display}",
             f"对{rel_label}的真实感觉：{nb.relational_feel}",
         ]
     )
@@ -1603,8 +1608,26 @@ class MindCore:
                     th_bi and (len(th_bi & voiced_union_bi) / len(th_bi)) >= 0.55
                 ):
                     continue
+            # Filter sentence-by-sentence so already-voiced opening lines never repeat verbatim
+            # into the next `<想>` (breaks induction-head self-copy while preserving unvoiced residue!).
+            raw_sents = [s.strip() for s in re.split(r"[。！？\n]+", th) if s.strip()]
+            unvoiced_sents: list[str] = []
+            for sent in raw_sents:
+                s_clean = _strip_prompt_line_tags(sent)
+                s_bi = _thought_bigrams(s_clean)
+                if existing_pool and _line_covered_by_existing(sent, existing_pool):
+                    continue
+                if voiced_union_bi and s_bi:
+                    if (s_clean and s_clean in voiced_union_clean) or (
+                        len(s_bi & voiced_union_bi) / len(s_bi)
+                    ) >= 0.45:
+                        continue
+                unvoiced_sents.append(sent)
+            if not unvoiced_sents:
+                continue
+            filtered_th = "。".join(unvoiced_sents)
             age_label = "刚才" if age_min < 1.5 else f"约 {int(round(age_min))} 分钟前"
-            compact_th = _soft_hazy_clip(th, max_chars=100)
+            compact_th = _soft_hazy_clip(filtered_th, max_chars=68)
             if compact_th:
                 lines.append(f"- [{age_label}] {compact_th}")
             if len(lines) >= 1:
@@ -1652,7 +1675,7 @@ class MindCore:
             mood_age_h = max(0.0, (now_cst - self.notebook.updated_at.astimezone(SHANGHAI_TZ)).total_seconds() / 3600.0)
             if mood_age_h >= 5.0:
                 self.notebook.current_mood = (
-                    "刚睡醒，状态松弛平静" if slept_well else "刚醒还有点犯困，情绪平淡"
+                    "松弛平静" if slept_well else "略有点倦，情绪平淡"
                 )
                 changed = True
 
@@ -1807,7 +1830,7 @@ class MindCore:
                 if m.modality == "text" and not m.recalled and m.text.strip():
                     txt = m.text.strip()
                     own_texts.append(txt)
-                    if not cur_turn_recorded and len(leading_clean_segment(txt)) >= 2:
+                    if not cur_turn_recorded and len(leading_clean_segment(txt)) >= 1:
                         turn_openers.append(txt)
                         cur_turn_recorded = True
 
@@ -2186,7 +2209,7 @@ class MindCore:
         merged: list[dict[str, Any]] = []
         for b in buckets:
             role = "user" if b["speaker"] == "user" else "assistant"
-            stamp = b["first_at"].strftime("%H:%M")
+            stamp = b["first_at"].strftime("%m-%d %H:%M")
             if role == "user":
                 body = "\n".join([*b["lines"], *b["tags"]])
                 content = f"[{stamp}] {body}"
@@ -2244,7 +2267,7 @@ class MindCore:
             arrival_prefix = f"{sensory_arrival_note.strip()}\n" if (sensory_arrival_note or "").strip() else ""
             formatted_blocks: list[str] = [txt for _, txt in extra_trailing_texts]
             for ub in trailing_user_buckets:
-                ub_stamp = ub["first_at"].strftime("%H:%M")
+                ub_stamp = ub["first_at"].strftime("%m-%d %H:%M")
                 ub_body = "\n".join([*ub["lines"], *ub["tags"]])
                 if ub_body:
                     formatted_blocks.append(f"[{ub_stamp}] {ub_body}")
@@ -2253,7 +2276,7 @@ class MindCore:
         elif is_inbound and (sensory_arrival_note or "").strip():
             # Deferred unread user message drained after an intervening self check-in: preserve arrival note!
             latest_user_lines = [
-                f"[{m.at.astimezone(SHANGHAI_TZ).strftime('%H:%M')}] {m.text.strip()}"
+                f"[{m.at.astimezone(SHANGHAI_TZ).strftime('%m-%d %H:%M')}] {m.text.strip()}"
                 for m in visible[-6:]
                 if m.speaker == "user"
             ]
@@ -2909,14 +2932,39 @@ class MindCore:
         if new_thought:
             clipped = _safe_clip_zh(_anchor_relative_dates(new_thought, now_cst), 108)
             if clipped:
-                # Replace near-duplicate paraphrases in-place instead of snowballing 4 copies of one thought
-                self.notebook.lingering_thoughts = [
-                    t for t in self.notebook.lingering_thoughts if not _is_near_duplicate_thought(t, clipped)
-                ]
-                self.notebook.lingering_thoughts.append(clipped)
-                self.notebook.lingering_thoughts = self.notebook.lingering_thoughts[
-                    -MAX_LINGERING_THOUGHTS:
-                ]
+                # Replace near-duplicate or same-incident paraphrases in-place (lexical >=0.32 OR BGE cosine
+                # >=0.74 with >=1 shared bigram OR >=0.80 standalone) instead of snowballing 4-5 variants!
+                new_lt_bi = _thought_bigrams(clipped)
+                new_lt_emb: list[float] | None = None
+                if self.notebook.lingering_thoughts and hasattr(self.memory, "embed_text"):
+                    try:
+                        new_lt_emb = await self.memory.embed_text(clipped)
+                    except Exception:
+                        new_lt_emb = None
+                kept_thoughts: list[str] = []
+                for old_t in self.notebook.lingering_thoughts:
+                    if _is_near_duplicate_thought(old_t, clipped):
+                        continue
+                    old_lt_bi = _thought_bigrams(old_t)
+                    shared_lt = len(new_lt_bi & old_lt_bi) if (new_lt_bi and old_lt_bi) else 0
+                    if (
+                        new_lt_bi
+                        and old_lt_bi
+                        and (shared_lt / max(1, min(len(new_lt_bi), len(old_lt_bi)))) >= 0.32
+                    ):
+                        continue
+                    if new_lt_emb is not None and hasattr(self.memory, "embed_text"):
+                        try:
+                            old_lt_emb = await self.memory.embed_text(old_t)
+                        except Exception:
+                            old_lt_emb = None
+                        if old_lt_emb and len(old_lt_emb) == len(new_lt_emb):
+                            sim_lt = _cosine(new_lt_emb, old_lt_emb)
+                            if sim_lt >= 0.80 or (shared_lt >= 1 and sim_lt >= 0.74):
+                                continue
+                    kept_thoughts.append(old_t)
+                kept_thoughts.append(clipped)
+                self.notebook.lingering_thoughts = kept_thoughts[-MAX_LINGERING_THOUGHTS:]
 
         # Symmetric live counterpart situation threads (zero-SOP memory background)
         resolved_cp_kw = _opt_str(upd.get("resolved_counterpart_keyword"))

@@ -2495,8 +2495,8 @@ class WorldEngine:
             for bg_ev in ambient_bg_events:
                 bg_hm = bg_ev.occurred_at.astimezone(SHANGHAI_TZ).strftime("%H:%M")
                 bg_txt = bg_ev.summary.strip()
-                if len(bg_txt) > 42:
-                    bg_txt = bg_txt[:41] + "…"
+                if len(bg_txt) > 72:
+                    bg_txt = bg_txt[:71] + "…"
                 bg_snippets.append(f"{bg_hm} {bg_txt}")
             lines.append("\n今日日常足迹：" + "；".join(bg_snippets))
 
