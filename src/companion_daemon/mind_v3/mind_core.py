@@ -3171,18 +3171,34 @@ class MindCore:
             is_th_hy4 = prov == "tokenhub" and "hy4" in mdl
             # DeepSeek official recommendation for natural conversation: temp 1.3 (with D11 top_p=0.78 guard);
             # TokenHub hy4 respects safety cap <= 0.80 (omitting top_p); OpenRouter stays crisp at 0.85.
-            fg_temp = 1.3 if is_ds else (0.78 if is_th_hy4 else 0.85)
+            fg_temp = (
+                float(getattr(self.config, "fg_temperature_deepseek", 1.3))
+                if is_ds
+                else (
+                    float(getattr(self.config, "fg_temperature_tokenhub_hy4", 0.78))
+                    if is_th_hy4
+                    else float(getattr(self.config, "fg_temperature_default", 0.85))
+                )
+            )
             extra_kw: dict[str, Any] = {}
             if use_native_history:
                 extra_kw["history_messages"] = history_messages or None
             if is_ds and isinstance(self.llm, UnifiedLLMClient):
-                extra_kw["frequency_penalty"] = 0.28
-                extra_kw["presence_penalty"] = 0.18
+                extra_kw["frequency_penalty"] = float(
+                    getattr(self.config, "fg_frequency_penalty_deepseek", 0.28)
+                )
+                extra_kw["presence_penalty"] = float(
+                    getattr(self.config, "fg_presence_penalty_deepseek", 0.18)
+                )
             elif is_th_hy4 and isinstance(self.llm, UnifiedLLMClient):
                 # Empirically calibrated on hy4 (Arms 0-4 ablation): pres=0.22 taxes repeated `\n`
                 # sprawl, verbatim cross-turn copy, and `不是A而是B` templates without hurting warmth!
-                extra_kw["frequency_penalty"] = 0.12
-                extra_kw["presence_penalty"] = 0.22
+                extra_kw["frequency_penalty"] = float(
+                    getattr(self.config, "fg_frequency_penalty_tokenhub_hy4", 0.12)
+                )
+                extra_kw["presence_penalty"] = float(
+                    getattr(self.config, "fg_presence_penalty_tokenhub_hy4", 0.22)
+                )
             raw_text, reasoning, tel = await self.llm.complete_text(
                 system_prompt=self.effective_system_prompt,
                 user_prompt=prompt,

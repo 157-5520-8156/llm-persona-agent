@@ -2390,6 +2390,114 @@ async def test_unified_psychology_spillover_counterpart_threads_and_sleep_homeos
     store.close()
 
 
+@pytest.mark.asyncio
+async def test_foreground_sampling_defaults_and_env_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify foreground think() sampling parameters moved to MindV3Config preserve exact defaults and support env overrides."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from companion_daemon.mind_v3.config import load_mind_v3_config
+
+    for var in (
+        "MIND_V3_FG_TEMPERATURE_DEEPSEEK",
+        "MIND_V3_FG_TEMPERATURE_TOKENHUB_HY4",
+        "MIND_V3_FG_TEMPERATURE_DEFAULT",
+        "MIND_V3_FG_FREQUENCY_PENALTY_DEEPSEEK",
+        "MIND_V3_FG_PRESENCE_PENALTY_DEEPSEEK",
+        "MIND_V3_FG_FREQUENCY_PENALTY_TOKENHUB_HY4",
+        "MIND_V3_FG_PRESENCE_PENALTY_TOKENHUB_HY4",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    cfg_default = load_mind_v3_config(
+        settings=SimpleNamespace(napcat_allowed_private_user_ids=""),  # type: ignore[arg-type]
+        db_path=tmp_path / "fg_default.sqlite",
+        primary_provider="deepseek",
+    )
+    assert cfg_default.fg_temperature_deepseek == 1.3
+    assert cfg_default.fg_temperature_tokenhub_hy4 == 0.78
+    assert cfg_default.fg_temperature_default == 0.85
+    assert cfg_default.fg_frequency_penalty_deepseek == 0.28
+    assert cfg_default.fg_presence_penalty_deepseek == 0.18
+    assert cfg_default.fg_frequency_penalty_tokenhub_hy4 == 0.12
+    assert cfg_default.fg_presence_penalty_tokenhub_hy4 == 0.22
+
+    monkeypatch.setenv("MIND_V3_FG_TEMPERATURE_DEEPSEEK", "1.15")
+    monkeypatch.setenv("MIND_V3_FG_TEMPERATURE_TOKENHUB_HY4", "0.72")
+    monkeypatch.setenv("MIND_V3_FG_TEMPERATURE_DEFAULT", "0.9")
+    monkeypatch.setenv("MIND_V3_FG_FREQUENCY_PENALTY_DEEPSEEK", "0.25")
+    monkeypatch.setenv("MIND_V3_FG_PRESENCE_PENALTY_DEEPSEEK", "0.15")
+    monkeypatch.setenv("MIND_V3_FG_FREQUENCY_PENALTY_TOKENHUB_HY4", "0.1")
+    monkeypatch.setenv("MIND_V3_FG_PRESENCE_PENALTY_TOKENHUB_HY4", "0.2")
+
+    cfg_ov = load_mind_v3_config(
+        settings=SimpleNamespace(napcat_allowed_private_user_ids=""),  # type: ignore[arg-type]
+        db_path=tmp_path / "fg_ov.sqlite",
+        primary_provider="deepseek",
+    )
+    assert cfg_ov.fg_temperature_deepseek == 1.15
+    assert cfg_ov.fg_temperature_tokenhub_hy4 == 0.72
+    assert cfg_ov.fg_temperature_default == 0.9
+    assert cfg_ov.fg_frequency_penalty_deepseek == 0.25
+    assert cfg_ov.fg_presence_penalty_deepseek == 0.15
+    assert cfg_ov.fg_frequency_penalty_tokenhub_hy4 == 0.1
+    assert cfg_ov.fg_presence_penalty_tokenhub_hy4 == 0.2
+
+    captured: list[dict[str, Any]] = []
+
+    class _SpyClient(UnifiedLLMClient):
+        async def complete_text(self, **kwargs: Any) -> tuple[str, str, CallTelemetry]:
+            captured.append(dict(kwargs))
+            return "<想>嗯</想>\n<说>\n好\n</说>", "", CallTelemetry(
+                recorded_at=datetime(2026, 11, 25, 14, 0, tzinfo=SHANGHAI_TZ),
+                provider=self.provider,
+                model=self.model,
+                purpose=str(kwargs.get("purpose") or "test"),
+                latency_ms=1,
+                prompt_tokens=10,
+                cache_hit_tokens=0,
+                completion_tokens=5,
+                cost_cny=0.0,
+            )
+
+    cfg_plain = replace(
+        cfg_ov,
+        mind_output_mode="plain_tags",
+        bge_base_url="",
+        prehistory_db_path=tmp_path / "missing.sqlite",
+        tokenhub_model="hy4-flash",
+    )
+    from companion_daemon.mind_v3.store import MindV3Store
+
+    store = MindV3Store(cfg_plain.db_path)
+    river = MemoryRiver(cfg_plain, store)
+    try:
+        for prov in ("deepseek", "tokenhub", "openrouter"):
+            client = _SpyClient(cfg_plain, store=store, provider_override=prov)
+            mind = MindCore(cfg_plain, store, river, client)
+            await mind.think(
+                now=datetime(2026, 11, 25, 14, 0, tzinfo=SHANGHAI_TZ),
+                wakeup_kind="inbound_qq",
+                world_block="",
+                qq_feed_block="hi",
+                query_hint="hi",
+            )
+            await client.aclose()
+    finally:
+        store.close()
+
+    assert captured[0]["temperature"] == 1.15
+    assert captured[0]["frequency_penalty"] == 0.25
+    assert captured[0]["presence_penalty"] == 0.15
+    assert captured[1]["temperature"] == 0.72
+    assert captured[1]["frequency_penalty"] == 0.1
+    assert captured[1]["presence_penalty"] == 0.2
+    assert captured[2]["temperature"] == 0.9
+    assert "frequency_penalty" not in captured[2]
+    assert "presence_penalty" not in captured[2]
+
+
 
 
 

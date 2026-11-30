@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 import os
 from pathlib import Path
 
@@ -61,6 +62,26 @@ class MindV3Config:
     mind_output_mode: str = "json"
     bookkeeper_debounce_seconds: float = 45.0
     bookkeeper_max_pending_turns: int = 4
+
+    # Foreground plain-tag `think()` sampling defaults (overridable via MIND_V3_FG_* env vars)
+    fg_temperature_deepseek: float = 1.3
+    fg_temperature_tokenhub_hy4: float = 0.78
+    fg_temperature_default: float = 0.85
+    fg_frequency_penalty_deepseek: float = 0.28
+    fg_presence_penalty_deepseek: float = 0.18
+    fg_frequency_penalty_tokenhub_hy4: float = 0.12
+    fg_presence_penalty_tokenhub_hy4: float = 0.22
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        val = float(raw)
+        return val if math.isfinite(val) else default
+    except ValueError:
+        return default
 
 
 def _resolve_primary_provider(*, has_openrouter_key: bool = False) -> str:
@@ -183,4 +204,11 @@ def load_mind_v3_config(
         ).strip().lower(),
         mind_output_mode=output_mode,
         bookkeeper_debounce_seconds=debounce_s,
+        fg_temperature_deepseek=_env_float("MIND_V3_FG_TEMPERATURE_DEEPSEEK", 1.3),
+        fg_temperature_tokenhub_hy4=_env_float("MIND_V3_FG_TEMPERATURE_TOKENHUB_HY4", 0.78),
+        fg_temperature_default=_env_float("MIND_V3_FG_TEMPERATURE_DEFAULT", 0.85),
+        fg_frequency_penalty_deepseek=_env_float("MIND_V3_FG_FREQUENCY_PENALTY_DEEPSEEK", 0.28),
+        fg_presence_penalty_deepseek=_env_float("MIND_V3_FG_PRESENCE_PENALTY_DEEPSEEK", 0.18),
+        fg_frequency_penalty_tokenhub_hy4=_env_float("MIND_V3_FG_FREQUENCY_PENALTY_TOKENHUB_HY4", 0.12),
+        fg_presence_penalty_tokenhub_hy4=_env_float("MIND_V3_FG_PRESENCE_PENALTY_TOKENHUB_HY4", 0.22),
     )
