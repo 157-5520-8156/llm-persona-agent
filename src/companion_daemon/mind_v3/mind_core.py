@@ -985,6 +985,7 @@ def parse_plain_tag_action(content: str, reasoning: str = "") -> tuple[MindActio
             ln.strip()
             for ln in pre_speak.splitlines()
             if ln.strip()
+            and not re.fullmatch(r"[<>/\s]+", ln.strip())
             and not _STRAY_XML_ARTIFACT_RE.match(ln.strip())
             and not ((t := _split_tag_line(ln.strip())) and t[0] in _KNOWN_PLAIN_TAG_KEYS)
         ]
@@ -999,6 +1000,8 @@ def parse_plain_tag_action(content: str, reasoning: str = "") -> tuple[MindActio
 
     # 3. Parse sparse Chinese action/control tags (tolerating both [标签] 值, [标签:值] and <标签>值</标签>)
     inner = re.sub(r"</?(?:想|[A-Za-z][A-Za-z0-9_-]{0,16})\s*/?>", "", inner, flags=re.I).strip()
+    if re.fullmatch(r"[<>/\s]+", inner):
+        inner = ""
     data: dict[str, Any] = {"inner_thought": inner, "messages": messages, "notebook_update": {}}
     nb = data["notebook_update"]
     tag_hits = 0

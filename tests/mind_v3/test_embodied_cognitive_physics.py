@@ -2721,5 +2721,16 @@ async def test_track_a_wave4_no_self_citation_recall_loop_and_time_bounded_30m_d
         )
         assert "后排那桌聊逻辑闭环" not in sensory
         assert "[之前聊着聊着一起想明白的看法/梗] 看似把未来目录先摆出来了" not in sensory
+
+        # 3) Track A hygiene: Tier-0 1p atlas avoids unnatural `"我妈沈岚"` & `"刚才我还帮她收齐折叠扇"` anachronism,
+        #    and `parse_plain_tag_action` strips dangling orphan `<` fragments from `inner_thought`!
+        from companion_daemon.mind_v3.mind_core import parse_plain_tag_action
+
+        assert "我妈沈岚" not in rt.mind.static_prefix
+        assert "刚才我还帮她收齐折叠扇" not in rt.mind.static_prefix
+        act_dangling, ok_dangling = parse_plain_tag_action("<<说>\n哈哈确实\n</说>")
+        assert ok_dangling is True and act_dangling.inner_thought == "" and act_dangling.messages == ["哈哈确实"]
+        act_dangling2, _ = parse_plain_tag_action("<想><</想>\n<说>\n嗯\n</说>")
+        assert act_dangling2.inner_thought == "" and act_dangling2.messages == ["嗯"]
     finally:
         await rt.aclose()
