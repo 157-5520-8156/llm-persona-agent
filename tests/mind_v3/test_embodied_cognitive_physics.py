@@ -1418,7 +1418,8 @@ async def test_track_b_direction_a_context_hygiene_anti_echo_and_tier1_promotion
             at=t0,
         )
         wb_sol = we.render_present_world(t0 + timedelta(minutes=25), compact_inbound=True)
-        assert "当时心里记着：" in wb_sol and "老街书店门口雨棚" in wb_sol and "…" in wb_sol
+        assert "当时心里记着：" in wb_sol and "老街书店门口雨棚" in wb_sol
+        assert any("当时心里记着：" in ln and ln.endswith("…」）") for ln in wb_sol.splitlines())
 
         # 4) Rollback-sensitive `_measure_self_repetition_cue`: distinct openers => locked_opener == "" & repeated_bigrams!
         distinct_self_replies = [
@@ -2887,17 +2888,12 @@ async def test_track_a_wave4_no_self_citation_recall_loop_and_time_bounded_30m_d
         )
         assert "老葱油拌面" in q_short
 
-        # 2) Visible-window scan across 20+ bubbles (aligned to native_history_anchor_id, starts on `user`) prevents resurrection!
-        rt.store.save_kv(
-            "solitary_reflections",
-            [
-                {
-                    "at": (t0 - timedelta(minutes=25)).isoformat(),
-                    "thought": "食堂后排那桌聊逻辑闭环真好笑，低头看自己论文全是没接上的段落",
-                }
-            ],
-            at=t0 - timedelta(minutes=25),
+        # 2) Visible-window scan across 20+ bubbles (aligned to native_history_anchor_id, starts on `user`)
+        #    deduplicates BOTH unlinked solitary impression anchors AND shared `semantic_repertoire`!
+        rt.mind.notebook.concrete_anchors.append(
+            f"[{(t0 - timedelta(minutes=25)).strftime('%m-%d %H:%M')}·私下未提] 食堂后排那桌聊逻辑闭环真好笑，低头看自己论文全是没接上的段落"
         )
+        rt.store.save_notebook(rt.mind.notebook, at=t0 - timedelta(minutes=25))
         rt.store.add_message(
             ChatMessage(
                 id=None,
@@ -2906,6 +2902,14 @@ async def test_track_a_wave4_no_self_citation_recall_loop_and_time_bounded_30m_d
                 at=t0 - timedelta(minutes=20),
             )
         )
+        sensory_before_speech = await rt.mind._build_sensory_prompt(
+            now_cst=t0 - timedelta(minutes=19),
+            wakeup_kind="inbound_qq",
+            world_block="",
+            qq_feed_block="",
+            query_hint="论文写得怎么样了",
+        )
+        assert "后排那桌聊逻辑闭环" in sensory_before_speech
         rt.store.add_message(
             ChatMessage(
                 id=None,
@@ -3746,7 +3750,7 @@ async def test_commit3_world_events_weight_split_digested_visibility_and_single_
         assert "评奖材料截止提前" in wb_past_18h
         assert "当时心里记着：" not in wb_past_18h
 
-        # Single-slot active_inner_thread: empty bookkeeper preserves, archival bookkeeper clears on write!
+        # Single-slot active_inner_thread protection against non-self archival, world_event batches, stale timestamps, and silent followups!
         t_chat = t0 + timedelta(hours=2)
         rt.mind.record_inner_thought_thread("等实习答复这事有点悬，先别主动跟他说", now=t_chat)
         await rt.mind.bookkeep_turns(
@@ -3771,19 +3775,110 @@ async def test_commit3_world_events_weight_split_digested_visibility_and_single_
         assert "等实习答复这事有点悬" in p_after_empty
         assert "第一人称余波" not in p_after_empty
 
-        # Now bookkeeper archives into add_lingering_thought -> clears active_inner_thread on write!
+        # Counterpart-thread / resolved-old-keyword bookkeep OR routine world_event bookkeep MUST NOT clear active_inner_thread!
+        llm.json_responses = [
+            {
+                "notebook_update": {
+                    "update_counterpart_thread": "他这周也在准备答辩PPT",
+                    "resolved_thought_keyword": "早先别的旧事",
+                }
+            },
+            {"notebook_update": {"add_lingering_thought": "图书馆二楼那盏台灯又闪了"}},  # world_event routine batch
+            {"notebook_update": {"add_lingering_thought": "实习答复确实还悬着，先自己稳住"}},  # stale conv batch
+            {"notebook_update": {"add_lingering_thought": "实习答复确实还悬着，先自己稳住"}},  # matching conv batch
+        ]
         await rt.mind.bookkeep_turns(
             [
                 {
                     "at": (t_chat + timedelta(minutes=6)).isoformat(),
                     "wakeup_kind": "inbound_qq",
-                    "user_text": "哦哦看什么书",
+                    "user_text": "我这周也在赶答辩",
                     "inner_thought": "等实习答复这事有点悬，先别主动跟他说",
+                    "self_messages": ["那你先忙"],
+                }
+            ]
+        )
+        assert rt.store.load_kv("active_inner_thread")  # Preserved on counterpart_thread + resolved_*!
+
+        await rt.mind.bookkeep_turns(
+            [
+                {
+                    "at": (t_chat + timedelta(minutes=10)).isoformat(),
+                    "wakeup_kind": "world_event",
+                    "user_text": "去图书馆二楼自习发现台灯闪",
+                    "inner_thought": "去换个座位吧",
+                }
+            ]
+        )
+        assert rt.store.load_kv("active_inner_thread")  # Preserved across routine world_event bookkeep!
+
+        # Silent follow-up wakeup (`aftermath` with messages=[]) MUST NOT overwrite unexpired substantive slot!
+        rt.mind._record_conversational_inner_thought(
+            MindAction(inner_thought="算了先不追问了", messages=[]),
+            now_cst=t_chat + timedelta(minutes=11),
+            wakeup_kind="self_aftermath",
+            is_inbound=False,
+            parse_ok=True,
+        )
+        cur_th = rt.store.load_kv("active_inner_thread")
+        assert cur_th and "等实习答复这事有点悬" in cur_th[0]["thought"]
+
+        # Stale earlier batch (at < active_inner_thread.at) MUST NOT clear a newer slot!
+        rt.mind.record_inner_thought_thread("刚又想到实习答复还是先不提", now=t_chat + timedelta(minutes=15))
+        await rt.mind.bookkeep_turns(
+            [
+                {
+                    "at": (t_chat + timedelta(minutes=12)).isoformat(),
+                    "wakeup_kind": "inbound_qq",
+                    "user_text": "旧回合消息",
+                    "inner_thought": "旧回合内心",
+                    "self_messages": ["嗯好"],
+                }
+            ]
+        )
+        assert "刚又想到实习答复" in rt.store.load_kv("active_inner_thread")[0]["thought"]
+
+        # Current/later archival conversational batch -> clears active_inner_thread cleanly!
+        await rt.mind.bookkeep_turns(
+            [
+                {
+                    "at": (t_chat + timedelta(minutes=16)).isoformat(),
+                    "wakeup_kind": "inbound_qq",
+                    "user_text": "哦哦看什么书",
+                    "inner_thought": "刚又想到实习答复还是先不提",
                     "self_messages": ["随便翻翻散文"],
                 }
             ]
         )
         assert rt.store.load_kv("active_inner_thread") == []
+
+        # Ambient WorldEvent with solitary reflection in compact_inbound STILL attaches residue inside `今日日常足迹`!
+        rt.store.add_world_event(
+            WorldEvent(
+                event_id="we:amb-sol-attach",
+                occurred_at=t_chat + timedelta(minutes=20),
+                causal_weight="ambient",
+                summary="傍晚在便利店挑了盒热红豆沙",
+            )
+        )
+        rt.store.save_kv(
+            "solitary_reflections",
+            [
+                {
+                    "at": (t_chat + timedelta(minutes=22)).isoformat(),
+                    "event_id": "we:amb-sol-attach",
+                    "impression": "冬天捧热豆沙手心一下暖和了",
+                    "thought": "暖和",
+                }
+            ],
+            at=t_chat + timedelta(minutes=22),
+        )
+        wb_amb_sol = rt.world.render_present_world(
+            t_chat + timedelta(minutes=30),
+            compact_inbound=True,
+            query_hint="晚上吃什么",
+        )
+        assert "今日日常足迹：" in wb_amb_sol and "冬天捧热豆沙手心一下暖和了" in wb_amb_sol
     finally:
         await rt.aclose()
 

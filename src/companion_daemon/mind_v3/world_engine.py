@@ -27,6 +27,7 @@ from .config import MindV3Config
 from .external_feeds import ExternalFeedsClient
 from .living_lexicon import record_living_lexicon_entry
 from .llm_client import UnifiedLLMClient
+from .memory_river import _soft_hazy_clip
 from .models import (
     SHANGHAI_TZ,
     EmbodiedState,
@@ -2337,7 +2338,7 @@ class WorldEngine:
                 raw_note = str(item.get("impression") or "").strip() or str(item.get("thought") or "").strip()
                 if not raw_note:
                     continue
-                latest_sol_by_event[eid] = raw_note if len(raw_note) <= 75 else (raw_note[:74] + "…")
+                latest_sol_by_event[eid] = _soft_hazy_clip(raw_note, max_chars=75)
 
         def _query_probes_event(ev_obj: WorldEvent) -> bool:
             q = (query_hint or "").strip()
@@ -2565,7 +2566,11 @@ class WorldEngine:
                 bg_txt = bg_ev.summary.strip()
                 if len(bg_txt) > 72:
                     bg_txt = bg_txt[:71] + "…"
-                bg_snippets.append(f"{bg_hm} {bg_txt}")
+                bg_sol = latest_sol_by_event.get(str(bg_ev.event_id or "").strip())
+                if bg_sol:
+                    bg_snippets.append(f"{bg_hm} {bg_txt}（心里记着：{bg_sol}）")
+                else:
+                    bg_snippets.append(f"{bg_hm} {bg_txt}")
             lines.append("\n今日日常足迹：" + "；".join(bg_snippets))
 
         npcs = self.store.all_npcs()

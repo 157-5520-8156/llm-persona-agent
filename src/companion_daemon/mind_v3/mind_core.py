@@ -167,6 +167,7 @@ def render_macro_horizon_tier1(horizon: Any) -> str:
     base_note = str(horizon.get("current_base_note") or "").strip()
     life_arcs = horizon.get("life_arcs") if isinstance(horizon.get("life_arcs"), list) else []
     milestones = horizon.get("settled_milestones") if isinstance(horizon.get("settled_milestones"), list) else []
+    unders = horizon.get("undercurrents") if isinstance(horizon.get("undercurrents"), list) else []
     out: list[str] = []
     if base_note:
         out.append(f"- [当前生活据点] {base_note}")
@@ -181,6 +182,10 @@ def render_macro_horizon_tier1(horizon: Any) -> str:
         s_ms = str(ms or "").strip()
         if s_ms:
             out.append(f"- [已落定] {s_ms}")
+    for u in unders[:3]:
+        s_u = str(u or "").strip()
+        if s_u:
+            out.append(f"- [阶段水下心事] {s_u}")
     if not out:
         return ""
     return "【近阶段跨周/跨月人生主线与已落定节点（慢变背景，非当下即时事件）】\n" + "\n".join(out)
@@ -1489,17 +1494,76 @@ class MindCore:
                 cands.append(s2)
         return max(cands) if cands else None
 
-    def record_inner_thought_thread(self, thought: str, *, now: datetime) -> None:
+    def record_inner_thought_thread(
+        self,
+        thought: str,
+        *,
+        now: datetime,
+        overwrite: bool = True,
+    ) -> None:
         """Persist single-slot (45m) conversational inner-thought working memory across empty flushes."""
         clean = " ".join(str(thought or "").split()).strip()[:180]
         if len(clean) < 4:
             return
         now_cst = to_shanghai(now) or self._clock.now()
+        if not overwrite:
+            existing = self.store.load_kv(ACTIVE_INNER_THREAD_KV_KEY)
+            if isinstance(existing, list) and existing and isinstance(existing[-1], dict):
+                prev_th = str(existing[-1].get("thought") or "").strip()
+                prev_dt = to_shanghai(existing[-1].get("at"))
+                sleep_reset = self._latest_sleep_reset_at()
+                if (
+                    prev_th
+                    and prev_dt is not None
+                    and 0.0 <= (now_cst - prev_dt).total_seconds() / 60.0 <= 45.0
+                    and (sleep_reset is None or prev_dt >= sleep_reset)
+                ):
+                    return
         self.store.save_kv(
             ACTIVE_INNER_THREAD_KV_KEY,
             [{"at": now_cst.isoformat(), "thought": clean}],
             at=now_cst,
         )
+
+    def _record_conversational_inner_thought(
+        self,
+        action: MindAction,
+        *,
+        now_cst: datetime,
+        wakeup_kind: str,
+        is_inbound: bool,
+        parse_ok: bool,
+    ) -> None:
+        if not parse_ok or not action.inner_thought:
+            return
+        did_act_qq = bool(
+            action.messages
+            or action.voice_text
+            or action.sticker
+            or action.react_emoji
+            or action.poke
+            or action.photo_scene
+        )
+        wk_l = (wakeup_kind or "").strip().lower()
+        is_followup_slot_wake = any(
+            k in wk_l
+            for k in (
+                "afterglow",
+                "aftermath",
+                "short_continue",
+                "hot_lull",
+                "quiet_rumination",
+                "come_back",
+                "solitary_spillover",
+            )
+        )
+        if is_inbound or did_act_qq or is_followup_slot_wake:
+            # Silent follow-ups/check-ins never clobber an active unexpired pre-existing thread.
+            self.record_inner_thought_thread(
+                action.inner_thought,
+                now=now_cst,
+                overwrite=(is_inbound or did_act_qq),
+            )
 
     def _render_active_inner_thread(
         self,
@@ -2111,15 +2175,31 @@ class MindCore:
         is_inbound = "inbound" in (wakeup_kind or "").lower()
         sections: list[str] = []
 
-        raw_visible, _ = self._select_native_history_messages(
-            now_cst=now_cst,
-            is_inbound=is_inbound,
-            persist_anchor=False,
-        )
-        # Align strictly with `_build_native_chat_history`: pop leading `self` rows before first `user`,
-        # and exclude pre-sleep bubbles via `sleep_reset` (zero time-window blackout!).
-        first_vis_user = next((i for i, m in enumerate(raw_visible) if m.speaker == "user"), None)
-        aligned_visible = raw_visible[first_vis_user:] if first_vis_user is not None else []
+        raw_feed = (qq_feed_block or "").strip()
+        if not native_history_mode and raw_feed:
+            deferred_ids = set() if is_inbound else _deferred_sensory_msg_ids(self.store)
+            aligned_visible = [
+                m
+                for m in self.store.recent_messages(limit=24)
+                if not (m.recalled and not m.seen_before_recall)
+                and (m.text or "").strip()
+                and not (m.id is not None and m.id in deferred_ids)
+                and not (
+                    m.speaker == "self"
+                    and len(m.text.strip()) > 16
+                    and m.text.strip()[:16] not in raw_feed
+                )
+            ]
+        else:
+            raw_visible, _ = self._select_native_history_messages(
+                now_cst=now_cst,
+                is_inbound=is_inbound,
+                persist_anchor=False,
+            )
+            # Align strictly with `_build_native_chat_history`: pop leading `self` rows before first `user`,
+            # and exclude pre-sleep bubbles via `sleep_reset` (zero time-window blackout!).
+            first_vis_user = next((i for i, m in enumerate(raw_visible) if m.speaker == "user"), None)
+            aligned_visible = raw_visible[first_vis_user:] if first_vis_user is not None else []
         sleep_reset = self._latest_sleep_reset_at()
         recent_qq_msgs = [
             m
@@ -2594,6 +2674,24 @@ class MindCore:
 
         return "\n\n".join(sections)
 
+    def _upsert_concrete_anchor(self, clean_body: str, dated_entry: str) -> bool:
+        """Upsert a concrete anchor into `LivingNotebook.concrete_anchors`; returns True when newly added."""
+        dup_idx: int | None = None
+        for idx_a, existing_a in enumerate(self.notebook.concrete_anchors):
+            ex_body = _strip_prompt_line_tags(existing_a)
+            if ex_body and (
+                clean_body == ex_body
+                or _is_near_duplicate_thought(clean_body, ex_body)
+            ):
+                dup_idx = idx_a
+                break
+        if dup_idx is not None:
+            self.notebook.concrete_anchors[dup_idx] = dated_entry
+            return False
+        self.notebook.concrete_anchors.append(dated_entry)
+        self.notebook.concrete_anchors = self.notebook.concrete_anchors[-MAX_CONCRETE_ANCHORS:]
+        return True
+
     async def _apply_notebook_update(
         self,
         action: MindAction,
@@ -2836,21 +2934,8 @@ class MindCore:
                 if is_shared
                 else f"[{stamp}·私下未提] {_safe_clip_zh(clean_anchor, 110)}"
             )
-            # Deduplicate near-identical concrete anchors in-place (prevents bookkeeper repeating
-            # the same fact across consecutive turns with slightly different wording/timestamps).
-            dup_idx: int | None = None
-            for idx_a, existing_a in enumerate(self.notebook.concrete_anchors):
-                ex_body = _strip_prompt_line_tags(existing_a)
-                if ex_body and (
-                    clean_anchor == ex_body
-                    or _is_near_duplicate_thought(clean_anchor, ex_body)
-                ):
-                    dup_idx = idx_a
-                    break
-            if dup_idx is not None:
-                self.notebook.concrete_anchors[dup_idx] = dated_entry
+            if not self._upsert_concrete_anchor(clean_anchor, dated_entry):
                 continue
-            self.notebook.concrete_anchors.append(dated_entry)
             prospective_dt = extract_prospective_datetime(clean_anchor, now_cst)
             await self.memory.add_episodic(
                 kind="episodic_chat" if is_shared else "episodic_world",
@@ -2860,7 +2945,6 @@ class MindCore:
                 prospective_at=prospective_dt,
                 embed=True,
             )
-        self.notebook.concrete_anchors = self.notebook.concrete_anchors[-MAX_CONCRETE_ANCHORS:]
 
         self.store.save_notebook(self.notebook, at=now_cst)
 
@@ -3032,28 +3116,16 @@ class MindCore:
             # Plain-tag foreground keeps notebook writes async via bookkeep_turns(),
             # only applying inline updates if explicitly emitted.
             is_pass1_search = bool(action.web_search_query and not (web_search_result or "").strip())
-            if action.notebook_update and not is_pass1_search:
-                await self._apply_notebook_update(action, now_cst=now_cst, wakeup_kind=wakeup_kind)
-            wk_l = (wakeup_kind or "").strip().lower()
-            is_conversational_wake = (
-                is_inbound
-                or bool(action.messages)
-                or bool(action.voice_text)
-                or any(
-                    k in wk_l
-                    for k in (
-                        "afterglow",
-                        "aftermath",
-                        "short_continue",
-                        "hot_lull",
-                        "quiet_rumination",
-                        "come_back",
-                        "solitary_spillover",
-                    )
+            if not is_pass1_search:
+                if action.notebook_update:
+                    await self._apply_notebook_update(action, now_cst=now_cst, wakeup_kind=wakeup_kind)
+                self._record_conversational_inner_thought(
+                    action,
+                    now_cst=now_cst,
+                    wakeup_kind=wakeup_kind,
+                    is_inbound=is_inbound,
+                    parse_ok=final_parse_ok,
                 )
-            )
-            if final_parse_ok and is_conversational_wake and action.inner_thought and not is_pass1_search:
-                self.record_inner_thought_thread(action.inner_thought, now=now_cst)
             return action, tel
 
         raw_out, tel = await self.llm.complete_json(
@@ -3070,26 +3142,13 @@ class MindCore:
         is_pass1_search = bool(action.web_search_query and not (web_search_result or "").strip())
         if not is_pass1_search:
             await self._apply_notebook_update(action, now_cst=now_cst, wakeup_kind=wakeup_kind)
-            wk_l = (wakeup_kind or "").strip().lower()
-            is_conversational_wake = (
-                is_inbound
-                or bool(action.messages)
-                or bool(action.voice_text)
-                or any(
-                    k in wk_l
-                    for k in (
-                        "afterglow",
-                        "aftermath",
-                        "short_continue",
-                        "hot_lull",
-                        "quiet_rumination",
-                        "come_back",
-                        "solitary_spillover",
-                    )
-                )
+            self._record_conversational_inner_thought(
+                action,
+                now_cst=now_cst,
+                wakeup_kind=wakeup_kind,
+                is_inbound=is_inbound,
+                parse_ok=json_parse_ok,
             )
-            if json_parse_ok and is_conversational_wake and action.inner_thought:
-                self.record_inner_thought_thread(action.inner_thought, now=now_cst)
         return action, tel
 
     async def bookkeep_turns(
@@ -3351,18 +3410,43 @@ class MindCore:
                     "add_lingering_thought",
                     "update_undercurrent",
                     "add_undercurrent",
-                    "update_counterpart_thread",
                     "add_self_narrative",
                     "self_narrative_add",
-                    "resolved_thought_keyword",
-                    "resolved_undercurrent_keyword",
                 )
                 if (v := nb_upd.get(k)) is not None
             ) or (
                 (tide_s := _opt_str(nb_upd.get("dominant_tide"))) is not None
                 and tide_s.lower() not in {"clear", "清空", "平复", "消散", "退潮", "无", "空", "null", "none"}
             )
-            if archived_inner:
+            conv_turn_dts = [
+                to_shanghai(t.get("at")) or now_cst
+                for t in turns
+                if any(
+                    k in str(t.get("wakeup_kind") or "").lower()
+                    for k in (
+                        "inbound",
+                        "rumination",
+                        "aftermath",
+                        "short_continue",
+                        "afterglow",
+                        "hot_lull",
+                        "world_interaction",
+                        "resonance",
+                        "come_back",
+                        "solitary_spillover",
+                    )
+                )
+                or bool(
+                    t.get("self_messages")
+                    or t.get("voice_text")
+                    or t.get("sticker")
+                    or t.get("react_emoji")
+                    or t.get("poke")
+                    or t.get("photo_scene")
+                )
+            ]
+            if archived_inner and conv_turn_dts:
+                conv_max_at = max(conv_turn_dts)
                 cur_thread = self.store.load_kv(ACTIVE_INNER_THREAD_KV_KEY)
                 if isinstance(cur_thread, list) and cur_thread:
                     last_th_at = (
@@ -3370,7 +3454,7 @@ class MindCore:
                         if isinstance(cur_thread[-1], dict)
                         else None
                     )
-                    if last_th_at is None or last_th_at <= now_cst:
+                    if last_th_at is None or last_th_at <= conv_max_at:
                         self.store.save_kv(ACTIVE_INNER_THREAD_KV_KEY, [], at=now_cst)
         return {
             "notebook_update": nb_upd,
@@ -4106,18 +4190,40 @@ class MindCore:
                         embed=True,
                     )
 
-        if parse_ok and thought:
-            await self.memory.add_episodic(
-                kind="episodic_self",
-                text=thought[:280],
-                occurred_at=now_cst,
-                known_by={"self"},
-                embed=True,
-            )
+        resolved_eid = str(event_id or "").strip()
+        if parse_ok and (thought or impression):
+            if impression and thought and impression not in thought:
+                if len(impression) + len(thought) + 1 <= 280:
+                    ep_texts = [f"{impression}；{thought}"]
+                else:
+                    ep_texts = [
+                        _soft_hazy_clip(thought, max_chars=280),
+                        _soft_hazy_clip(impression, max_chars=160),
+                    ]
+            else:
+                ep_texts = [_soft_hazy_clip(thought or impression, max_chars=280)]
+            for ep_txt in ep_texts:
+                await self.memory.add_episodic(
+                    kind="episodic_self",
+                    text=ep_txt,
+                    occurred_at=now_cst,
+                    known_by={"self"},
+                    embed=True,
+                )
+            if (
+                impression
+                and not resolved_eid
+                and not (action.notebook_update or {}).get("new_concrete_anchor")
+            ):
+                stamp = now_cst.strftime("%m-%d %H:%M")
+                clean_imp = _soft_hazy_clip(_LEADING_STAMP_RE.sub("", impression).strip(), max_chars=110)
+                if clean_imp:
+                    self._upsert_concrete_anchor(clean_imp, f"[{stamp}·私下未提] {clean_imp}")
+                    self.store.save_notebook(self.notebook, at=now_cst)
             prev_journal.append(
                 {
                     "at": now_cst.isoformat(),
-                    "event_id": str(event_id or "").strip(),
+                    "event_id": resolved_eid,
                     "reason": (reason_hint or "").strip()[:120],
                     "thought": thought[:500],
                     "impression": impression,

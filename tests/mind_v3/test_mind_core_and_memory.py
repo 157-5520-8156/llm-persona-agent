@@ -2326,8 +2326,11 @@ async def test_unified_psychology_spillover_counterpart_threads_and_sleep_homeos
     assert "mind_v3_solitary_spillover" in llm.purposes
     assert "红楼梦" in " ".join(m.text for m in store.recent_messages(limit=5))
 
-    # Unlinked solitary reflection (no event_id) creates NO standalone section in foreground prompt
+    # Unlinked solitary reflection impression survives in single-point concrete_anchors + episodic_self:
+    # - Here `solitary_spillover` JUST voiced `"豪门商战"` on QQ, so `runtime` promoted `[...·私下未提]` -> `[...]`
+    #   and `render_notebook` avoids echoing it while it sits in visible QQ history, recovering cleanly after sleep!
     assert "豪门商战" in res["impression"]
+    assert any("豪门商战" in a for a in mind.notebook.concrete_anchors)
     inbound_prompt = await mind._build_sensory_prompt(
         now_cst=now + timedelta(minutes=40),
         wakeup_kind="inbound_qq",
@@ -2336,6 +2339,49 @@ async def test_unified_psychology_spillover_counterpart_threads_and_sleep_homeos
         query_hint="在干嘛呢",
     )
     assert "第一人称余波" not in inbound_prompt
+    assert "豪门商战" not in inbound_prompt
+    store.save_kv("last_sleep_reset_at", (now + timedelta(minutes=41)).isoformat(), at=now + timedelta(minutes=41))
+    inbound_after_sleep = await mind._build_sensory_prompt(
+        now_cst=now + timedelta(minutes=45),
+        wakeup_kind="inbound_qq",
+        world_block="",
+        qq_feed_block="",
+        query_hint="早呀睡醒了吗",
+    )
+    assert "豪门商战" in inbound_after_sleep
+
+    # Direct unlinked solitary reflection WITHOUT spillover keeps `·私下未提]` and surfaces on casual ping!
+    class _QuietSolLLM(_SpilloverFakeLLM):
+        async def complete_text(self, **kwargs: Any) -> tuple[str, str, CallTelemetry]:
+            txt = "<想>路过学校后门发现糖水铺悄悄换了老板。</想>\n[眼里记下的] 后门那家糖水铺今天换了新老板，窗口灯换成了暖黄色"
+            return (
+                txt,
+                "",
+                CallTelemetry(
+                    recorded_at=now,
+                    provider="tokenhub",
+                    model="hy4",
+                    purpose=str(kwargs.get("purpose") or ""),
+                    latency_ms=10,
+                    prompt_tokens=80,
+                    cache_hit_tokens=60,
+                    completion_tokens=20,
+                    cost_cny=0.0,
+                ),
+            )
+
+    quiet_mind = MindCore(cfg, store, river, _QuietSolLLM())  # type: ignore[arg-type]
+    await quiet_mind.solitary_reflect(now=now + timedelta(minutes=46), world_block="", reason_hint="晚饭后散步")
+    assert any("糖水铺" in a and "·私下未提]" in a for a in quiet_mind.notebook.concrete_anchors)
+    prompt_quiet = await quiet_mind._build_sensory_prompt(
+        now_cst=now + timedelta(minutes=48),
+        wakeup_kind="inbound_qq",
+        world_block="",
+        qq_feed_block="",
+        query_hint="在干嘛呢",
+    )
+    assert "第一人称余波" not in prompt_quiet
+    assert "糖水铺" in prompt_quiet
 
     # Second spillover while previous proactive message is still unanswered MUST defer (unless dominant_tide overrides)
     mind.notebook.dominant_tide = ""

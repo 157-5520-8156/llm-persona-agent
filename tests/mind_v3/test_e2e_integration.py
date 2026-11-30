@@ -1162,10 +1162,12 @@ async def test_nine_layer_soil_bge_resonance_macro_undercurrents_and_anti_spam(t
 
         rt.memory.embed_text = _fake_embed  # type: ignore[method-assign]
 
-        # Macro horizon stays strictly in Tier-1 `macro_life_horizon` and NEVER dual-writes into `nb.undercurrents`
+        # Macro horizon stays strictly in Tier-1 `macro_life_horizon` (including `undercurrents`) and NEVER dual-writes into `nb.undercurrents`
         await rt.world.advance_macro_horizon(now=now, force=True)
         assert rt.store.load_notebook().undercurrents == []
         assert "大三学业" in rt.mind.effective_system_prompt
+        assert "父母书店" in rt.mind.effective_system_prompt
+        assert "文艺感悟" in rt.mind.effective_system_prompt
         # Seed notebook undercurrents directly to verify MindCore topic-overlap dedupe keeps orthogonal threads alive
         rt.mind.notebook.undercurrents = [
             "怕自己读中文系只有文艺感悟拿不出硬本事",
