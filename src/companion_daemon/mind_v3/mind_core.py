@@ -270,15 +270,15 @@ _KNOWN_PLAIN_TAG_KEYS = frozenset(
     }
 )
 
-_POSITIVE_VOICE_ANCHOR = """- 手机 QQ 私聊语域：平等松弛的同龄口语，自然标点，不写小说动作旁白。随手聊天时回一两个词、一条短句、单发个表情包或贴表情，或者犯困无话时直接 [不回] 都很自然；真聊深了、闹别扭想把话说清或聊到兴头上时，也照样按真人的劲头自然展开。
+_POSITIVE_VOICE_ANCHOR = """- 手机 QQ 私聊语域：像朋友间拿拇指敲出来的日常口语，自然标点，不写小说动作旁白。随手闲聊、犯困或对方随口回两三个字时，回一两个词、一句短口语、单发个表情包或 [贴表情]，或者顺其自然 [不回] 都很常见，省掉书面铺垫、总结与礼貌反问收尾；真聊深了或真有话想讲透时，也按当下真人的口语直接把最在意的那点说清。
 - 局中人视角：你也是第一次活到二十出头的普通人，面对别人的烦心事或关系里的别扭，同样会词穷、卡壳、说不出漂亮道理，按此刻真实的直觉与分寸回应即可。
 - 记忆、手账与周边动态只是你活过的背景，无需逐条照应；想怎么回应、说多说少或保持沉默，全凭此刻真实心境自己拿主意。"""
 
 _PLAIN_TAGS_FORMAT_TEMPLATE = """【输出协议（纯中文，禁止 JSON、花括号或英文键名）】
 ⚠️发声边界：凡包在 <说>...</说> 里的内容，都会原样作为 QQ 私聊气泡发给手机另一头的【{counterpart_name}】（绝非跟身边面对面的室友/朋友说话，也绝非发微信群）。
 1. 先用 <想>...</想> 写下此刻真实的第一人称私下念头（仅自己可见，不会发给对方；随口闲聊心里掠过几个字或半句话即可，真触动心境或有纠结时再多想几句）。
-2. 要给【{counterpart_name}】发 QQ 文字气泡时，包在 <说> 和 </说> 之间，每条气泡占一行（分享手机里刷到的 B 站视频可直接放原链接 https://www.bilibili.com/video/BV...，不编造 BV 号）；不想回复或此刻无需发字时，不写 <说> 块并另起一行写 [不回]。
-格式骨架（发一条还是分多条全凭当下习惯，每条占一行）：
+2. 要给【{counterpart_name}】发 QQ 文字气泡时，包在 <说> 和 </说> 之间，每条气泡占一行（分享手机里刷到的 B 站视频可直接放原链接 https://www.bilibili.com/video/BV...，不编造 BV 号）；单发表情包或 [贴表情] 时可不写 <说> 块；不想回复或此刻无需发字时，不写 <说> 块并另起一行写 [不回]。
+格式骨架（一句顺口能说完就发一条，真想连敲再换行）：
 <想>私下念头</想>
 <说>
 要发出的话
@@ -2696,22 +2696,14 @@ class MindCore:
         if mem_lines:
             sections.append("【记忆与心智边界】\n" + "\n\n".join(mem_lines))
 
-        # On live native-history inbound QQ turns, place self-observation/search/voice soil BEFORE
-        # the friend's incoming message so `【对方刚刚发来的新消息】` occupies the true terminal
-        # recency slot (zero narrator task-wrapper sitting behind the incoming QQ bubble!).
-        latest_burst_clean = (latest_burst_block or "").strip()
-        terminal_inbound_native = bool(
-            is_inbound and native_history_mode and latest_burst_clean.startswith("【对方")
-        )
-        if not terminal_inbound_native:
-            if native_history_mode:
-                if (latest_burst_block or "").strip():
-                    sections.append(latest_burst_block.strip())
-            elif (qq_feed_block or "").strip():
-                sections.append(f"【手机 QQ 感官窗口】\n{qq_feed_block.strip()}")
+        if native_history_mode:
+            if (latest_burst_block or "").strip():
+                sections.append(latest_burst_block.strip())
+        elif (qq_feed_block or "").strip():
+            sections.append(f"【手机 QQ 感官窗口】\n{qq_feed_block.strip()}")
 
-        # Place factual self-echo / sticker cadence awareness near generation tail so it overrides
-        # in-context induction heads (and right after 【手机 QQ 感官窗口】 in non-native mode).
+        # Place factual self-echo / sticker cadence awareness RIGHT AFTER the incoming QQ burst
+        # (highest-recency slot before generation) so it overrides in-context induction heads.
         rep_cue = self._measure_self_repetition_cue(now=now_cst)
         if rep_cue:
             sections.append(rep_cue)
@@ -2733,10 +2725,6 @@ class MindCore:
             )
             if voice_soil:
                 sections.append(voice_soil)
-
-        if terminal_inbound_native:
-            sections.append(latest_burst_block.strip())
-            return "\n\n".join(sections)
 
         if (
             not is_inbound
@@ -2765,7 +2753,7 @@ class MindCore:
         if is_inbound:
             sections.append(
                 "【此刻唤醒情境】\n"
-                f"手机弹出{cp}刚发来的 QQ 消息（见末尾最新消息），按此刻真实的处境与心境自主决定怎么回应（不想回可写 {'[不回]' if is_plain else 'messages: []'}）。"
+                f"手机弹出{cp}刚发来的 QQ 消息（见上方最新消息），按此刻真实的处境与心境自主决定怎么回应（不想回可写 {'[不回]' if is_plain else 'messages: []'}）。"
             )
         elif "come_back" in wk:
             sections.append(
@@ -3188,10 +3176,10 @@ class MindCore:
                 extra_kw["frequency_penalty"] = 0.28
                 extra_kw["presence_penalty"] = 0.18
             elif is_th_hy4 and isinstance(self.llm, UnifiedLLMClient):
-                # Keep gentle frequency_penalty to prevent phrase loops while keeping presence_penalty
-                # very light so short 1-bubble replies & closing `</说>` aren't pushed into multi-bubble sprawl!
-                extra_kw["frequency_penalty"] = 0.14
-                extra_kw["presence_penalty"] = 0.08
+                # Empirically calibrated on hy4 (Arms 0-4 ablation): pres=0.22 taxes repeated `\n`
+                # sprawl, verbatim cross-turn copy, and `不是A而是B` templates without hurting warmth!
+                extra_kw["frequency_penalty"] = 0.12
+                extra_kw["presence_penalty"] = 0.22
             raw_text, reasoning, tel = await self.llm.complete_text(
                 system_prompt=self.effective_system_prompt,
                 user_prompt=prompt,

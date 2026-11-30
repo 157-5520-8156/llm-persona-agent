@@ -2020,8 +2020,9 @@ async def test_track_b_wave2_tier0_spine_sensory_weather_tom_van_and_tokenhub_pe
 
         # 5) Positive pragmatic voice & de-biased scaffold
         sp = rt.mind.static_prefix
-        assert "一条短句" in sp and "[不回]" in sp
-        assert "真聊深了" in sp
+        assert "一句短口语" in sp and "[不回]" in sp
+        assert "真聊深了" in sp and "省掉书面铺垫" in sp
+        assert "单发表情包或 [贴表情] 时可不写 <说> 块" in sp
         assert "局中人视角" in sp
         assert "第一条气泡\n第二条气泡" not in sp
         assert "只接眼前" not in sp
@@ -2075,8 +2076,8 @@ async def test_track_b_wave2_tier0_spine_sensory_weather_tom_van_and_tokenhub_pe
                 query_hint="哈哈",
             )
             assert len(sent_payloads) == 1
-            assert sent_payloads[-1].get("frequency_penalty") == 0.14
-            assert sent_payloads[-1].get("presence_penalty") == 0.08
+            assert sent_payloads[-1].get("frequency_penalty") == 0.12
+            assert sent_payloads[-1].get("presence_penalty") == 0.22
 
             await hy4_mind.solitary_reflect(now=t2, world_block="宿舍", reason_hint="静静想会儿")
             assert len(sent_payloads) == 2
@@ -2361,10 +2362,10 @@ async def test_track_a_wave3_five_deterministic_harness_fixes(tmp_path: Path) ->
 
 @pytest.mark.asyncio
 async def test_track_b_wave3_terminal_recency_direction_b_and_silence_gap_guards(tmp_path: Path) -> None:
-    """Locks Track B Wave-3 invariants (including all reverse boundaries):
-    1) Native-history inbound QQ puts `【对方刚刚发来的新消息】` at the ABSOLUTE EOF recency slot
-       with zero trailing narrator `【此刻唤醒情境】` block, while legacy mode, non-inbound cold-start,
-       and inbound fallback headers preserve `【此刻唤醒情境】`;
+    """Locks Track B Wave-3/4 invariants (including all reverse boundaries):
+    1) Native-history inbound QQ preserves `【此刻唤醒情境】` after `【对方刚刚发来的新消息】`
+       (Arm 4 ablation proved removing it activates RLHF counselor sprawl on `hy4`), while legacy mode,
+       non-inbound cold-start, and inbound fallback headers remain intact;
     2) `current_base_note` mounts inside Tier-1 `effective_system_prompt` even when `life_arcs` is empty
        (zero Shanghai/Jiaxing winter-break amnesia!), while `compact_inbound=True` omits duplicate
        `近期生活据点：` and preserves parenthetical `bio['life_stage']`;
@@ -2405,7 +2406,8 @@ async def test_track_b_wave3_terminal_recency_direction_b_and_silence_gap_guards
         wb_full = rt.world.render_present_world(t_winter, compact_inbound=False)
         assert f"近期生活据点：{jiaxing_base}" in wb_full
 
-        # 1) Terminal recency slot on `native_history_mode=True and is_inbound` + all reverse boundaries
+        # 1) Inbound native-history preserves embodied agency `【此刻唤醒情境】` after `【对方刚刚发来的新消息】`
+        #    (Arm 4 ablation proved removing `【此刻唤醒情境】` activates RLHF counselor sprawl on `hy4`!)
         p_native = await rt.mind._build_sensory_prompt(
             now_cst=t0,
             wakeup_kind="inbound_qq",
@@ -2416,8 +2418,9 @@ async def test_track_b_wave3_terminal_recency_direction_b_and_silence_gap_guards
             latest_burst_block="【对方刚刚发来的新消息】\n[01:32] 还没睡啊？",
             energy_level=0.11,
         )
-        assert p_native.endswith("【对方刚刚发来的新消息】\n[01:32] 还没睡啊？")
-        assert "【此刻唤醒情境】" not in p_native
+        assert "【此刻唤醒情境】" in p_native
+        assert p_native.index("【对方刚刚发来的新消息】") < p_native.index("【此刻唤醒情境】")
+        assert "见上方最新消息" in p_native
 
         # Reverse boundary A: inbound fallback header (`【此刻 QQ 窗口状态】...`) preserves `【此刻唤醒情境】`
         p_fallback_hdr = await rt.mind._build_sensory_prompt(
