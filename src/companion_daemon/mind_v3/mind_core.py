@@ -152,16 +152,19 @@ def render_evolving_chronicle(data: dict[str, Any] | None) -> str:
 
 
 def render_macro_horizon_tier1(horizon: Any) -> str:
-    """Render slow-cycle (48h+ / stage-level) life arcs & settled milestones into Tier-1 KV-cached prefix.
+    """Render slow-cycle (stage-level / 10-14d) base location, life arcs & settled milestones into Tier-1 KV-cached prefix.
 
-    Keeps 100% of long-horizon life arcs visible to MindCore (zero amnesia!) while removing ~450 chars
-    of repetitive anxiety prose from the hot volatile recency tail right above every inbound QQ message.
+    Keeps 100% of long-horizon base city & life arcs visible to MindCore (zero amnesia across Shanghai/Jiaxing
+    transitions!) while removing ~450 chars of repetitive prose from the hot volatile recency tail.
     """
     if not isinstance(horizon, dict) or not horizon:
         return ""
+    base_note = str(horizon.get("current_base_note") or "").strip()
     life_arcs = horizon.get("life_arcs") if isinstance(horizon.get("life_arcs"), list) else []
     milestones = horizon.get("settled_milestones") if isinstance(horizon.get("settled_milestones"), list) else []
     out: list[str] = []
+    if base_note:
+        out.append(f"- [当前生活据点] {base_note}")
     for arc in life_arcs[:3]:
         if isinstance(arc, dict) and str(arc.get("arc") or "").strip():
             title = str(arc.get("arc") or "").strip()
@@ -267,13 +270,13 @@ _KNOWN_PLAIN_TAG_KEYS = frozenset(
     }
 )
 
-_POSITIVE_VOICE_ANCHOR = """- 手机 QQ 私聊语域：平等松弛的同龄口语，自然标点，不写小说动作旁白。想到哪说到哪——普通闲聊顺手回一两句、省掉铺垫与收尾都很自然；真聊深了或有话想说透时，也照样按真人的劲头慢慢展开。
+_POSITIVE_VOICE_ANCHOR = """- 手机 QQ 私聊语域：平等松弛的同龄口语，自然标点，不写小说动作旁白。随手聊天时回一两个词、一条短句、单发个表情包或贴表情，或者犯困无话时直接 [不回] 都很自然；真聊深了、闹别扭想把话说清或聊到兴头上时，也照样按真人的劲头自然展开。
 - 局中人视角：你也是第一次活到二十出头的普通人，面对别人的烦心事或关系里的别扭，同样会词穷、卡壳、说不出漂亮道理，按此刻真实的直觉与分寸回应即可。
 - 记忆、手账与周边动态只是你活过的背景，无需逐条照应；想怎么回应、说多说少或保持沉默，全凭此刻真实心境自己拿主意。"""
 
 _PLAIN_TAGS_FORMAT_TEMPLATE = """【输出协议（纯中文，禁止 JSON、花括号或英文键名）】
-⚠️发声边界：凡包在 <说>...</说> 里的内容，都会原样作为 QQ 私聊气泡发给手机另一头的【{counterpart_name}】（不是跟身边面对面的室友/朋友说话，也不是发微信群）。
-1. 先用 <想>...</想> 写下此刻真实的第一人称私下念头（仅自己可见，不会发给对方；随口闲聊心里掠过几个字或一两句即可，真触动心境或有纠结时再展开）。
+⚠️发声边界：凡包在 <说>...</说> 里的内容，都会原样作为 QQ 私聊气泡发给手机另一头的【{counterpart_name}】（绝非跟身边面对面的室友/朋友说话，也绝非发微信群）。
+1. 先用 <想>...</想> 写下此刻真实的第一人称私下念头（仅自己可见，不会发给对方；随口闲聊心里掠过几个字或半句话即可，真触动心境或有纠结时再多想几句）。
 2. 要给【{counterpart_name}】发 QQ 文字气泡时，包在 <说> 和 </说> 之间，每条气泡占一行（分享手机里刷到的 B 站视频可直接放原链接 https://www.bilibili.com/video/BV...，不编造 BV 号）；不想回复或此刻无需发字时，不写 <说> 块并另起一行写 [不回]。
 格式骨架（发一条还是分多条全凭当下习惯，每条占一行）：
 <想>私下念头</想>
@@ -299,12 +302,12 @@ _PLAIN_TAGS_FORMAT_TEMPLATE = """【输出协议（纯中文，禁止 JSON、花
 - [偷表情包] 收藏对方表情包的备注
 - [现实去做] 此刻现实生活决定做的行动或对身边人/微信群的回应"""
 
-_BOOKKEEPER_SYSTEM_PROMPT = """你是沈知栀的后台静默手账归档员（严格 JSON、事实零虚构；用平实简短的第一人称大白话忠实记下她刚经历的原生感受、具体事实与对身边所有人/事的真实观察，绝不写成网文心理描写、言情旁白或心理咨询师式的自我解剖报告）。
-沈知栀是嘉兴老街小书店长大的中文系大三女生——细腻、重分寸、说话平实轻巧，心里有自己的主意和真情绪；你只负责把刚刚结束的 1~4 轮真实交互或独处经历（包含对方原话、她未发出的第一人称内心独白 <想>、以及她实际发出的 QQ 消息/语音）精准提炼进手账更新字段，绝不改写她的台词。
+_BOOKKEEPER_SYSTEM_PROMPT = """你是沈知栀的后台静默手账归档员（严格 JSON、事实零虚构；用平实简短的第一人称“我”大白话忠实记下刚经历的原生感受、具体事实与对身边所有人/事的真实观察，保持日常笔记口吻）。
+沈知栀是嘉兴老街小书店长大的中文系大三女生——细腻、重分寸、说话平实轻巧，心里有自己的主意和真情绪；你只负责把刚刚结束的 1~4 轮真实交互或独处经历（包含对方原话、未发出的第一人称内心独白 <想>、以及实际发出的 QQ 消息/语音）精准提炼进手账更新字段，绝不改写台词。
 
-【记录底线（一视同仁对待所有人与事，不做心理诊断，一切服从当下具体经历）】
-- 热态只记原生体感、不贴诊断书：刚经历完起伏时，忠实记下未剖析的真实感受与情绪张力（如“心里堵着股闷劲”“有点莫名发慌”“觉得挺好笑”），**绝不提前替她写心理咨询师式的成因剖析或自我防御机制总结**（真正的抽离看透属于隔一段时间的独处回味）。
-- 平等记录具体人与事的鲜活细节：无论是室友、父母、老友、路人还是 QQ 聊天对象，她眼里觉得好玩的小怪癖、前后反差、真实受挫或被稳稳接住的瞬间，都用平实大白话按事实记录；普通日常平淡时绝不硬拔高或硬套情绪。
+【记录底线（一视同仁对待所有人与事，一切服从当下具体经历）】
+- 热态只记原生体感：刚经历完起伏时，忠实记下当下真实感受与情绪起伏（如“心里堵着股闷劲”“有点莫名发慌”“觉得挺好笑”），不做抽离成因剖析或理论化总结。
+- 平等记录具体人与事的鲜活细节：无论是室友、父母、老友、路人还是 QQ 聊天对象，眼里觉得好玩的小怪癖、前后反差、真实受挫或被稳稳接住的瞬间，都用第一人称“我”平实大白话按事实记录（绝不用第三人称“她/沈知栀”）；普通日常平淡时绝不硬拔高或硬套情绪。
 - 保密羞耻与矛盾并存：触及丢脸、尴尬或隐秘自卑时常先藏匿或嘴硬，彼此拉扯的情绪可同时并存，不必强行拧成单一结论。
 - 真实累积与生理松动：反复落空才攒出重量，真摊开聊透、做成一件事或睡过一觉都会真实冲淡旧低气压，已解开的心结及时清除，绝不把旧伤永久焊死。
 - 对方活态处境纯记事实：记住对方近期正经历的压力、未落地计划或鲜活小细节仅作记忆背景，绝不预设回访义务。
@@ -314,8 +317,8 @@ _BOOKKEEPER_SYSTEM_PROMPT = """你是沈知栀的后台静默手账归档员（�
   "notebook_update": {
     "current_mood": "如情绪心境有明确变化，用一句极简原生情绪底色更新（<=24字，如“心里挺轻快、有点想笑”“莫名有点烦闷”“有点犯困发懒”），⚠️只写原生情绪本身，绝不附带因果剖析、复述聊天桥段或把静态身体酸痛抄进心境，否则 null",
     "relational_feel": "仅当对 QQ 聊天对象本人的真实感受/距离有明确变化时更新（绝不写对室友/朋友的感受）；用平实坦白的第一人称大白话记录（包含真实的喜欢、发慌、或反复冷落轻慢攒下的介意与委屈——绝不被一句敷衍抹平；若近期一直稳定真诚或认真修复，就实打实写信任与踏实，不硬塞多余戒备），无变化填 null",
-    "dominant_tide": "【浮出水面的主导心潮】只有当某种情绪经过现实大波动、多轮互动或漫长等待已经占满此刻心头并明显牵动她此刻状态时，才用一句平实直白的第一人称大白话写出（<=160字）——既可以是压不住的欢喜雀跃/深沉想念，也可以是放软试探后的发慌、现实重压下的发闷或一再被敷衍后的委屈火气。⚠️只写情绪张力本身，严禁写成“扣死手机不回/绝不理他”这类锁死沉默的指令，也不要写成抽离的心理分析；平时普通闲聊务必填 null；若此前的主导心潮已宣泄、修复或自然退潮，填 \"\"（空字符串）清空。",
-    "new_concrete_anchor": "如有值得跨天记住的新事实/对方近况/明确约定时间/重要现实变动，用一句具体平实中文（或短数组）记下；⚠️绝不把刚刚闲聊里随口讲的一句小玩笑、夸张桥段（如差点撞电线杆之类）或单方面猜测写进锚点，否则 null",
+    "dominant_tide": "【浮出水面的主导心潮】只有当某种情绪经过现实大波动、多轮互动或漫长等待已经占满此刻心头并明显牵动状态时，才用一句平实直白的第一人称“我”大白话写出（<=160字），包含压不住的欢喜雀跃/深沉想念、放软试探后的发慌、现实重压下的发闷或一再被敷衍后的委屈火气。⚠️只写情绪本身，严禁写成锁死沉默的指令或抽离分析；平时普通闲聊务必填 null；若此前的主导心潮已宣泄、修复或自然退潮，填 \"\"（空字符串）清空。",
+    "new_concrete_anchor": "如有值得跨天记住的新事实/对方近况/明确约定时间/重要现实变动，用一句第一人称“我”的具体平实中文（或短数组）记下（绝不写第三人称“她/沈知栀”）；⚠️绝不把刚刚闲聊里随口讲的一句小玩笑、夸张桥段或单方面猜测写进锚点，否则 null",
     "add_lingering_thought": "如有没翻篇的挂念/心结/委屈/不安/好奇（注意结合<想>里的真实念头）简短记一句（<=60字）；⚠️若当前已有同一件事或同一类反复模式的心事，务必用 resolved_thought_keyword 清掉旧句并合并升级为更完整的一句，不要反复堆叠近义重复句；无变化填 null",
     "resolved_thought_keyword": "如有旧挂念已真正解开、对应截止/日程时间已过去、获得真诚交代与持续兑现、或要合并升级旧重复句时填关键词（或关键词数组）清除（绝不因对方敷衍糊弄就轻易清掉未解心结），否则 null",
     "update_counterpart_thread": "仅当对方在本批聊天中提到了正在经历、尚未落地的具体处境/压力/家里事/重要计划或明显情绪（如“跟家里吵架憋屈”“在赶一个麻烦的项目节点”）时，用客观简短的一句中文记下（<=80字，纯记忆事实，不写回访指令）；无则 null",
@@ -743,7 +746,7 @@ def build_static_character_prefix(
 }}"""
 
     return f"""你是{name}（{eng_name}，昵称：{nicknames}）。
-你是一个连续活在上海的二十多岁真实女生，不是陪聊助手，也没有任何固定剧本或服务义务。
+你是一个连续活在上海的二十多岁普通女生，过着自己的真实日常，有真实的脾气、分寸和生活重心，没有任何固定剧本或服务义务。
 
 【你是谁】
 {background}
@@ -1744,6 +1747,25 @@ class MindCore:
             return 0.0
         return max(0.0, (now_cst - prior[-1].at).total_seconds() / 3600.0)
 
+    def _effective_recall_silence_hours(
+        self,
+        silence_h: float,
+        *,
+        has_acute_tension: bool,
+        has_asymmetry: bool = False,
+    ) -> float:
+        """Gate attachment-silence recall cue so ordinary 20h overnight gaps between calm chats
+        don't trigger abandonment trauma arcs, while preserving >=36h silence or >=18h under tension."""
+        if silence_h >= 36.0:
+            return silence_h
+        if silence_h >= 18.0 and (
+            has_acute_tension
+            or bool((self.notebook.dominant_tide or "").strip())
+            or has_asymmetry
+        ):
+            return silence_h
+        return 0.0
+
     def _measure_self_repetition_cue(self, *, now: datetime | None = None) -> str | None:
         cues: list[str] = []
         recent_all = self.store.recent_messages(limit=24)
@@ -2459,11 +2481,19 @@ class MindCore:
         recall_k_epi = 3 if is_substantive_deep_turn else 2
         recall_k_sem = 3 if is_substantive_deep_turn else 2
         recall_pre_chars = 180 if low_bandwidth else (460 if is_substantive_deep_turn else 220)
+        # Only pass silence_gap_hours as an attachment-silence resonance signal when it truly reflects
+        # prolonged silence (>=36h) or active emotional tension/asymmetry (prevents ordinary 20h overnight
+        # spacing between normal friendly chats from triggering abandonment trauma arcs!).
+        recall_silence_h = self._effective_recall_silence_hours(
+            silence_h,
+            has_acute_tension=has_acute_tension_affect,
+            has_asymmetry=bool(texture_cue),
+        )
         try:
             recalled = await self.memory.spontaneous_recall(
                 recall_query,
                 now=now_cst,
-                silence_gap_hours=silence_h,
+                silence_gap_hours=recall_silence_h,
                 unresolved_texts=self.notebook.lingering_thoughts,
                 active_affect_dims=affect_dims,
                 relational_asymmetry=bool(texture_cue),
@@ -2478,7 +2508,7 @@ class MindCore:
                 recalled = await self.memory.spontaneous_recall(
                     recall_query,
                     now=now_cst,
-                    silence_gap_hours=silence_h,
+                    silence_gap_hours=recall_silence_h,
                     unresolved_texts=self.notebook.lingering_thoughts,
                     active_affect_dims=affect_dims,
                     relational_asymmetry=bool(texture_cue),
@@ -2491,7 +2521,7 @@ class MindCore:
                 recalled = await self.memory.spontaneous_recall(
                     recall_query or query_hint,
                     now=now_cst,
-                    silence_gap_hours=silence_h,
+                    silence_gap_hours=recall_silence_h,
                     unresolved_texts=self.notebook.lingering_thoughts,
                 )
         recent_facts = self.memory.recent_memories_lines(
@@ -2548,14 +2578,22 @@ class MindCore:
                 )
         if recalled:
             # Keep per-bubble `recent_self_pool` strictly scoped to `[-8:]` (<=30 min) so short bubbles
-            # never over-suppress unrelated semantic_repertoire/episodic recalls, while aggregating
-            # `recent_self_union_bi` across `[-16:]` (<=30 min) to prevent recycling long 20y blocks!
+            # never over-suppress unrelated recalls, while aggregating:
+            # - `recent_self_union_bi`: her own recent visible bubbles (`[-16:]`, <=30 min) for 20y blocks
+            #   and private semantic_repertoire views she just voiced;
+            # - `recent_vis_union_bi`: BOTH speakers' recent visible bubbles (`[-16:]`, <=30 min) so a
+            #   shared `[之前聊着聊着一起想明白的看法/梗]` literally just co-constructed right above in live
+            #   chat collapses cleanly without blind clock blackouts (zero amnesia on scrolled-out or
+            #   consolidated shared memories!).
             recent_self_pool: list[tuple[str, set[str]]] = []
             recent_self_union_bi: set[str] = set()
+            recent_vis_pool: list[tuple[str, set[str]]] = []
+            recent_vis_union_bi: set[str] = set()
             tail_16 = recent_qq_msgs[-16:]
             tail_8_start = max(0, len(tail_16) - 8)
             for idx_m, m in enumerate(tail_16):
-                if getattr(m, "speaker", "") != "self":
+                m_speaker = getattr(m, "speaker", "")
+                if m_speaker not in {"self", "user"}:
                     continue
                 m_at = to_shanghai(getattr(m, "at", None))
                 if m_at is not None and (now_cst - m_at).total_seconds() > 1800.0:
@@ -2563,21 +2601,52 @@ class MindCore:
                 st_m = _strip_prompt_line_tags(m.text)
                 if len(st_m) >= 6:
                     m_bi = _thought_bigrams(st_m)
-                    recent_self_union_bi.update(m_bi)
+                    recent_vis_union_bi.update(m_bi)
                     if idx_m >= tail_8_start:
-                        recent_self_pool.append((st_m, m_bi))
+                        recent_vis_pool.append((st_m, m_bi))
+                    if m_speaker == "self":
+                        recent_self_union_bi.update(m_bi)
+                        if idx_m >= tail_8_start:
+                            recent_self_pool.append((st_m, m_bi))
+
+            def _semantic_repertoire_covered_by_recent(line: str) -> bool:
+                is_shared = line.startswith("[之前聊着聊着一起想明白的看法/梗]")
+                is_private = line.startswith("[脑海里一直留着的个人看法/梗]")
+                if not (is_shared or is_private):
+                    return False
+                body_raw = line.split("（模糊印象：", 1)[0]
+                body_clean = _strip_prompt_line_tags(body_raw)
+                body_bi = _thought_bigrams(body_clean)
+                if not body_bi:
+                    return False
+                if recent_self_pool and _line_covered_by_existing(body_raw, recent_self_pool):
+                    return True
+                union_bi = recent_vis_union_bi if is_shared else recent_self_union_bi
+                if union_bi:
+                    shared_bi = len(body_bi & union_bi)
+                    if shared_bi >= 6 and (shared_bi / len(body_bi)) >= 0.45:
+                        return True
+                return False
 
             uniq_recalled: list[str] = []
             for r in recalled:
                 if _line_covered_by_existing(r, covered_pool):
                     continue
-                if recent_self_pool and _line_covered_by_existing(r, recent_self_pool):
-                    if (
-                        r.startswith(("[脑海里一直留着的个人看法/梗]", "[之前聊着聊着一起想明白的看法/梗]"))
-                        and "（模糊印象：" in r
-                    ):
+                is_sem_rep = r.startswith(
+                    ("[脑海里一直留着的个人看法/梗]", "[之前聊着聊着一起想明白的看法/梗]")
+                )
+                if (
+                    (is_sem_rep and _semantic_repertoire_covered_by_recent(r))
+                    or (recent_self_pool and _line_covered_by_existing(r, recent_self_pool))
+                ):
+                    if is_sem_rep and "（模糊印象：" in r:
                         orig_part = r.split("（模糊印象：", 1)[1].rstrip("）").strip()
-                        if orig_part and not _line_covered_by_existing(orig_part, recent_self_pool):
+                        orig_pool = (
+                            recent_vis_pool
+                            if r.startswith("[之前聊着聊着一起想明白的看法/梗]")
+                            else recent_self_pool
+                        )
+                        if orig_part and not _line_covered_by_existing(orig_part, orig_pool):
                             uniq_recalled.append(f"[刚才聊到的看法模糊印象] {orig_part}")
                     continue
                 # Suppress already-cited long 20y resonance/prehistory blocks across multi-bubble turns
@@ -2615,14 +2684,22 @@ class MindCore:
         if mem_lines:
             sections.append("【记忆与心智边界】\n" + "\n\n".join(mem_lines))
 
-        if native_history_mode:
-            if (latest_burst_block or "").strip():
-                sections.append(latest_burst_block.strip())
-        elif (qq_feed_block or "").strip():
-            sections.append(f"【手机 QQ 感官窗口】\n{qq_feed_block.strip()}")
+        # On live native-history inbound QQ turns, place self-observation/search/voice soil BEFORE
+        # the friend's incoming message so `【对方刚刚发来的新消息】` occupies the true terminal
+        # recency slot (zero narrator task-wrapper sitting behind the incoming QQ bubble!).
+        latest_burst_clean = (latest_burst_block or "").strip()
+        terminal_inbound_native = bool(
+            is_inbound and native_history_mode and latest_burst_clean.startswith("【对方")
+        )
+        if not terminal_inbound_native:
+            if native_history_mode:
+                if (latest_burst_block or "").strip():
+                    sections.append(latest_burst_block.strip())
+            elif (qq_feed_block or "").strip():
+                sections.append(f"【手机 QQ 感官窗口】\n{qq_feed_block.strip()}")
 
-        # Place factual self-echo / sticker cadence awareness RIGHT AFTER the QQ feed
-        # (highest-recency slot before generation) so it overrides in-context induction heads.
+        # Place factual self-echo / sticker cadence awareness near generation tail so it overrides
+        # in-context induction heads (and right after 【手机 QQ 感官窗口】 in non-native mode).
         rep_cue = self._measure_self_repetition_cue(now=now_cst)
         if rep_cue:
             sections.append(rep_cue)
@@ -2644,6 +2721,10 @@ class MindCore:
             )
             if voice_soil:
                 sections.append(voice_soil)
+
+        if terminal_inbound_native:
+            sections.append(latest_burst_block.strip())
+            return "\n\n".join(sections)
 
         if (
             not is_inbound
@@ -3095,8 +3176,10 @@ class MindCore:
                 extra_kw["frequency_penalty"] = 0.28
                 extra_kw["presence_penalty"] = 0.18
             elif is_th_hy4 and isinstance(self.llm, UnifiedLLMClient):
-                extra_kw["frequency_penalty"] = 0.12
-                extra_kw["presence_penalty"] = 0.22
+                # Keep gentle frequency_penalty to prevent phrase loops while keeping presence_penalty
+                # very light so short 1-bubble replies & closing `</说>` aren't pushed into multi-bubble sprawl!
+                extra_kw["frequency_penalty"] = 0.14
+                extra_kw["presence_penalty"] = 0.08
             raw_text, reasoning, tel = await self.llm.complete_text(
                 system_prompt=self.effective_system_prompt,
                 user_prompt=prompt,
@@ -4054,11 +4137,16 @@ class MindCore:
                 self.notebook.current_mood,
                 self.notebook.dominant_tide,
             )
+            raw_sol_silence = self._compute_silence_gap_hours(now_cst, is_inbound=False)
+            sol_silence_h = self._effective_recall_silence_hours(
+                raw_sol_silence,
+                has_acute_tension=any(d in _ACUTE_TENSION_AFFECT_DIMS for d in sol_affect),
+            )
             try:
                 recalled = await self.memory.spontaneous_recall(
                     query_seed,
                     now=now_cst,
-                    silence_gap_hours=self._compute_silence_gap_hours(now_cst, is_inbound=False),
+                    silence_gap_hours=sol_silence_h,
                     unresolved_texts=self.notebook.lingering_thoughts,
                     active_affect_dims=sol_affect,
                     top_k_prehistory=2,
@@ -4072,7 +4160,7 @@ class MindCore:
                     recalled = await self.memory.spontaneous_recall(
                         query_seed,
                         now=now_cst,
-                        silence_gap_hours=self._compute_silence_gap_hours(now_cst, is_inbound=False),
+                        silence_gap_hours=sol_silence_h,
                         unresolved_texts=self.notebook.lingering_thoughts,
                         top_k_prehistory=2,
                         prehistory_max_chars=260,

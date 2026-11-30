@@ -1098,6 +1098,7 @@ class MindV3Runtime:
                 takeaway=tk,
                 occurred_at=occurred_at,
                 origin_hint=str(world_sem.get("origin_hint") or ""),
+                replaces_keyword=str(world_sem.get("replaces") or ""),
                 embed=True,
             )
         except Exception as exc:

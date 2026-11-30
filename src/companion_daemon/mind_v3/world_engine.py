@@ -225,7 +225,7 @@ _WORLD_AUTHOR_SYSTEM_PROMPT = """你是沈知栀（Celia Shen）所处的客观�
    - **严格服从下方给出的【当前所在城市与生活据点】**：在上海上学期间就围绕华东师大校园与上海城区自然流动；处于寒假/春节返乡浙江嘉兴老家期间，日常活动必须围绕嘉兴老街父母书店、家里、南湖/月河或亲友走动展开，除非有明确坐高铁返沪的过渡事件，绝不凭空瞬移回上海静安寺/愚园路或华东师大！
    - 若距上次已过去 **≥ 2 小时**（例如从上午到中午、中午到下午、下午到晚上、或跨夜到次日）：**上一拍的活动（比如吃一碗面、收拾书包、看书）必然早已结束！** 直接按当前据点与目标时刻把她推进到全新的地点、活动和自然变化后的 `co_presence`。
    - **严格遵守上海高校真实作息与食堂营业常识**：早饭 7:00–9:30、午饭 11:30–13:20、晚饭 17:15–19:30、图书馆约 22:00 闭馆；**下午 14:00–16:45 与深夜 21:30 以后严禁安排去普通食堂窗口排队打饭**（下午应为上课、图书馆、宿舍、咖啡馆、散步或校园买咖啡/小吃，深夜应为回寝室/宿舍内/便利店）。
-2. 尊重角色自主意愿、演化客观后果：若下方提供了她自己刚决定的行动意图（pending_life_intention），优先承接并演进她真的去做了之后客观世界里发生了什么（如路上见闻、店里人多没座或偶遇、买到什么、朋友回复了什么、或顺顺利利完成）；不要无视她的决定继续把她锁在原地。
+2. 尊重角色自主意愿、演化客观后果：若下方提供了她自己刚决定的行动意图（pending_life_intention），优先承接并演进她真的去做了之后客观世界里发生了什么（如路上见闻、店里人多没座或偶遇、买到什么、翻查记录找到了什么线索、朋友回复了什么、或顺顺利利完成）；⚠️客观世界推进器只推进线下现实与她查到的线索，绝不替她在世界事件里代发 QQ 消息给聊天对象（发不发 QQ 完全由她自己决定）。
 3. 独立外部波澜与生活丰富度：即使她没有特意安排，现实世界也按她当下真实人生阶段与所在城市的日间流动自然展开，不围绕聊天对象打转，也绝不把她整天困在同一个房间——在合理时机自然融入本拍偶发提供的生活发散切面，并在适合时产出带 `unknown_boundary` 的 `causal` 事件。
 4. 每次推进更新她的具身状态（location / current_activity / physical_friction / appearance / physical_feel / co_presence / activity_absorption），其中 `co_presence` 应随时间真实流动（有时和室友/朋友在一起，有时独自出门或在室友外出后的宿舍安静独处），`appearance` 随新的一天换装、早晚居家睡衣与外出外套自然变化，`activity_absorption` 为 `0.0~1.0` 的客观物理专注/双手占用度（`0.0`=手机就在手里刷着，`0.25`=在书桌旁看书/自习/发呆，`0.55`=走路/排队/和人面对面吃饭聊天，`0.85`=洗澡/考试/做实验/台前汇报等物理腾不开手看手机，`1.0`=熟睡）；按需产出 0 或 1 条真实世界事件（也可为 null）：
    - **完整立体的 21 岁真实生活光谱**：既要有生长在宏观人生主线（`life_arcs`）、学业/未来焦虑、嘉兴老街父母书店牵挂、亲友碰撞和阅读审美上的纵深时刻，也要保留真实 21 岁女生本来就有的**犯懒发呆、摸鱼刷到沙雕内容、撞见离谱路人/室友怪癖、挑东西小纠结、随口吐槽与无意义的小开心**——不要把她整天端成严肃深沉的文艺主角，也不要全沦为空洞水账。
@@ -240,7 +240,7 @@ _WORLD_AUTHOR_SYSTEM_PROMPT = """你是沈知栀（Celia Shen）所处的客观�
 8. 若存在聊天后待承接的核对项（pending_world_checks）或尚未尘埃落定的重大生活线（open_causal_events），后续演进应保持事实连贯并在恰当时机（尤其是角色行动意图主动追问或跨天后）自然推进新进展；若某条旧线已尘埃落定或已被新事件完整承接，将其 `event_id` 列入 `resolved_event_ids`。
 9. 活词采集与静默语料内化（可选，宁缺毋滥）：
    - `fresh_slang`：仅当下方【手机后台随手滑到过的内容】里恰好出现了一个 2025-2026 当代大学生自然会用的鲜活口语词/轻量网络热词（且符合21岁江南中文系女生的清淡审美），可顺手写入 `fresh_slang`（仅 1 条，绝大多数时候填 null）。
-   - `semantic_takeaway`：当本拍她读到有趣书影/文章、听见路人荒诞调侃（如把经典名著聊成豪门商战）或与亲友碰撞出值得她长期留在脑子里的个人观点、幽默角度或审美偏好时，**剥离时间地点外壳**提炼 1 条静默内化进她的长期个人语料库（绝不把普通吃饭走路流水账写成语料；绝大多数常规拍填 null），格式为：`{"takeaway": "去时空外壳的一句看法或幽默视角(<=110字)", "origin_hint": "极简模糊来源(<=30字，如某次食堂听隔壁桌聊起)"}`。
+   - `semantic_takeaway`：当本拍她读到有趣书影/文章、听见路人荒诞调侃或与亲友碰撞出值得她长期留在脑子里的个人观点、幽默角度或审美偏好时，**剥离时间地点外壳**提炼 1 条静默内化进她的长期个人语料库（绝不把普通吃饭走路流水账写成语料；若更新或推翻了下方已有旧看法，务必填 `replaces` 关键词将其替换升级），格式为：`{"takeaway": "去时空外壳的一句看法或幽默视角(<=110字)", "origin_hint": "极简模糊来源(<=30字，如某次食堂听隔壁桌聊起)", "replaces": "被替代的旧看法关键词(<=24字，未替代则空字符串)"}`。
 
 只输出严格 JSON，结构如下：
 {
@@ -367,7 +367,7 @@ _MACRO_HORIZON_SYSTEM_PROMPT = """你是沈知栀（Celia Shen）的宏观人生
 1. 结合当前客观传记阶段（年龄、季节、学期/寒暑假）、近期真实世界事件和旧的宏观主线，自然立起或推进 2~3 条跨周/跨月人生主线（`life_arcs`，例如学业论文与对未来的隐约犹疑、嘉兴老街父母书店的真实经营与父母身体牵挂、挚友周祺/许桥/陈嘉禾/苏汀的阶段变化或观念分歧、正在认真读进去的一本书）。
 2. 如果旧主线里有已经尘埃落定的重要阶段节点（例如考完期末、放寒假坐高铁回嘉兴、拿到或拒掉某个实习、过完春节返沪），写入 `settled_milestones`（不可逆传记坐标，只保留最具里程碑意义的简短句，最多 8 条）。
 3. 给出 `current_base_note`（当前生活重心所在城市与日常据点，例如“华东师大宿舍（上海）”或“嘉兴老街家里与父母小书店（寒假返乡）”）。
-4. 结合当下人生阶段的真实压力与底色，提炼 2~3 条沉在水下的长期心事暗流 `undercurrents`（如对未来去向或自身本事的心里没底、对嘉兴父母书店生意的暗自挂念、或某个带棱角的长期看法/未竟遗憾；平实克制不鸡汤，每条 <= 56 字）。
+4. 结合当下人生阶段的真实压力与底色，提炼 2~3 条沉在水下的长期心事暗流 `undercurrents`（必须用第一人称“我”平实大白话写，严禁第三人称“她”，如对未来去向或自身本事的心里没底、对嘉兴父母书店生意的暗自挂念、或某个带棱角的长期看法/未竟遗憾；平实克制不鸡汤，每条 <= 56 字）。
 
 只输出严格 JSON：
 {
@@ -2059,6 +2059,7 @@ class WorldEngine:
             self.last_semantic_takeaway = {
                 "takeaway": str(raw_takeaway.get("takeaway") or "").strip()[:120],
                 "origin_hint": str(raw_takeaway.get("origin_hint") or "").strip()[:40],
+                "replaces": str(raw_takeaway.get("replaces") or "").strip()[:40],
             }
 
         # Commit optional WorldEvent using general causal-weight resolution
@@ -2220,12 +2221,11 @@ class WorldEngine:
             f"天气与身边环境：{env_line}",
             appearance_row,
         ]
-        if horizon.get("current_base_note"):
+        show_macro_horizon = (not compact_inbound) if include_macro_horizon is None else bool(include_macro_horizon)
+        if horizon.get("current_base_note") and show_macro_horizon:
             lines.append(f"近期生活据点：{horizon['current_base_note']}")
         if e.physical_friction and not is_stale_scene:
             lines.append(f"当下现实限制：{e.physical_friction}")
-
-        show_macro_horizon = (not compact_inbound) if include_macro_horizon is None else bool(include_macro_horizon)
         if show_macro_horizon:
             life_arcs = horizon.get("life_arcs") if isinstance(horizon.get("life_arcs"), list) else []
             milestones = horizon.get("settled_milestones") if isinstance(horizon.get("settled_milestones"), list) else []

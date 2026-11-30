@@ -2020,8 +2020,8 @@ async def test_track_b_wave2_tier0_spine_sensory_weather_tom_van_and_tokenhub_pe
 
         # 5) Positive pragmatic voice & de-biased scaffold
         sp = rt.mind.static_prefix
-        assert "普通闲聊顺手回一两句" in sp
-        assert "真聊深了或有话想说透时" in sp
+        assert "一条短句" in sp and "[不回]" in sp
+        assert "真聊深了" in sp
         assert "局中人视角" in sp
         assert "第一条气泡\n第二条气泡" not in sp
         assert "只接眼前" not in sp
@@ -2075,8 +2075,8 @@ async def test_track_b_wave2_tier0_spine_sensory_weather_tom_van_and_tokenhub_pe
                 query_hint="哈哈",
             )
             assert len(sent_payloads) == 1
-            assert sent_payloads[-1].get("frequency_penalty") == 0.12
-            assert sent_payloads[-1].get("presence_penalty") == 0.22
+            assert sent_payloads[-1].get("frequency_penalty") == 0.14
+            assert sent_payloads[-1].get("presence_penalty") == 0.08
 
             await hy4_mind.solitary_reflect(now=t2, world_block="宿舍", reason_hint="静静想会儿")
             assert len(sent_payloads) == 2
@@ -2355,5 +2355,263 @@ async def test_track_a_wave3_five_deterministic_harness_fixes(tmp_path: Path) ->
         assert any("高中旧友" in u for u in mind.notebook.undercurrents)
         assert all("保研和工作" not in u for u in mind.notebook.undercurrents)
         assert any("明天（11-29）" in c for c in mind.notebook.counterpart_threads)
+    finally:
+        await rt.aclose()
+
+
+@pytest.mark.asyncio
+async def test_track_b_wave3_terminal_recency_direction_b_and_silence_gap_guards(tmp_path: Path) -> None:
+    """Locks Track B Wave-3 invariants (including all reverse boundaries):
+    1) Native-history inbound QQ puts `【对方刚刚发来的新消息】` at the ABSOLUTE EOF recency slot
+       with zero trailing narrator `【此刻唤醒情境】` block, while legacy mode, non-inbound cold-start,
+       and inbound fallback headers preserve `【此刻唤醒情境】`;
+    2) `current_base_note` mounts inside Tier-1 `effective_system_prompt` even when `life_arcs` is empty
+       (zero Shanghai/Jiaxing winter-break amnesia!), while `compact_inbound=True` omits duplicate
+       `近期生活据点：` and preserves parenthetical `bio['life_stage']`;
+    3) Shared `semantic_repertoire` already covered by visible bilateral recent chat collapses cleanly
+       without blind clock blackouts (freshly consolidated non-visible shared views & private `{"self"}`
+       views still recall cleanly!);
+    4) Calm 21h overnight gap passes `silence_gap_hours=0.0` (both inbound & `solitary_reflect`), while
+       21h with tension AND calm 40h (`>=36h`) pass the real silence gap;
+    5) `WorldEngine.tick()` -> `runtime.run_world_tick()` threads `semantic_takeaway.replaces` end-to-end.
+    """
+    cfg = _make_config(tmp_path)
+    llm = _StubPlainLLM()
+    target = _FakeReplyTarget()
+    rt = MindV3Runtime(config=cfg, llm=llm, reply_target_factory=lambda: target, pacing_enabled=False)
+    try:
+        t0 = _cst(2026, 11, 28, 15, 30)
+        t_winter = _cst(2027, 1, 25, 14, 0)
+        jiaxing_base = "浙江嘉兴老街家里与父母小书店（寒假返乡）"
+        rt.store.save_kv(
+            "macro_life_horizon",
+            {
+                "current_base_note": jiaxing_base,
+                "life_arcs": [],
+                "settled_milestones": [],
+            },
+            at=t_winter,
+        )
+        rt.mind.reload_evolving_chronicle()
+        rt.world.save_embodied(
+            EmbodiedState(location="老家卧室", current_activity="看书", asleep=False, updated_at=t_winter)
+        )
+
+        # 2) Tier-1 carries `current_base_note` even with empty arcs; `wb_compact` omits duplicate & keeps life_stage
+        assert jiaxing_base in rt.mind.effective_system_prompt
+        wb_compact = rt.world.render_present_world(t_winter, compact_inbound=True, include_macro_horizon=False)
+        assert "当前人生阶段：" in wb_compact and "嘉兴" in wb_compact
+        assert "近期生活据点：" not in wb_compact
+        wb_full = rt.world.render_present_world(t_winter, compact_inbound=False)
+        assert f"近期生活据点：{jiaxing_base}" in wb_full
+
+        # 1) Terminal recency slot on `native_history_mode=True and is_inbound` + all reverse boundaries
+        p_native = await rt.mind._build_sensory_prompt(
+            now_cst=t0,
+            wakeup_kind="inbound_qq",
+            world_block=wb_compact,
+            qq_feed_block="",
+            query_hint="还没睡啊？",
+            native_history_mode=True,
+            latest_burst_block="【对方刚刚发来的新消息】\n[01:32] 还没睡啊？",
+            energy_level=0.11,
+        )
+        assert p_native.endswith("【对方刚刚发来的新消息】\n[01:32] 还没睡啊？")
+        assert "【此刻唤醒情境】" not in p_native
+
+        # Reverse boundary A: inbound fallback header (`【此刻 QQ 窗口状态】...`) preserves `【此刻唤醒情境】`
+        p_fallback_hdr = await rt.mind._build_sensory_prompt(
+            now_cst=t0,
+            wakeup_kind="inbound_qq",
+            world_block=wb_compact,
+            qq_feed_block="",
+            query_hint="",
+            native_history_mode=True,
+            latest_burst_block="【此刻 QQ 窗口状态】\n对方目前没有发新消息。",
+        )
+        assert "【此刻唤醒情境】" in p_fallback_hdr
+
+        # Reverse boundary B: non-inbound cold-start (`native_history_mode=True`, 0 user msgs) preserves guard!
+        p_cold = await rt.mind._build_sensory_prompt(
+            now_cst=t0,
+            wakeup_kind="living_checkin",
+            world_block=wb_compact,
+            qq_feed_block="",
+            query_hint="",
+            native_history_mode=True,
+            latest_burst_block="",
+        )
+        assert "【此刻唤醒情境】" in p_cold
+        assert "对方至今尚未发过一条消息" in p_cold
+
+        # Reverse boundary C: legacy non-native mode stays backwards-compatible
+        p_legacy = await rt.mind._build_sensory_prompt(
+            now_cst=t0,
+            wakeup_kind="inbound_qq",
+            world_block=wb_compact,
+            qq_feed_block="[01:32] 对方：还没睡啊？",
+            query_hint="还没睡啊？",
+            native_history_mode=False,
+        )
+        assert "【此刻唤醒情境】" in p_legacy
+        assert p_legacy.index("【手机 QQ 感官窗口】") < p_legacy.index("【此刻唤醒情境】")
+
+        # 3) Single-point visible-chat projection dedup for `semantic_repertoire` (zero 2h clock blackout!)
+        #    Craft non-vacuous bilateral coverage: `self` bubble alone has <0.50 overlap with `takeaway`
+        #    (so `recent_self_pool` does NOT match!), while `user + self` union (`recent_vis_union_bi`) >= 0.45!
+        rt.store.add_message(
+            ChatMessage(
+                id=None,
+                speaker="user",
+                text="我觉得停在原地打转也不算完全没动，至少顺手把不适合自己的方向排掉了",
+                at=t0 - timedelta(minutes=8),
+            )
+        )
+        rt.store.add_message(
+            ChatMessage(
+                id=None,
+                speaker="self",
+                text="哈哈确实，排掉坑也算往前挪了半步",
+                at=t0 - timedelta(minutes=6),
+            )
+        )
+        await rt.memory.add_semantic_repertoire(
+            takeaway="停在原地打转也不算完全没动，至少把不适合的方向排掉了",
+            occurred_at=t0 - timedelta(minutes=5),
+            origin_hint="刚才聊起转行试错时",
+            known_by={"self", "user"},
+            embed=False,
+        )
+        # Freshly stamped (<10m, e.g. consolidation of days-old chat) NOT in visible window -> MUST still recall!
+        await rt.memory.add_semantic_repertoire(
+            takeaway="挑二手书先看扉页藏书票比看出版年份更有意思",
+            occurred_at=t0 - timedelta(minutes=2),
+            origin_hint="上周逛旧书摊时聊出来的",
+            known_by={"self", "user"},
+            embed=False,
+        )
+        # Private `{"self"}` reverse boundary: `user` bubble has HIGH (>=0.80) bigram overlap with private
+        # takeaway while `self` has never voiced it -> ONLY `is_shared` guard protects private recall!
+        rt.store.add_message(
+            ChatMessage(
+                id=None,
+                speaker="user",
+                text="刚才在食堂听隔壁桌吐槽逻辑不够闭环真好笑",
+                at=t0 - timedelta(minutes=1),
+            )
+        )
+        await rt.memory.add_semantic_repertoire(
+            takeaway="私下在食堂听隔壁桌吐槽逻辑不够闭环真好笑",
+            occurred_at=t0 - timedelta(minutes=15),
+            origin_hint="食堂听见",
+            known_by={"self"},
+            embed=False,
+        )
+        p_dedup_shared = await rt.mind._build_sensory_prompt(
+            now_cst=t0,
+            wakeup_kind="inbound_qq",
+            world_block="",
+            qq_feed_block="",
+            query_hint="停在原地打转也不算完全没动把不适合的方向排掉了",
+        )
+        assert "[之前聊着聊着一起想明白的看法/梗] 停在原地打转" not in p_dedup_shared
+        assert "刚才聊起转行试错时" in p_dedup_shared
+
+        p_consolidated_fresh = await rt.mind._build_sensory_prompt(
+            now_cst=t0,
+            wakeup_kind="inbound_qq",
+            world_block="",
+            qq_feed_block="",
+            query_hint="挑二手书先看扉页藏书票比看出版年份更有意思",
+        )
+        assert "扉页藏书票" in p_consolidated_fresh
+
+        p_private_ok = await rt.mind._build_sensory_prompt(
+            now_cst=t0,
+            wakeup_kind="inbound_qq",
+            world_block="",
+            qq_feed_block="",
+            query_hint="食堂听隔壁桌吐槽逻辑不够闭环真好笑",
+        )
+        assert "逻辑不够闭环" in p_private_ok
+
+        # 4) Calm 21h -> 0.0 (inbound + solitary_reflect); 21h w/ tension -> >=20h; calm 40h (>=36h) -> >=39h!
+        t_21 = t0 + timedelta(hours=21)
+        rt.store.add_message(ChatMessage(id=None, speaker="user", text="交差啦", at=t_21))
+        seen_silences: list[float] = []
+        orig_rec = rt.memory.spontaneous_recall
+
+        async def _spy_sil(query: str, *, now: datetime, **kw: Any) -> list[str]:
+            seen_silences.append(float(kw.get("silence_gap_hours", -1.0)))
+            return []
+
+        rt.memory.spontaneous_recall = _spy_sil  # type: ignore[method-assign]
+        rt.mind.notebook.dominant_tide = ""
+        rt.mind.notebook.current_mood = "平静放松"
+        await rt.mind._build_sensory_prompt(
+            now_cst=t_21, wakeup_kind="inbound_qq", world_block="", qq_feed_block="", query_hint="交差啦"
+        )
+        assert len(seen_silences) == 1 and seen_silences[-1] == 0.0
+
+        await rt.mind.solitary_reflect(now=t_21 + timedelta(hours=21), world_block="宿舍", reason_hint="午后发呆")
+        assert len(seen_silences) == 2 and seen_silences[-1] == 0.0
+
+        rt.mind.notebook.dominant_tide = "心里还是憋着股委屈"
+        await rt.mind._build_sensory_prompt(
+            now_cst=t_21, wakeup_kind="inbound_qq", world_block="", qq_feed_block="", query_hint="交差啦"
+        )
+        assert len(seen_silences) == 3 and seen_silences[-1] >= 20.0
+
+        # True reverse boundary: calm 40h (`>=36h`) with NO tension/tide/asymmetry still passes real gap!
+        rt.mind.notebook.dominant_tide = ""
+        rt.mind.notebook.current_mood = "平静放松"
+        t_40 = t_21 + timedelta(hours=40)
+        rt.store.add_message(ChatMessage(id=None, speaker="user", text="好久没聊啦", at=t_40))
+        await rt.mind._build_sensory_prompt(
+            now_cst=t_40, wakeup_kind="inbound_qq", world_block="", qq_feed_block="", query_hint="好久没聊啦"
+        )
+        assert len(seen_silences) == 4 and seen_silences[-1] >= 39.0
+        rt.memory.spontaneous_recall = orig_rec  # type: ignore[method-assign]
+
+        # 5) End-to-end `WorldEngine.tick()` -> `rt.run_world_tick()` threads `semantic_takeaway.replaces`!
+        await rt.memory.add_semantic_repertoire(
+            takeaway="总觉得冬天出门散步太冷还是窝宿舍舒服",
+            occurred_at=t_40 - timedelta(days=2),
+            origin_hint="旧体感",
+            known_by={"self"},
+            embed=False,
+        )
+        world_tick_llm = _StubPlainLLM(
+            json_responses=[
+                {
+                    "embodied": {
+                        "location": "丽娃河边",
+                        "current_activity": "午后晒太阳散步",
+                        "appearance": "浅灰卫衣配牛仔外套",
+                        "physical_feel": "迎风有点凉但脑子很清醒",
+                        "co_presence": "独自一人",
+                        "asleep": False,
+                        "energy_level": 0.72,
+                        "physical_friction": "",
+                    },
+                    "event": {
+                        "summary": "午后绕着丽娃河晒太阳走了二十分钟，人反而比窝宿舍清醒多了",
+                        "causal_weight": "ambient",
+                        "unknown_boundary": "",
+                        "involved_npcs": [],
+                    },
+                    "semantic_takeaway": {
+                        "takeaway": "晴冷天气去河边晒太阳走一圈其实比窝宿舍清醒",
+                        "origin_hint": "丽娃河散步",
+                        "replaces": "冬天出门散步",
+                    },
+                }
+            ]
+        )
+        rt.world.llm = world_tick_llm  # type: ignore[assignment]
+        await rt.run_world_tick(now=t_40 + timedelta(minutes=30))
+        sems_now = [m.text for m in rt.store.all_active_memories_by_kind(("semantic_repertoire",), limit=20)]
+        assert any("丽娃河" in s or "晴冷天气" in s for s in sems_now)
+        assert all("冬天出门散步太冷" not in s for s in sems_now)
     finally:
         await rt.aclose()
