@@ -26,8 +26,9 @@ import xml.etree.ElementTree as ET
 
 import httpx
 
+from .clock import Clock, resolve_clock
 from .config import MindV3Config
-from .models import SHANGHAI_TZ, now_shanghai, to_shanghai
+from .models import SHANGHAI_TZ, to_shanghai
 
 _LOG = logging.getLogger(__name__)
 
@@ -260,6 +261,8 @@ def filter_fresh_feed_items(
     items: Sequence[T],
     now: datetime | None = None,
     max_age_days: int = DEFAULT_MAX_FEED_AGE_DAYS,
+    *,
+    clock: Clock | None = None,
 ) -> list[T]:
     """Pure recency filter enforcing `published_at` within `<= max_age_days` of `now`.
 
@@ -267,7 +270,7 @@ def filter_fresh_feed_items(
     Accepts `FeedItem` objects, raw dicts (with `pubdate`/`pubDate`/`updated`/etc.),
     or any object carrying a supported publication timestamp attribute.
     """
-    now_cst = to_shanghai(now) or now_shanghai()
+    now_cst = to_shanghai(now) or resolve_clock(clock).now()
     cutoff = now_cst - timedelta(days=max(0, max_age_days))
     future_limit = now_cst + timedelta(hours=24)
 
@@ -471,10 +474,12 @@ class ExternalFeedsClient:
         feed_timeout_seconds: float = DEFAULT_FEED_TIMEOUT_SECONDS,
         max_feed_age_days: int = DEFAULT_MAX_FEED_AGE_DAYS,
         rss_sources: tuple[tuple[str, str], ...] | None = None,
+        wall_clock: Clock | None = None,
     ) -> None:
         self.config = config
         self._http_client = http_client
         self._clock = clock
+        self._wall_clock: Clock = resolve_clock(wall_clock)
         self._weather_cache_ttl = max(1.0, float(weather_cache_ttl_seconds))
         # Negative cache is strictly capped at 60 seconds — NEVER 30 minutes.
         self._weather_error_ttl = min(
@@ -685,14 +690,14 @@ class ExternalFeedsClient:
     async def poll_fresh_feeds(
         self,
         *,
-        now: datetime,
+        now: datetime | None = None,
         asleep: bool = False,
     ) -> list[str]:
         """Poll active public feeds and return deduplicated fresh strings with cultural prose excerpts."""
         if asleep:
             return []
 
-        now_cst = to_shanghai(now) or now_shanghai()
+        now_cst = to_shanghai(now) or self._wall_clock.now()
 
         async def _run_with(client: httpx.AsyncClient) -> list[list[FeedItem]]:
             tasks = [

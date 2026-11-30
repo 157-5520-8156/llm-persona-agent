@@ -29,8 +29,9 @@ import httpx
 
 from companion_daemon.world_v2 import autobiographical_traces as at
 
+from .clock import Clock, resolve_clock
 from .config import MindV3Config
-from .models import SHANGHAI_TZ, EpisodicMemory, now_shanghai, to_shanghai
+from .models import SHANGHAI_TZ, EpisodicMemory, to_shanghai
 from .store import MindV3Store
 
 # MemR3 low-information filler gate (skips BGE/recall noise on empty acknowledgements)
@@ -220,7 +221,12 @@ def _fuzzy_past_time_label(occ_cst: datetime, now_cst: datetime, age_days: float
     return occ_cst.strftime("%Y年%m月左右")
 
 
-def extract_prospective_datetime(text: str, now: datetime) -> datetime | None:
+def extract_prospective_datetime(
+    text: str,
+    now: datetime | None = None,
+    *,
+    clock: Clock | None = None,
+) -> datetime | None:
     """Parse Chinese relative/explicit prospective time expressions into exact Asia/Shanghai CST datetime.
 
     Supports expressions such as:
@@ -233,7 +239,7 @@ def extract_prospective_datetime(text: str, now: datetime) -> datetime | None:
     if not raw:
         return None
 
-    now_cst = to_shanghai(now) or now_shanghai()
+    now_cst = to_shanghai(now) or resolve_clock(clock).now()
 
     rel_match = _REL_DAY_RE.search(raw)
     exp_match = _EXPLICIT_DATE_RE.search(raw)
@@ -487,9 +493,16 @@ def _soft_hazy_clip(text: str, *, max_chars: int = 64) -> str:
 class MemoryRiver:
     """20-year read-only autobiographical memory river + SQLite-backed runtime episodic river."""
 
-    def __init__(self, config: MindV3Config, store: MindV3Store) -> None:
+    def __init__(
+        self,
+        config: MindV3Config,
+        store: MindV3Store,
+        *,
+        clock: Clock | None = None,
+    ) -> None:
         self.config = config
         self.store = store
+        self._clock: Clock = resolve_clock(clock)
         self.prehistory: list[EpisodicMemory] = []
         self.bge_matched_count: int = 0
 
@@ -659,7 +672,7 @@ class MemoryRiver:
     ) -> EpisodicMemory:
         """Persist any episodic memory / fact / self-detail with zero predicate whitelist."""
         clean_text = (text or "").strip()
-        occ_cst = to_shanghai(occurred_at) or now_shanghai()
+        occ_cst = to_shanghai(occurred_at) or self._clock.now()
         prosp_cst = to_shanghai(prospective_at) if prospective_at is not None else None
         emb = await self.embed_text(clean_text) if (embed and clean_text) else None
         mem = EpisodicMemory(
@@ -701,7 +714,7 @@ class MemoryRiver:
             return None
         clean_origin = (origin_hint or "").strip()[:48]
         clean_replace = (replaces_keyword or "").strip()[:48]
-        occ_cst = to_shanghai(occurred_at) or now_shanghai()
+        occ_cst = to_shanghai(occurred_at) or self._clock.now()
         emb = await self.embed_text(clean_body) if embed else None
         new_bi = _cjk_bigrams(clean_body)
         rep_bi = _cjk_bigrams(clean_replace) if len(clean_replace) >= 2 else set()
@@ -768,7 +781,7 @@ class MemoryRiver:
         """Dual-track presentation: semanticized repertoire stays crisp (NO [:48] truncation & NO SOP tail!),
         while raw episodic memories undergo natural 3-tier Ebbinghaus fading without mutating source records.
         """
-        now_cst = to_shanghai(now) or now_shanghai()
+        now_cst = to_shanghai(now) or self._clock.now()
         occ_cst = to_shanghai(rec.occurred_at) or now_cst
         age_days = max(0.0, (now_cst - occ_cst).total_seconds() / 86400.0)
         who_tag = "" if "user" in rec.known_by else "（私下经历，对方按理不知情）"
@@ -839,7 +852,7 @@ class MemoryRiver:
         if not q or len(q) < 4 or _LOW_INFO_RE.match(q):
             return []
 
-        now_cst = to_shanghai(now) or now_shanghai()
+        now_cst = to_shanghai(now) or self._clock.now()
         out: list[str] = []
 
         # 1. 6D CCRT / psychological resonance against 20y causal arcs (narrowed drift if low_bandwidth)
@@ -1117,7 +1130,7 @@ class MemoryRiver:
         limit: int = 12,
     ) -> list[str]:
         """Recent episodic memories from MindV3Store within `hours`, deduplicated newest-first."""
-        now_cst = to_shanghai(now) or now_shanghai()
+        now_cst = to_shanghai(now) or self._clock.now()
         cutoff = now_cst - timedelta(hours=hours)
         items = self.store.recent_memories(since=cutoff, limit=max(limit * 2, 20))
         kept_rev: list[EpisodicMemory] = []
@@ -1147,7 +1160,7 @@ class MemoryRiver:
 
     def recent_chapters(self, now: datetime, *, limit: int = 6) -> list[str]:
         """Return chronological cross-month life/relational chapter memories (0ms SQLite scan, starvation-proof)."""
-        now_cst = to_shanghai(now) or now_shanghai()
+        now_cst = to_shanghai(now) or self._clock.now()
         if hasattr(self.store, "all_active_memories_by_kind"):
             chapters = self.store.all_active_memories_by_kind(("life_chapter",), limit=max(limit, 50))
         else:
@@ -1162,7 +1175,7 @@ class MemoryRiver:
         mechanical `delta_sec` underneath (zero temporal-reversal scar!) while stripping robotic minute-level
         atomic-clock readouts and treating ALL memories (shared AND private) equally.
         """
-        now_cst = to_shanghai(now) or now_shanghai()
+        now_cst = to_shanghai(now) or self._clock.now()
         cues: list[str] = []
         for rec in self.store.prospective_memories():
             target = to_shanghai(rec.prospective_at)
@@ -1270,7 +1283,7 @@ class MemoryRiver:
         pre-event self-check narrows to imminent 15-45m (while explicit external cues still
         trigger 100% focal retrieval + VAN circuit-breaker!).
         """
-        now_cst = to_shanghai(now) or now_shanghai()
+        now_cst = to_shanghai(now) or self._clock.now()
         low_energy = float(energy_level) < 0.35
         out: list[dict[str, Any]] = []
         seen_slots: list[tuple[bool, datetime, set[str]]] = []
@@ -1471,7 +1484,8 @@ class MemoryRiver:
                 # Prolonged unresolved silence rumination (requires >=18h silence + unresolved thoughts + 6D hit;
                 # base 6D state_silence_gap + 2-dim bonus scores 1150 in autobiographical_traces.py)
                 if silence_gap_hours >= 18.0 and lingering_thoughts and arc_score >= 1050:
-                    day_half = f"{(to_shanghai(now) or now_shanghai()).date().isoformat()}:{'pm' if (to_shanghai(now) or now_shanghai()).hour >= 12 else 'am'}"
+                    now_cst = to_shanghai(now) or self._clock.now()
+                    day_half = f"{now_cst.date().isoformat()}:{'pm' if now_cst.hour >= 12 else 'am'}"
                     cand = {
                         "source": "6d_ccrt_rumination",
                         "dedupe_key": f"res:silence:{arc_id}:{day_half}",
@@ -1553,7 +1567,7 @@ class MemoryRiver:
         """Supersede matching active old memories via `store.supersede_memory` and write corrected memory."""
         kw = (old_keyword or "").strip()
         clean_new = (new_text or "").strip()
-        now_cst = to_shanghai(now) or now_shanghai()
+        now_cst = to_shanghai(now) or self._clock.now()
 
         active = self.store.all_active_memories(limit=500)
         matched_olds = [m for m in active if kw and kw in m.text]

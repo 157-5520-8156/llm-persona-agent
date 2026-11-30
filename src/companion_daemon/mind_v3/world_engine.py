@@ -22,6 +22,7 @@ import secrets
 import uuid
 from typing import Any
 
+from .clock import Clock, resolve_clock
 from .config import MindV3Config
 from .external_feeds import ExternalFeedsClient
 from .living_lexicon import record_living_lexicon_entry
@@ -31,7 +32,6 @@ from .models import (
     EmbodiedState,
     NPCProfile,
     WorldEvent,
-    now_shanghai,
     to_shanghai,
 )
 from .store import MindV3Store
@@ -671,11 +671,13 @@ class WorldEngine:
         world_step_interval_minutes: float = 90.0,
         texture_seed_probability: float = 0.65,
         bootstrap_day0_horizon: bool | None = None,
+        clock: Clock | None = None,
     ) -> None:
         self.config = config
         self.store = store
         self.llm = llm
         self.feeds = feeds
+        self._clock: Clock = resolve_clock(clock)
         self._world_step_interval_minutes = max(1.0, float(world_step_interval_minutes))
         self._texture_seed_probability = max(0.0, min(1.0, float(texture_seed_probability)))
         # Real LLM clients bootstrap Day-0 macro life arcs immediately so she already lives
@@ -691,7 +693,7 @@ class WorldEngine:
     def _seed_core_npcs_if_empty(self) -> None:
         if self.store.all_npcs():
             return
-        ts = now_shanghai()
+        ts = self._clock.now()
         for npc_id, name, relation, recent_state in _CORE_NPCS:
             self.store.upsert_npc(
                 NPCProfile(
@@ -716,7 +718,7 @@ class WorldEngine:
 
     def live_physiology_snapshot(self, now: datetime) -> dict[str, float | bool]:
         """Compute live time-evolved biological snapshot without mutating persisted state."""
-        local = to_shanghai(now) or now_shanghai()
+        local = to_shanghai(now) or self._clock.now()
         e = self.load_embodied()
         stale_min = (
             max(0.0, (local - e.updated_at.astimezone(SHANGHAI_TZ)).total_seconds() / 60.0)
@@ -771,7 +773,7 @@ class WorldEngine:
 
         Called equally by WorldEngine causal events, solitary reflections, and bookkept turns.
         """
-        local = to_shanghai(now) or now_shanghai()
+        local = to_shanghai(now) or self._clock.now()
         e = self.load_embodied()
         cur_v, cur_a = decay_core_affect(
             e.core_affect_valence,
@@ -804,7 +806,7 @@ class WorldEngine:
         save: bool = True,
     ) -> EmbodiedState:
         """Single source of truth for physiological sleep-boundary reset (debt, affect, energy, awake)."""
-        local = to_shanghai(now) or now_shanghai()
+        local = to_shanghai(now) or self._clock.now()
         e = embodied if embodied is not None else self.load_embodied()
         e.asleep = False
         eff_sleep = float(slept_hours) if (slept_hours is not None and math.isfinite(float(slept_hours))) else 7.5
@@ -869,7 +871,7 @@ class WorldEngine:
         clean = str(intention or "").strip()
         if not clean:
             return
-        local = to_shanghai(now) or now_shanghai()
+        local = to_shanghai(now) or self._clock.now()
         embodied = self.load_embodied()
         meta = self._load_meta()
 
@@ -967,14 +969,14 @@ class WorldEngine:
         self.store.add_world_event(ev)
 
     # -------------------- Bidirectional User Leads --------------------
-    def record_user_lead(self, lead: str) -> None:
+    def record_user_lead(self, lead: str, *, at: datetime | None = None) -> None:
         clean = lead.strip()
         if not clean:
             return
         leads = self.get_user_leads()
         if clean not in leads:
             leads.append(clean)
-            self.store.save_kv("world_leads", leads[-16:])
+            self.store.save_kv("world_leads", leads[-16:], at=to_shanghai(at) or self._clock.now())
 
     def get_user_leads(self) -> list[str]:
         raw = self.store.load_kv("world_leads")
@@ -982,7 +984,7 @@ class WorldEngine:
             return []
         return [str(x).strip() for x in raw if str(x).strip()]
 
-    def _consume_user_lead(self, matched_lead: str) -> None:
+    def _consume_user_lead(self, matched_lead: str, *, at: datetime | None = None) -> None:
         needle = matched_lead.strip()
         if not needle:
             return
@@ -992,7 +994,7 @@ class WorldEngine:
             if ld != needle and needle not in ld and ld not in needle
         ]
         if len(remaining) != len(leads):
-            self.store.save_kv("world_leads", remaining)
+            self.store.save_kv("world_leads", remaining, at=to_shanghai(at) or self._clock.now())
 
     # -------------------- Passive External Feed --------------------
     def get_passive_feed(self) -> list[str]:
@@ -1001,7 +1003,7 @@ class WorldEngine:
             return []
         return [str(x).strip() for x in raw if str(x).strip()]
 
-    def set_passive_feed(self, items: list[str]) -> None:
+    def set_passive_feed(self, items: list[str], *, at: datetime | None = None) -> None:
         seen: set[str] = set()
         clean: list[str] = []
         for item in items:
@@ -1010,7 +1012,7 @@ class WorldEngine:
                 continue
             seen.add(text)
             clean.append(text)
-        self.store.save_kv("passive_feed", clean[:24])
+        self.store.save_kv("passive_feed", clean[:24], at=to_shanghai(at) or self._clock.now())
 
     # -------------------- Post-Speech Reconciliation --------------------
     def get_pending_world_checks(self) -> list[str]:
@@ -1030,7 +1032,7 @@ class WorldEngine:
         clean = note.strip()
         if not clean:
             return
-        ts = to_shanghai(at) or now_shanghai()
+        ts = to_shanghai(at) or self._clock.now()
 
         if npc_name and npc_name.strip():
             target = npc_name.strip()
@@ -1050,7 +1052,7 @@ class WorldEngine:
             checks.append(entry)
             self.store.save_kv("pending_world_checks", checks[-12:], at=ts)
 
-    def _resolve_pending_checks(self, resolved: list[str]) -> None:
+    def _resolve_pending_checks(self, resolved: list[str], *, at: datetime | None = None) -> None:
         if not resolved:
             return
         needles = [str(x).strip() for x in resolved if str(x).strip()]
@@ -1063,12 +1065,12 @@ class WorldEngine:
             if not any(n == item or n in item or item in n for n in needles)
         ]
         if len(remaining) != len(checks):
-            self.store.save_kv("pending_world_checks", remaining)
+            self.store.save_kv("pending_world_checks", remaining, at=to_shanghai(at) or self._clock.now())
 
     # -------------------- Pure Calendar Reality --------------------
     def special_date_cues(self, now: datetime) -> list[str]:
         """Pure CST calendar reality: Celia's 04-12 birthday (0..2d), CN holidays, exam weeks."""
-        local = to_shanghai(now) or now_shanghai()
+        local = to_shanghai(now) or self._clock.now()
         today = local.date()
         cues: list[str] = []
 
@@ -1122,7 +1124,7 @@ class WorldEngine:
     # -------------------- 7-Day Soft Variety Summary --------------------
     def recent_7d_variety_summary(self, now: datetime) -> str:
         """Compute a concise 7-day soft variety hint for the World Author LLM."""
-        local = to_shanghai(now) or now_shanghai()
+        local = to_shanghai(now) or self._clock.now()
         since = local - timedelta(days=7)
         events = self.store.recent_world_events(limit=60, since=since)
         embodied = self.load_embodied()
@@ -1717,7 +1719,7 @@ class WorldEngine:
 
     async def advance_macro_horizon(self, *, now: datetime, force: bool = False) -> dict[str, Any]:
         """Slow-cycle (every ~10-14d or stage change) macro life trajectory update (~¥0.01/month)."""
-        local = to_shanghai(now) or now_shanghai()
+        local = to_shanghai(now) or self._clock.now()
         bio = compute_biographical_stage(local)
         existing = self.load_macro_horizon()
         if self.llm is None:
@@ -1842,7 +1844,7 @@ class WorldEngine:
         - Runs one Cold-Writer (temperature=0.7) World Step when `llm` is provided,
           awake, and >=45 min since last world event/step.
         """
-        local = to_shanghai(now) or now_shanghai()
+        local = to_shanghai(now) or self._clock.now()
         self.last_semantic_takeaway = None
         embodied = self.load_embodied()
         meta = self._load_meta()
@@ -1880,7 +1882,7 @@ class WorldEngine:
                     fresh_items = await self.feeds.poll_fresh_feeds(now=local, asleep=False)
                     meta["last_feed_poll_at"] = local.isoformat()
                     if fresh_items:
-                        self.set_passive_feed(fresh_items)
+                        self.set_passive_feed(fresh_items, at=local)
 
         # Save embodied snapshot before any LLM call (and return immediately if asleep)
         embodied.updated_at = local
@@ -2039,12 +2041,12 @@ class WorldEngine:
         # Consume picked-up user world lead if any
         consumed_lead = payload.get("consumed_user_lead")
         if isinstance(consumed_lead, str) and consumed_lead.strip():
-            self._consume_user_lead(consumed_lead)
+            self._consume_user_lead(consumed_lead, at=local)
 
         # Resolve fulfilled pending speech reconciliation checks & settled causal fate arcs
         resolved_checks = payload.get("resolved_pending_checks")
         if isinstance(resolved_checks, list):
-            self._resolve_pending_checks([str(x) for x in resolved_checks])
+            self._resolve_pending_checks([str(x) for x in resolved_checks], at=local)
         # Auto-expire stale pending_world_checks after 3 untouched world ticks to prevent black-hole loops
         remaining_checks = self.get_pending_world_checks()
         if remaining_checks:
@@ -2149,7 +2151,7 @@ class WorldEngine:
         walls (already anchored in static 20y atlas / proactive wakeups) so active inbound turns
         stay focused and cut ~40-50% of uncached volatile tail tokens without memory loss.
         """
-        local = to_shanghai(now) or now_shanghai()
+        local = to_shanghai(now) or self._clock.now()
         hhmm = local.strftime("%Y-%m-%d %H:%M")
         wday = _WEEKDAYS_ZH[local.weekday()]
         daypart = _daypart_zh(local.hour)

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 import hashlib
 import inspect
 import logging
@@ -44,8 +45,9 @@ from companion_daemon.world_v2.web_search_executor import (
     execute_character_web_search,
 )
 
+from .clock import Clock, resolve_clock
 from .config import REPO_ROOT, MindV3Config
-from .models import now_shanghai
+from .models import to_shanghai
 from .store import MindV3Store
 
 logger = logging.getLogger(__name__)
@@ -298,9 +300,11 @@ class MediaPlugin:
         web_search_fn: Callable[[str], Awaitable[WebSearchBundle | str] | WebSearchBundle | str] | None = None,
         photo_dir: Path | None = None,
         voice_dir: Path | None = None,
+        clock: Clock | None = None,
     ) -> None:
         self.config = config
         self.store = store
+        self._clock: Clock = resolve_clock(clock)
         self._settings = settings
         self._image_generator = image_generator
         self._civitai_image_generator = civitai_image_generator
@@ -378,6 +382,7 @@ class MediaPlugin:
         data_url: str | None = None,
         mood_tag: str = "",
         vl_description: str = "",
+        now: datetime | None = None,
     ) -> StickerVaultEntry | None:
         """Save a user-sent meme image into her sticker vault with her personal note."""
         clean_note = str(note or "").strip()
@@ -398,6 +403,7 @@ class MediaPlugin:
         if not clean_ref or not clean_note:
             return None
 
+        ts = to_shanghai(now) or self._clock.now()
         entry = collect_sticker_from_attachment(
             source_image_ref=clean_ref,
             sticker_note=clean_note,
@@ -405,7 +411,7 @@ class MediaPlugin:
             vl_description=vl_description,
             data_url=resolved_data_url,
             vault_dir=self.config.sticker_vault_dir,
-            collected_at=now_shanghai().isoformat(),
+            collected_at=ts.isoformat(),
         )
         if entry is not None:
             file_path = str(self.config.sticker_vault_dir / "images" / entry.filename)
@@ -419,6 +425,7 @@ class MediaPlugin:
                     "label": entry.label,
                     "source_ref": clean_ref[:160],
                 },
+                at=ts,
             )
         return entry
 
@@ -506,6 +513,7 @@ class MediaPlugin:
                 "duration_seconds": note.duration_seconds,
                 "byte_length": len(note.audio_bytes),
             },
+            at=self._clock.now(),
         )
         return note.audio_bytes
 
@@ -636,6 +644,7 @@ class MediaPlugin:
         appearance: str,
         weather: str,
         co_presence: str = "",
+        now: datetime | None = None,
     ) -> Path | None:
         """Render a dual-track M6 smartphone photo (Track 1: SFW OpenAI/Ark; Track 2: Civitai Celia LoRA)."""
         clean_scene = str(scene_prompt or "").strip()
@@ -668,7 +677,7 @@ class MediaPlugin:
             return None
 
         track_name = "civitai_lora" if use_lora_track else "sfw_everyday"
-        now = now_shanghai()
+        now_cst = to_shanghai(now) or self._clock.now()
         target_size = _infer_photo_size(clean_scene, includes_character=includes_character)
         if use_lora_track:
             full_prompt = _build_civitai_lora_photo_prompt(
@@ -696,7 +705,7 @@ class MediaPlugin:
             raw_refs = visual_reference_paths(
                 vis_path if vis_path.is_file() else None,
                 profile="everyday_selfie",
-                scene_hint=f"{now.isoformat()}:{clean_scene}",
+                scene_hint=f"{now_cst.isoformat()}:{clean_scene}",
                 max_references=2,
             )
             # Alternate primary reference image order (05 left-yaw vs 04 right-yaw) across consecutive selfies
@@ -711,8 +720,8 @@ class MediaPlugin:
                 refs = raw_refs
                 ref_order_tag = "04_first"
 
-        digest = hashlib.sha256(f"{now.isoformat()}:{clean_scene}".encode("utf-8")).hexdigest()[:10]
-        asset_id = f"photo-{now.strftime('%Y%m%dT%H%M%S')}-{digest}"
+        digest = hashlib.sha256(f"{now_cst.isoformat()}:{clean_scene}".encode("utf-8")).hexdigest()[:10]
+        asset_id = f"photo-{now_cst.strftime('%Y%m%dT%H%M%S')}-{digest}"
         self._photo_dir.mkdir(parents=True, exist_ok=True)
         out_path = self._photo_dir / f"{asset_id}.png"
 
@@ -748,7 +757,7 @@ class MediaPlugin:
 
         if includes_character and not use_lora_track:
             photo_seq = int(self.store.load_kv("selfie_ref_seq", 0) or 0)
-            self.store.save_kv("selfie_ref_seq", photo_seq + 1, at=now)
+            self.store.save_kv("selfie_ref_seq", photo_seq + 1, at=now_cst)
 
         self.store.record_media_asset(
             asset_id=asset_id,
@@ -766,7 +775,7 @@ class MediaPlugin:
                 "content_type": generated.content_type,
                 "reference_count": len(refs),
             },
-            at=now,
+            at=now_cst,
         )
         return generated.path
 

@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 
 from companion_daemon.onebot_adapter import event_token_is_valid
 
+from .clock import Clock
 from .config import MindV3Config
 from .dashboard_ui import render_mind_v3_dashboard_html
 from .runtime import MindV3Runtime
@@ -32,10 +33,11 @@ def create_mind_v3_app(
     config: MindV3Config | None = None,
     runtime: MindV3Runtime | None = None,
     start_scheduler: bool = True,
+    clock: Clock | None = None,
 ) -> FastAPI:
     """Create the Mind v3 FastAPI app exposing OneBot webhook, health, and loopback snapshot."""
     owns_runtime = runtime is None
-    rt = runtime if runtime is not None else MindV3Runtime(config=config)
+    rt = runtime if runtime is not None else MindV3Runtime(config=config, clock=clock)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:

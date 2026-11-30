@@ -18,7 +18,8 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
-from .models import SHANGHAI_TZ, ScheduledWake, WorldEvent, now_shanghai, to_shanghai
+from .clock import Clock, resolve_clock
+from .models import SHANGHAI_TZ, ScheduledWake, WorldEvent, to_shanghai
 from .store import MindV3Store
 
 INTERACTIONS_KV_KEY = "real_world_interactions"
@@ -163,6 +164,7 @@ def create_interaction(
     amount_cny: float | str | None = None,
     eta_minutes: int = 0,
     now: datetime | None = None,
+    clock: Clock | None = None,
 ) -> dict[str, Any]:
     """Create a real-world interaction and schedule its arrival wake if eta_minutes > 0."""
     norm_kind = (kind or "custom").strip().lower()
@@ -176,7 +178,7 @@ def create_interaction(
     if not clean_title:
         raise ValueError("interaction title is required")
 
-    ts = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+    ts = (to_shanghai(now) or resolve_clock(clock).now()).astimezone(SHANGHAI_TZ)
     eta = max(0, min(72 * 60, int(eta_minutes or 0)))
     if norm_kind == "transfer" and eta_minutes is None:
         eta = 0
@@ -248,8 +250,9 @@ def update_interaction(
     patch: dict[str, Any],
     *,
     now: datetime | None = None,
+    clock: Clock | None = None,
 ) -> dict[str, Any] | None:
-    ts = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+    ts = (to_shanghai(now) or resolve_clock(clock).now()).astimezone(SHANGHAI_TZ)
     items = list_interactions(store)
     updated: dict[str, Any] | None = None
     for idx, item in enumerate(items):

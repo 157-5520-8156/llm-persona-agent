@@ -14,7 +14,8 @@ from datetime import datetime, timedelta
 import re
 from typing import Any
 
-from .models import SHANGHAI_TZ, now_shanghai, to_shanghai
+from .clock import Clock, resolve_clock
+from .models import SHANGHAI_TZ, to_shanghai
 from .store import MindV3Store
 
 LIVING_LEXICON_KV_KEY = "living_lexicon"
@@ -78,6 +79,7 @@ def record_living_lexicon_entry(
     vibe: str = "",
     source: str = "feed",
     now: datetime | None = None,
+    clock: Clock | None = None,
 ) -> bool:
     """Persist one persona-filtered expression from external feed or counterpart speech.
 
@@ -89,7 +91,7 @@ def record_living_lexicon_entry(
     clean = _clean_term(term)
     if len(clean) < 2 or len(clean) > 14:
         return False
-    now_cst = (to_shanghai(now) or now_shanghai()).astimezone(SHANGHAI_TZ)
+    now_cst = (to_shanghai(now) or resolve_clock(clock).now()).astimezone(SHANGHAI_TZ)
     state = _load_lexicon_state(store)
     entries = _prune_entries(state["entries"], now_cst=now_cst)
     # Refresh in-place if term already exists; otherwise append
@@ -111,8 +113,13 @@ def record_living_lexicon_entry(
     return True
 
 
-def load_living_lexicon(store: MindV3Store, *, now: datetime | None = None) -> list[dict[str, Any]]:
-    now_cst = (to_shanghai(now) or now_shanghai()).astimezone(SHANGHAI_TZ)
+def load_living_lexicon(
+    store: MindV3Store,
+    *,
+    now: datetime | None = None,
+    clock: Clock | None = None,
+) -> list[dict[str, Any]]:
+    now_cst = (to_shanghai(now) or resolve_clock(clock).now()).astimezone(SHANGHAI_TZ)
     state = _load_lexicon_state(store)
     return _prune_entries(state["entries"], now_cst=now_cst)
 

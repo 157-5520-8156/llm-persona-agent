@@ -20,16 +20,23 @@ from datetime import datetime, timedelta
 import json
 from typing import Any
 
+from .clock import Clock, SystemClock, resolve_clock
 from .config import MindV3Config, load_mind_v3_config
-from .models import SHANGHAI_TZ, now_shanghai
+from .models import SHANGHAI_TZ, to_shanghai
 from .store import MindV3Store
 
 
-def audit_plumbing_health(store: MindV3Store, *, hours: float = 24.0) -> dict[str, Any]:
+def audit_plumbing_health(
+    store: MindV3Store,
+    *,
+    hours: float = 24.0,
+    now: datetime | None = None,
+    clock: Clock | None = None,
+) -> dict[str, Any]:
     """Zero-cost deterministic plumbing & cost-envelope audit on mind_v3.sqlite."""
-    now = now_shanghai()
-    since = now - timedelta(hours=hours)
-    usage = store.usage_summary(hours=hours)
+    now_cst = to_shanghai(now) or resolve_clock(clock).now()
+    since = now_cst - timedelta(hours=hours)
+    usage = store.usage_summary(hours=hours, now=now_cst)
     msgs = store.recent_messages(limit=500)
     recent_msgs = [m for m in msgs if m.at >= since]
     events = store.recent_world_events(limit=200, since=since)
@@ -74,10 +81,11 @@ def build_raw_life_slice(
     *,
     hours: float = 48.0,
     now: datetime | None = None,
+    clock: Clock | None = None,
 ) -> str:
     """Build a raw chronological 48h human-readable slice of world events + QQ chat + notebook."""
-    now = now if now is not None else now_shanghai()
-    since = now - timedelta(hours=hours)
+    now_cst = to_shanghai(now) or resolve_clock(clock).now()
+    since = now_cst - timedelta(hours=hours)
     events = store.recent_world_events(limit=100, since=since)
     msgs = [m for m in store.recent_messages(limit=200) if m.at >= since]
     nb = store.load_notebook()
@@ -95,7 +103,7 @@ def build_raw_life_slice(
 
     combined.sort(key=lambda x: x[0])
     lines = [
-        f"=== 过去 {hours:.0f} 小时连续实录（截至 {now.strftime('%Y-%m-%d %H:%M CST')}）===",
+        f"=== 过去 {hours:.0f} 小时连续实录（截至 {now_cst.strftime('%Y-%m-%d %H:%M CST')}）===",
         f"当前手账心境：{nb.current_mood}",
         f"当前关系感受：{nb.relational_feel}",
         "",
@@ -112,11 +120,18 @@ async def run_open_ended_ai_critic(
     critic_provider: str = "gemini",
     custom_slice: str | None = None,
     context_notes: str = "",
+    now: datetime | None = None,
+    clock: Clock | None = None,
 ) -> dict[str, Any]:
     """Run an independent open-ended AI Human-Life Critic over a 48h slice."""
     from .llm_client import UnifiedLLMClient
 
-    life_slice = custom_slice if custom_slice is not None else build_raw_life_slice(store, hours=hours)
+    eff_clock = resolve_clock(clock)
+    life_slice = (
+        custom_slice
+        if custom_slice is not None
+        else build_raw_life_slice(store, hours=hours, now=now, clock=eff_clock)
+    )
     sys_prompt = (
         "你是一位极其挑剔、反 AI 味、专门评审拟真人伴侣系统的人类小说编辑与心理学专家。"
         "请通读这段连续的真实生活与 QQ 私聊实录（对象是一位 22 岁上海华东师大中文系女生沈知栀）。"
@@ -130,7 +145,7 @@ async def run_open_ended_ai_critic(
         (f"补充客观基准说明：\n{context_notes}\n\n" if context_notes.strip() else "")
         + life_slice
     )
-    client = UnifiedLLMClient(config, store=None, provider_override=critic_provider)
+    client = UnifiedLLMClient(config, store=None, provider_override=critic_provider, clock=eff_clock)
     try:
         out, tel = await client.complete_json(
             system_prompt=sys_prompt,
@@ -152,14 +167,19 @@ def main() -> None:
     args = parser.parse_args()
 
     cfg = load_mind_v3_config()
-    store = MindV3Store(cfg.db_path)
+    clock = SystemClock()
+    store = MindV3Store(cfg.db_path, clock=clock)
     try:
-        health = audit_plumbing_health(store, hours=min(args.hours, 24.0))
+        health = audit_plumbing_health(store, hours=min(args.hours, 24.0), clock=clock)
         result: dict[str, Any] = {"plumbing_health": health}
         if args.run_ai_critic:
             result["ai_critic"] = asyncio.run(
                 run_open_ended_ai_critic(
-                    cfg, store, hours=args.hours, critic_provider=args.critic_provider
+                    cfg,
+                    store,
+                    hours=args.hours,
+                    critic_provider=args.critic_provider,
+                    clock=clock,
                 )
             )
         print(json.dumps(result, ensure_ascii=False, indent=2))

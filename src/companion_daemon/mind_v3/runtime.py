@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from .channel_qq import _BILIBILI_BV_RE, _BILIBILI_SHORT_RE, QQChannelPlugin
+from .clock import Clock, resolve_clock
 from .config import MindV3Config, load_mind_v3_config
 from .interactions import (
     INTERACTION_KINDS,
@@ -42,7 +43,6 @@ from .models import (
     MindAction,
     ScheduledWake,
     WorldEvent,
-    now_shanghai,
     to_shanghai,
 )
 from .outreach_governor import (
@@ -88,16 +88,19 @@ class MindV3Runtime:
         mind: "MindCore | Any | None" = None,
         reply_target_factory: Callable[..., Any] | None = None,
         pacing_enabled: bool = True,
+        clock: Clock | None = None,
     ) -> None:
         self.config = config if config is not None else load_mind_v3_config()
+        self._clock: Clock = resolve_clock(clock)
+        self.clock: Clock = self._clock
         self._owns_store = store is None
-        self.store = store if store is not None else MindV3Store(self.config.db_path)
+        self.store = store if store is not None else MindV3Store(self.config.db_path, clock=self._clock)
 
         owns_default_llm = llm is None
         if llm is None:
             from .llm_client import UnifiedLLMClient
 
-            llm = UnifiedLLMClient(self.config, store=self.store)
+            llm = UnifiedLLMClient(self.config, store=self.store, clock=self._clock)
         self.llm = llm
 
         # Separate DeepSeek JSON Cold-Writer for background bookkeeping / world_engine / consolidation
@@ -113,7 +116,7 @@ class MindV3Runtime:
             from .llm_client import UnifiedLLMClient
 
             self.background_llm = UnifiedLLMClient(
-                self.config, store=self.store, provider_override="deepseek"
+                self.config, store=self.store, provider_override="deepseek", clock=self._clock
             )
             self._owns_background_llm = True
         elif (
@@ -128,7 +131,7 @@ class MindV3Runtime:
 
             bg_cfg = _dc_replace(self.config, deepseek_model="deepseek-flash")
             self.background_llm = UnifiedLLMClient(
-                bg_cfg, store=self.store, provider_override="deepseek"
+                bg_cfg, store=self.store, provider_override="deepseek", clock=self._clock
             )
             self._owns_background_llm = True
         else:
@@ -138,22 +141,32 @@ class MindV3Runtime:
         if memory is None:
             from .memory_river import MemoryRiver
 
-            memory = MemoryRiver(self.config, self.store)
+            memory = MemoryRiver(self.config, self.store, clock=self._clock)
         self.memory = memory
 
         if feeds is None:
             from .external_feeds import ExternalFeedsClient
 
-            feeds = ExternalFeedsClient(self.config)
+            feeds = ExternalFeedsClient(self.config, wall_clock=self._clock)
         self.feeds = feeds
 
         if world is None:
             from .world_engine import WorldEngine
 
-            world = WorldEngine(self.config, self.store, llm=self.background_llm, feeds=self.feeds)
+            world = WorldEngine(
+                self.config,
+                self.store,
+                llm=self.background_llm,
+                feeds=self.feeds,
+                clock=self._clock,
+            )
         self.world = world
 
-        self.media = media if media is not None else MediaPlugin(self.config, self.store)
+        self.media = (
+            media
+            if media is not None
+            else MediaPlugin(self.config, self.store, clock=self._clock)
+        )
         self.qq = (
             qq
             if qq is not None
@@ -163,6 +176,7 @@ class MindV3Runtime:
                 self.media,
                 reply_target_factory=reply_target_factory,
                 pacing_enabled=pacing_enabled,
+                clock=self._clock,
             )
         )
 
@@ -175,9 +189,10 @@ class MindV3Runtime:
                 self.memory,
                 self.llm,
                 bookkeeper_llm=self.background_llm,
+                clock=self._clock,
             )
         self.mind = mind
-        self.governor = OutreachGovernor(self.store)
+        self.governor = OutreachGovernor(self.store, clock=self._clock)
 
         self._turn_lock = asyncio.Lock()
         self._bookkeep_lock = asyncio.Lock()
@@ -291,7 +306,7 @@ class MindV3Runtime:
         step_seconds: float = 5.0,
     ) -> MindAction | None:
         """Evaluate continuous physical sensory-arrival pressure on unread phone notifications."""
-        turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        turn_now = (to_shanghai(now) or self._clock.now()).astimezone(SHANGHAI_TZ)
         async with self._sensory_lock:
             pending = self._load_sensory_inbox()
             if not pending:
@@ -387,7 +402,10 @@ class MindV3Runtime:
                                 if str(it.get("platform_msg_id") or "") != recalled_pid
                             ]
                             if len(kept) != len(pending):
-                                self._save_sensory_inbox(kept, at=now_shanghai())
+                                self._save_sensory_inbox(
+                                    kept,
+                                    at=to_shanghai(parsed.get("at")) or self._clock.now(),
+                                )
             return {
                 "accepted": True,
                 "kind": "friend_recall",
@@ -538,7 +556,7 @@ class MindV3Runtime:
         if not messages:
             return MindAction()
 
-        turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        turn_now = (to_shanghai(now) or self._clock.now()).astimezone(SHANGHAI_TZ)
         async with self._turn_lock:
             turn_epoch = self._ingress_epoch
             # Ensure all burst messages exist in SQLite store and cancel pending ephemeral wakes.
@@ -817,7 +835,7 @@ class MindV3Runtime:
             )
             if delivered:
                 if self._ingress_epoch == turn_epoch:
-                    self._sync_shared_events_from_outbound(action)
+                    self._sync_shared_events_from_outbound(action, now=turn_now)
                 else:
                     sent_bubbles = [
                         item.split(":", 2)[2]
@@ -825,7 +843,7 @@ class MindV3Runtime:
                         if item.startswith("message:") and item.count(":") >= 2
                     ]
                     if sent_bubbles:
-                        self._sync_shared_events_from_outbound(MindAction(messages=sent_bubbles))
+                        self._sync_shared_events_from_outbound(MindAction(messages=sent_bubbles), now=turn_now)
             await self._reconcile_world_from_action(action, now=turn_now)
             self._record_turn_studio(
                 at=turn_now,
@@ -852,7 +870,7 @@ class MindV3Runtime:
         anchor_msg_id: int = 0,
     ) -> MindAction | None:
         """Periodic / come_back / world_event / afterglow wakeup; silently skipped while asleep."""
-        turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        turn_now = (to_shanghai(now) or self._clock.now()).astimezone(SHANGHAI_TZ)
         async with self._turn_lock:
             turn_epoch = self._ingress_epoch
             embodied = self.world.load_embodied()
@@ -984,7 +1002,7 @@ class MindV3Runtime:
                     bubble_cadence=str(getattr(self.qq, "last_bubble_cadence", "")),
                 )
                 if delivered:
-                    self._sync_shared_events_from_outbound(action)
+                    self._sync_shared_events_from_outbound(action, now=turn_now)
 
             spoke_qq = any(
                 str(d).startswith(("message:", "voice:", "sticker:", "photo:")) or d == "poke"
@@ -1106,7 +1124,7 @@ class MindV3Runtime:
 
     async def run_world_tick(self, *, now: datetime | None = None) -> WorldEvent | None:
         """Run one independent WorldEngine tick and close the World -> MemoryRiver -> Mind loop."""
-        turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        turn_now = (to_shanghai(now) or self._clock.now()).astimezone(SHANGHAI_TZ)
         meta_before = self.store.load_kv("world_meta")
         prev_woke_at = (
             str(meta_before.get("last_woke_up_at") or "")
@@ -1343,7 +1361,7 @@ class MindV3Runtime:
         4. Late-night drowsiness transition (once per night so she winds down/sleeps organically)
         5. Prolonged unresolved silence (>=18h) triggering 6D CCRT rumination
         """
-        turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        turn_now = (to_shanghai(now) or self._clock.now()).astimezone(SHANGHAI_TZ)
         self._last_organic_trigger_at = turn_now
         embodied = self.world.load_embodied()
         if embodied.asleep:
@@ -1651,7 +1669,7 @@ class MindV3Runtime:
 
         Returns `(source, reason_hint, dedupe_token)` or `None`.
         """
-        turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        turn_now = (to_shanghai(now) or self._clock.now()).astimezone(SHANGHAI_TZ)
         meta_raw = self.store.load_kv("solitary_reflection_meta")
         meta = dict(meta_raw) if isinstance(meta_raw, dict) else {}
 
@@ -1729,7 +1747,7 @@ class MindV3Runtime:
         """Persist a per-source bounded queue (max 3) of organic solitary echoes so `chat_aftermath`
         NEVER clobbers a multi-day Rimé `[还没放下]` `self_echo`.
         """
-        turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        turn_now = (to_shanghai(now) or self._clock.now()).astimezone(SHANGHAI_TZ)
         src = (source or "self_echo").strip()
         existing: list[dict[str, Any]] = []
         for it in self._load_pending_solitary_echoes():
@@ -1770,7 +1788,7 @@ class MindV3Runtime:
         """Run one organic purely private solitary reflection (guaranteed 0 QQ messages)."""
         if not hasattr(self.mind, "solitary_reflect"):
             return None
-        turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        turn_now = (to_shanghai(now) or self._clock.now()).astimezone(SHANGHAI_TZ)
         embodied = self.world.load_embodied()
         if embodied.asleep and not force:
             return None
@@ -1894,7 +1912,7 @@ class MindV3Runtime:
 
     async def process_due_wakes(self, *, now: datetime | None = None) -> int:
         """Fire due micro_followup and come_back wakes deterministically."""
-        turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        turn_now = (to_shanghai(now) or self._clock.now()).astimezone(SHANGHAI_TZ)
         self._last_wake_check_at = turn_now
         due = self.store.due_wakes(turn_now)
         fired = 0
@@ -2008,7 +2026,7 @@ class MindV3Runtime:
         deliver_immediately_in_background: bool = False,
     ) -> dict[str, Any]:
         """Create a real-world interaction; deliver immediately if eta_minutes == 0."""
-        turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        turn_now = (to_shanghai(now) or self._clock.now()).astimezone(SHANGHAI_TZ)
         rec = create_interaction(
             self.store,
             kind=kind,
@@ -2036,7 +2054,7 @@ class MindV3Runtime:
         now: datetime | None = None,
     ) -> dict[str, Any] | None:
         """Settle arrival of a real-world interaction into WorldEngine + MemoryRiver + MindCore."""
-        turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        turn_now = (to_shanghai(now) or self._clock.now()).astimezone(SHANGHAI_TZ)
         item = get_interaction(self.store, interaction_id)
         if item is None:
             return None
@@ -2114,7 +2132,7 @@ class MindV3Runtime:
         now: datetime | None = None,
     ) -> dict[str, Any] | None:
         """Record counterpart's unboxing/receipt of a companion-sent parcel and wake her."""
-        turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        turn_now = (to_shanghai(now) or self._clock.now()).astimezone(SHANGHAI_TZ)
         item = get_interaction(self.store, interaction_id)
         if item is None:
             return None
@@ -2168,7 +2186,7 @@ class MindV3Runtime:
         history_fetcher: Callable[[], Any] | None = None,
     ) -> dict[str, Any]:
         """Recover private QQ messages missed during daemon downtime/sleep without replaying pre-save history."""
-        turn_now = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        turn_now = (to_shanghai(now) or self._clock.now()).astimezone(SHANGHAI_TZ)
         target_uid = (self.config.target_user_id or "").strip()
         if not target_uid and history_fetcher is None:
             report = {"status": "skipped", "reason": "no_target_user_id", "fetched": 0, "replayed": 0}
@@ -2285,7 +2303,12 @@ class MindV3Runtime:
         except Exception:
             return ""
 
-    def _sync_shared_events_from_outbound(self, action: MindAction) -> None:
+    def _sync_shared_events_from_outbound(
+        self,
+        action: MindAction,
+        *,
+        now: datetime | None = None,
+    ) -> None:
         """Close ToM/shared_with_user boundary once she actually talks about a life event on QQ."""
         spoken = " ".join(
             part.strip()
@@ -2327,7 +2350,7 @@ class MindV3Runtime:
                     updated_anchors.append(entry)
             if changed:
                 nb.concrete_anchors = updated_anchors
-                self.store.save_notebook(nb, at=now_shanghai())
+                self.store.save_notebook(nb, at=to_shanghai(now) or self._clock.now())
 
     async def _reconcile_world_from_action(self, action: MindAction, *, now: datetime) -> None:
         # Wire #1: Character's own chosen life action flows directly back to her body & world
@@ -2461,7 +2484,7 @@ class MindV3Runtime:
             self._pending_bookkeep_turns.clear()
             self._sync_pending_thoughts_to_mind()
             try:
-                batch_now = to_shanghai(batch[-1].get("at")) or now_shanghai()
+                batch_now = to_shanghai(batch[-1].get("at")) or self._clock.now()
                 cadence_hint = ""
                 if hasattr(self.qq, "observe_chat_cadence"):
                     cadence_hint = str(
@@ -2479,7 +2502,7 @@ class MindV3Runtime:
                 return False
 
             last_t = batch[-1]
-            now_cst = to_shanghai(res.get("now_cst") or last_t.get("at")) or now_shanghai()
+            now_cst = to_shanghai(res.get("now_cst") or last_t.get("at")) or self._clock.now()
             synth_action: MindAction | None = res.get("action")
             if isinstance(synth_action, MindAction):
                 # Avoid duplicating life_intention if foreground already applied one for the latest turn
@@ -2508,7 +2531,7 @@ class MindV3Runtime:
             last_voice = last_t.get("voice_text") or ""
             last_wk = str(last_t.get("wakeup_kind") or "")
             delivered_id = int(last_t.get("delivered_msg_id") or 0)
-            now_real = now_shanghai()
+            now_real = self._clock.now()
             nb_latest = self.store.load_notebook()
             has_tide = bool((nb_latest.dominant_tide or "").strip())
             if (
@@ -2619,7 +2642,7 @@ class MindV3Runtime:
                     now=now_cst,
                 )
 
-            self._last_bookkeep_at = now_shanghai()
+            self._last_bookkeep_at = self._clock.now()
             return True
 
     # -------------------- Background Scheduler Lifecycle --------------------
@@ -2628,7 +2651,7 @@ class MindV3Runtime:
         if self._scheduler_task is not None and not self._scheduler_task.done():
             return
         self._stop_event.clear()
-        self._started_at = now_shanghai()
+        self._started_at = self._clock.now()
         self._scheduler_task = asyncio.create_task(self._scheduler_loop())
         if (self.config.target_user_id or "").strip():
             self._backfill_task = asyncio.create_task(self._run_startup_backfill())
@@ -2713,7 +2736,7 @@ class MindV3Runtime:
             except TimeoutError:
                 pass
 
-            now = now_shanghai()
+            now = self._clock.now()
             mono = time.monotonic()
 
             try:
@@ -2781,8 +2804,8 @@ class MindV3Runtime:
                 "hourly_polling_disabled": True,
                 "pending_wakes": len(self.store.pending_wakes()),
             },
-            "usage_24h": self.store.usage_summary(hours=24.0),
-            "outreach_governor": self.governor.snapshot(),
+            "usage_24h": self.store.usage_summary(hours=24.0, now=self._clock.now()),
+            "outreach_governor": self.governor.snapshot(now=self._clock.now()),
             "embodied": embodied.to_dict(),
             "notebook_mood": nb.current_mood,
             "writable": True,
@@ -2790,6 +2813,7 @@ class MindV3Runtime:
 
     def state_snapshot(self) -> dict[str, Any]:
         """Return read-only observability state for loopback GET /mind-v3/snapshot."""
+        now_cst = self._clock.now()
         nb = self.store.load_notebook()
         embodied = self.world.load_embodied()
         msgs = self.store.recent_messages(30)
@@ -2797,7 +2821,7 @@ class MindV3Runtime:
         npcs = self.store.all_npcs()
         wakes = self.store.pending_wakes()
         return {
-            "now": now_shanghai().isoformat(),
+            "now": now_cst.isoformat(),
             "notebook": nb.to_dict(),
             "embodied": embodied.to_dict(),
             "recent_messages": [
@@ -2849,12 +2873,12 @@ class MindV3Runtime:
                 }
                 for w in wakes
             ],
-            "usage_24h": self.store.usage_summary(hours=24.0),
+            "usage_24h": self.store.usage_summary(hours=24.0, now=now_cst),
         }
 
     def dashboard_snapshot(self) -> dict[str, Any]:
         """Rich loopback read model powering the Midnight-Aurora Gardenia Mind v3 Dashboard."""
-        now_cst = now_shanghai()
+        now_cst = self._clock.now()
         base = self.state_snapshot()
         health = self.health_snapshot()
         turn_studio = self.store.load_kv("recent_turn_studio", [])
@@ -2900,7 +2924,7 @@ class MindV3Runtime:
 
         bio = compute_biographical_stage(now_cst)
         usage_7d = (
-            self.store.usage_breakdown(hours=168.0, recent_limit=24)
+            self.store.usage_breakdown(hours=168.0, recent_limit=24, now=now_cst)
             if hasattr(self.store, "usage_breakdown")
             else {}
         )

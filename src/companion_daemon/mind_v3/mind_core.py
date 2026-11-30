@@ -22,6 +22,7 @@ from typing import Any
 
 import yaml
 
+from .clock import Clock, resolve_clock
 from .config import MindV3Config
 from .entropy_observer import observe_message_entropy
 from .living_lexicon import record_living_lexicon_entry, sample_volatile_voice_soil
@@ -39,7 +40,6 @@ from .models import (
     CallTelemetry,
     LivingNotebook,
     MindAction,
-    now_shanghai,
     to_shanghai,
 )
 from .store import MindV3Store
@@ -528,12 +528,17 @@ def _safe_clip_zh(text: str, max_len: int) -> str:
     return cut
 
 
-def _anchor_relative_dates(text: str, ref_now: datetime) -> str:
+def _anchor_relative_dates(
+    text: str,
+    ref_now: datetime | None,
+    *,
+    clock: Clock | None = None,
+) -> str:
     """Attach concrete calendar `(MM-DD)` right after relative day words on write so tomorrow never rots across days."""
     s = (text or "").strip()
     if not s or not _REL_DATE_ANCHOR_RE.search(s):
         return s
-    base = (to_shanghai(ref_now) or now_shanghai()).date()
+    base = (to_shanghai(ref_now) or resolve_clock(clock).now()).date()
     offsets = {
         "今天": 0,
         "今早": 0,
@@ -1226,12 +1231,14 @@ class MindCore:
         llm: UnifiedLLMClient,
         *,
         bookkeeper_llm: UnifiedLLMClient | None = None,
+        clock: Clock | None = None,
     ) -> None:
         self.config = config
         self.store = store
         self.memory = memory
         self.llm = llm
         self.bookkeeper_llm = bookkeeper_llm if bookkeeper_llm is not None else llm
+        self._clock: Clock = resolve_clock(clock)
         self.output_mode: str = (getattr(config, "mind_output_mode", "json") or "json").strip().lower()
         self.notebook: LivingNotebook = self.store.load_notebook()
         self._pending_inner_thoughts: list[str] = []
@@ -1515,7 +1522,7 @@ class MindCore:
         clean = " ".join(str(thought or "").split()).strip()[:180]
         if len(clean) < 4:
             return
-        now_cst = to_shanghai(now) or now_shanghai()
+        now_cst = to_shanghai(now) or self._clock.now()
         raw = self.store.load_kv(ACTIVE_INNER_THREAD_KV_KEY)
         kept: list[dict[str, str]] = []
         if isinstance(raw, list):
@@ -1652,7 +1659,7 @@ class MindCore:
         naturally clear, softens stale >=36h acute `dominant_tide` back into `undercurrents`, and
         refreshes pre-sleep acute mood (never regex-deleting unresolved dated grievances).
         """
-        now_cst = to_shanghai(now) or now_shanghai()
+        now_cst = to_shanghai(now) or self._clock.now()
         self.store.save_kv("last_sleep_reset_at", now_cst.isoformat(), at=now_cst)
         self.store.save_kv(ACTIVE_INNER_THREAD_KV_KEY, [], at=now_cst)
         self._pending_inner_thoughts = []
@@ -1878,7 +1885,7 @@ class MindCore:
         try:
             from .outreach_governor import OutreachGovernor
 
-            tool_notes = OutreachGovernor(self.store).factual_tool_mirror(now=now)
+            tool_notes = OutreachGovernor(self.store, clock=self._clock).factual_tool_mirror(now=now)
             cues.extend(tool_notes)
         except Exception:
             pass
@@ -3124,7 +3131,7 @@ class MindCore:
         sensory_arrival_note: str = "",
     ) -> tuple[MindAction, CallTelemetry]:
         """Execute one continuous mind wakeup (unified static KV prefix -> action + notebook sync)."""
-        now_cst = to_shanghai(now) or now_shanghai()
+        now_cst = to_shanghai(now) or self._clock.now()
         self.reload_evolving_chronicle()
         is_inbound = "inbound" in (wakeup_kind or "").lower()
         use_native_history = (
@@ -3335,7 +3342,7 @@ class MindCore:
             return {}
         cp = self.config.counterpart_name
         last_turn = turns[-1]
-        now_cst = to_shanghai(last_turn.get("at")) or now_shanghai()
+        now_cst = to_shanghai(last_turn.get("at")) or self._clock.now()
         last_wakeup = str(last_turn.get("wakeup_kind") or "inbound_qq")
 
         turn_blocks: list[str] = []
@@ -3600,7 +3607,7 @@ class MindCore:
         """
         from .world_engine import compute_biographical_stage
 
-        now_cst = to_shanghai(now) or now_shanghai()
+        now_cst = to_shanghai(now) or self._clock.now()
         meta_raw = self.store.load_kv("last_consolidation_meta")
         meta = dict(meta_raw) if isinstance(meta_raw, dict) else {}
         last_at = to_shanghai(meta.get("last_at"))
@@ -4113,7 +4120,7 @@ class MindCore:
         completely omitting QQ affordances and hard-discarding any `<说>` text so she thinks
         genuinely for herself between conversations rather than auditioning chat trivia.
         """
-        now_cst = to_shanghai(now) or now_shanghai()
+        now_cst = to_shanghai(now) or self._clock.now()
         self.reload_evolving_chronicle()
         cp = self.config.counterpart_name
         nb_block = render_notebook(

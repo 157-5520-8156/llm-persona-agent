@@ -21,8 +21,9 @@ import httpx
 
 from companion_daemon.llm import GeminiNativeCharacterChatModel, ModelCallUsage
 
+from .clock import Clock, resolve_clock
 from .config import MindV3Config
-from .models import CallTelemetry, now_shanghai
+from .models import CallTelemetry
 from .store import MindV3Store
 
 _JSON_OBJ_RE = re.compile(r"\{.*\}", re.S)
@@ -386,9 +387,11 @@ class UnifiedLLMClient:
         *,
         provider_override: str | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
+        clock: Clock | None = None,
     ) -> None:
         self.config = config
         self.store = store
+        self._clock: Clock = resolve_clock(clock)
         self.provider = (provider_override or config.primary_provider or "deepseek").strip().lower()
         self.telemetry: list[CallTelemetry] = []
         self._gemini: GeminiNativeCharacterChatModel | None = None
@@ -712,7 +715,7 @@ class UnifiedLLMClient:
         except Exception as exc:
             ms = int((time.perf_counter() - t0) * 1000)
             tel = CallTelemetry(
-                recorded_at=now_shanghai(),
+                recorded_at=self._clock.now(),
                 provider=self.provider,
                 model=self.model,
                 purpose=purpose,
@@ -743,7 +746,7 @@ class UnifiedLLMClient:
             )
         )
         tel = CallTelemetry(
-            recorded_at=now_shanghai(),
+            recorded_at=self._clock.now(),
             provider=self.provider,
             model=self.model,
             purpose=purpose,
@@ -923,7 +926,7 @@ class UnifiedLLMClient:
         except Exception as exc:
             ms = int((time.perf_counter() - t0) * 1000)
             tel = CallTelemetry(
-                recorded_at=now_shanghai(),
+                recorded_at=self._clock.now(),
                 provider=self.provider,
                 model=self.model,
                 purpose=purpose,
@@ -1061,7 +1064,7 @@ class UnifiedLLMClient:
             )
         )
         tel = CallTelemetry(
-            recorded_at=now_shanghai(),
+            recorded_at=self._clock.now(),
             provider=self.provider,
             model=self.model,
             purpose=purpose,

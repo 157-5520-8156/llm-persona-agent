@@ -22,6 +22,7 @@ from companion_daemon.emotion_reactions import qq_emoji_id
 from companion_daemon.onebot_adapter import OneBotReplyTarget
 from companion_daemon.world_v2.beat_composition_pacing import burst_composition_schedule
 
+from .clock import Clock, resolve_clock
 from .config import MindV3Config
 from .media_plugin import MediaPlugin
 from .models import (
@@ -30,7 +31,6 @@ from .models import (
     EmbodiedState,
     MindAction,
     ScheduledWake,
-    now_shanghai,
     to_shanghai,
 )
 from .store import MindV3Store
@@ -131,7 +131,7 @@ def _extract_platform_msg_id(resp: Any) -> str:
     return ""
 
 
-def _parse_event_timestamp(payload: dict[str, Any]) -> datetime:
+def _parse_event_timestamp(payload: dict[str, Any], *, clock: Clock | None = None) -> datetime:
     raw_ts = payload.get("time")
     if isinstance(raw_ts, (int, float)) and raw_ts > 0:
         return datetime.fromtimestamp(float(raw_ts), tz=SHANGHAI_TZ)
@@ -142,7 +142,7 @@ def _parse_event_timestamp(payload: dict[str, Any]) -> datetime:
                 return datetime.fromtimestamp(val, tz=SHANGHAI_TZ)
         except ValueError:
             pass
-    return now_shanghai()
+    return resolve_clock(clock).now()
 
 
 def _extract_json_card_summary(raw_data: Any) -> str:
@@ -241,19 +241,21 @@ class QQChannelPlugin:
         *,
         reply_target_factory: Callable[..., Any] | None = None,
         pacing_enabled: bool = True,
+        clock: Clock | None = None,
     ) -> None:
         self.config = config
         self.store = store
         self.media = media
         self._reply_target_factory = reply_target_factory
         self.pacing_enabled = pacing_enabled
+        self._clock: Clock = resolve_clock(clock)
 
     def set_shared_copresence(self, description: str, *, at: datetime | None = None) -> None:
         clean = str(description or "").strip()
+        ts = (to_shanghai(at) or self._clock.now()).astimezone(SHANGHAI_TZ)
         if not clean:
-            self.store.save_kv("shared_copresence", "")
+            self.store.save_kv("shared_copresence", "", at=ts)
             return
-        ts = (at or now_shanghai()).astimezone(SHANGHAI_TZ)
         self.store.save_kv("shared_copresence", {"text": clean, "at": ts.isoformat()}, at=ts)
 
     def active_shared_copresence(self, now: datetime, *, ttl_minutes: float = 30.0) -> str:
@@ -264,7 +266,7 @@ class QQChannelPlugin:
             if not text:
                 return ""
             if ts is not None and (now.astimezone(SHANGHAI_TZ) - ts).total_seconds() > ttl_minutes * 60.0:
-                self.store.save_kv("shared_copresence", "")
+                self.store.save_kv("shared_copresence", "", at=now)
                 return ""
             return text
         return str(raw or "").strip()
@@ -307,7 +309,7 @@ class QQChannelPlugin:
 
         self_id = str(payload.get("self_id") or "").strip()
         target_uid = (self.config.target_user_id or "").strip()
-        observed_at = _parse_event_timestamp(payload)
+        observed_at = _parse_event_timestamp(payload, clock=self._clock)
 
         # ---- Private Message ----
         if post_type == "message":
@@ -577,7 +579,7 @@ class QQChannelPlugin:
         return any(m.speaker == "self" and (m.id or 0) > target_msg.id for m in recent)
 
     # -------------------- Objective QQ Chat Cadence Observation --------------------
-    def observe_chat_cadence(self, now: datetime) -> dict[str, Any]:
+    def observe_chat_cadence(self, now: datetime | None = None) -> dict[str, Any]:
         """Pure timestamp-based chat heat observation reusing `conversation_cadence.py`.
 
         Returns both current heat (`hot`/`warm`/`cold`) and whether the conversation WAS
@@ -585,7 +587,7 @@ class QQChannelPlugin:
         """
         from companion_daemon.conversation_cadence import derive_conversation_cadence
 
-        now_local = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        now_local = (to_shanghai(now) or self._clock.now()).astimezone(SHANGHAI_TZ)
         recent = [
             m
             for m in self.store.recent_messages(limit=20)
@@ -1012,6 +1014,7 @@ class QQChannelPlugin:
                     source_ref=latest_user_attachment,
                     note=action.collect_sticker_note.strip(),
                     data_url=latest_user_attachment if latest_user_attachment.startswith("data:image/") else None,
+                    now=now_local,
                 )
                 if entry is not None:
                     delivered.append(f"collect_sticker:{entry.option_id}")
@@ -1077,10 +1080,11 @@ class QQChannelPlugin:
                 logger.warning("send_poke failed: %s", exc)
 
         # 5. Text bubbles with factual BV-URL grounding guard, realistic pacing, & 90s exact-duplicate guard
-        # Only anchor emit_at to live wall-clock when `now_local` is within 120s of wall-clock
+        # Only anchor emit_at to live clock when `now_local` is within 120s of the active clock
         # (prevents simulated/backfilled clocks from time-traveling outbound timestamps into the future!).
-        is_live_clock = self.pacing_enabled and abs((now_shanghai() - now_local).total_seconds()) <= 120.0
-        emit_at = max(now_local, now_shanghai()) if is_live_clock else now_local
+        live_now = self._clock.now()
+        is_live_clock = self.pacing_enabled and abs((live_now - now_local).total_seconds()) <= 120.0
+        emit_at = max(now_local, live_now) if is_live_clock else now_local
         raw_clean = [str(m).strip() for m in (action.messages or []) if str(m).strip()]
         # Factual transport guard: prevent sending fabricated placeholder Bilibili BV URLs
         # (e.g. classic LLM hallucination BV1xx411c7mR) that never appeared in any grounded source.
@@ -1173,7 +1177,7 @@ class QQChannelPlugin:
                     if delay > 0:
                         await asyncio.sleep(delay)
                         emit_at = (
-                            max(emit_at + timedelta(seconds=delay), now_shanghai())
+                            max(emit_at + timedelta(seconds=delay), self._clock.now())
                             if is_live_clock
                             else emit_at + timedelta(seconds=delay)
                         )
@@ -1199,7 +1203,7 @@ class QQChannelPlugin:
                             resp = await target.reply(content=bubble)
                         platform_id = _extract_platform_msg_id(resp)
                         if is_live_clock:
-                            emit_at = max(emit_at, now_shanghai())
+                            emit_at = max(emit_at, self._clock.now())
                         self.store.add_message(
                             ChatMessage(
                                 id=None,
@@ -1228,7 +1232,7 @@ class QQChannelPlugin:
                         if _is_preempted():
                             return delivered
                         emit_at = (
-                            max(emit_at + timedelta(milliseconds=550), now_shanghai())
+                            max(emit_at + timedelta(milliseconds=550), self._clock.now())
                             if is_live_clock
                             else emit_at + timedelta(milliseconds=550)
                         )
@@ -1292,7 +1296,7 @@ class QQChannelPlugin:
                         if _onebot_resp_ok(resp):
                             platform_id = _extract_platform_msg_id(resp)
                             emit_at = (
-                                max(emit_at + timedelta(milliseconds=200), now_shanghai())
+                                max(emit_at + timedelta(milliseconds=200), self._clock.now())
                                 if is_live_clock
                                 else emit_at + timedelta(milliseconds=200)
                             )
@@ -1327,6 +1331,7 @@ class QQChannelPlugin:
                     appearance=emb.appearance,
                     weather=emb.weather,
                     co_presence=emb.co_presence,
+                    now=emit_at,
                 )
                 if photo_path is not None and photo_path.is_file():
                     try:
@@ -1334,7 +1339,7 @@ class QQChannelPlugin:
                         if _onebot_resp_ok(resp):
                             platform_id = _extract_platform_msg_id(resp)
                             emit_at = (
-                                max(emit_at + timedelta(milliseconds=200), now_shanghai())
+                                max(emit_at + timedelta(milliseconds=200), self._clock.now())
                                 if is_live_clock
                                 else emit_at + timedelta(milliseconds=200)
                             )

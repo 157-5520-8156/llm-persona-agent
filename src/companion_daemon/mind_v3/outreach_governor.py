@@ -22,7 +22,8 @@ import math
 import secrets
 from typing import Any
 
-from .models import SHANGHAI_TZ, ChatMessage, now_shanghai, to_shanghai
+from .clock import Clock, resolve_clock
+from .models import SHANGHAI_TZ, ChatMessage, to_shanghai
 from .store import MindV3Store
 
 TIER_DIRECT = 0          # Counterpart real-world interactions, explicit come_back, prospective_reminder, sleep winddown
@@ -121,9 +122,11 @@ class OutreachGovernor:
         store: MindV3Store,
         *,
         half_life_hours: float = DEFAULT_HALF_LIFE_HOURS,
+        clock: Clock | None = None,
     ) -> None:
         self.store = store
         self.half_life_hours = max(0.25, float(half_life_hours))
+        self._clock: Clock = resolve_clock(clock)
 
     # -------------------- State Persistence --------------------
     def _load(self) -> dict[str, Any]:
@@ -181,7 +184,7 @@ class OutreachGovernor:
     # -------------------- Counterpart Inbound Reset --------------------
     def on_inbound_message(self, now: datetime) -> None:
         """Release social pressure and reset active silence-span afterglow when counterpart speaks."""
-        now_cst = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        now_cst = (to_shanghai(now) or self._clock.now()).astimezone(SHANGHAI_TZ)
         state = self._load()
         cur_p = self._decayed_pressure(state, now_cst)
         state["social_pressure"] = round(cur_p * 0.25, 4)
@@ -208,7 +211,7 @@ class OutreachGovernor:
         record_suppression: bool = True,
     ) -> GovernorDecision:
         """Evaluate whether an automatic background wakeup should nudge her attention right now."""
-        now_cst = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        now_cst = (to_shanghai(now) or self._clock.now()).astimezone(SHANGHAI_TZ)
         wk = (wakeup_kind or "").strip().lower()
         tier = classify_wakeup_tier(
             wk,
@@ -331,7 +334,7 @@ class OutreachGovernor:
         tier: int | None = None,
         anchor_msg_id: int = 0,
     ) -> None:
-        now_cst = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        now_cst = (to_shanghai(now) or self._clock.now()).astimezone(SHANGHAI_TZ)
         wk = (wakeup_kind or "unknown").strip().lower()
         resolved_tier = tier if tier is not None else classify_wakeup_tier(wk)
         state = self._load()
@@ -385,7 +388,7 @@ class OutreachGovernor:
         self._save(state, at=now_cst)
 
     def mark_aftermath_w0_scheduled(self, now: datetime) -> None:
-        now_cst = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        now_cst = (to_shanghai(now) or self._clock.now()).astimezone(SHANGHAI_TZ)
         state = self._load()
         state["last_aftermath_w0_at"] = now_cst.isoformat()
         self._save(state, at=now_cst)
@@ -398,7 +401,7 @@ class OutreachGovernor:
         bubble_cadence: str = "",
     ) -> None:
         """Pure observational ledger of delivered expressive toys (NEVER blocks or swallows!)."""
-        now_cst = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        now_cst = (to_shanghai(now) or self._clock.now()).astimezone(SHANGHAI_TZ)
         state = self._load()
         events = self._prune_tool_events(state, now_cst)
 
@@ -441,7 +444,7 @@ class OutreachGovernor:
         Never prescribes or forbids — simply gives objective self-awareness when she's over-using a toy
         (especially heavy/rare media like live photos or consecutive pokes/voices/reactions).
         """
-        now_cst = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        now_cst = (to_shanghai(now) or self._clock.now()).astimezone(SHANGHAI_TZ)
         state = self._load()
         notes: list[str] = []
         noted_photo = False
@@ -526,7 +529,7 @@ class OutreachGovernor:
         - Continuous penetration pressure `S(t)` (half-life 4.0m) + smooth Weibull-like glance hazard
           over `step_seconds` produces organic, non-patterned physical arrival timing.
         """
-        now_cst = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        now_cst = (to_shanghai(now) or self._clock.now()).astimezone(SHANGHAI_TZ)
         if not pending_items:
             return SensoryArrivalDecision(False, "empty", 0.0, 0.0, 0.0, 0.0)
 
@@ -600,7 +603,7 @@ class OutreachGovernor:
 
     # -------------------- Observability Snapshot (Health & Gardenia Dashboard) --------------------
     def snapshot(self, now: datetime | None = None) -> dict[str, Any]:
-        now_cst = (now or now_shanghai()).astimezone(SHANGHAI_TZ)
+        now_cst = (to_shanghai(now) or self._clock.now()).astimezone(SHANGHAI_TZ)
         state = self._load()
         base_p = self._decayed_pressure(state, now_cst)
         recent = self.store.recent_messages(limit=20)

@@ -5,13 +5,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 import math
 from typing import Any
-from zoneinfo import ZoneInfo
 
-SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
-
-
-def now_shanghai() -> datetime:
-    return datetime.now(SHANGHAI_TZ)
+from .clock import SHANGHAI_TZ, now_shanghai
 
 
 def to_shanghai(dt: datetime | str | None) -> datetime | None:

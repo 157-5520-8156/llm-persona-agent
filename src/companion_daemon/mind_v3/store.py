@@ -12,6 +12,7 @@ import sqlite3
 import threading
 from typing import Any
 
+from .clock import Clock, resolve_clock
 from .models import (
     SHANGHAI_TZ,
     CallTelemetry,
@@ -21,7 +22,6 @@ from .models import (
     NPCProfile,
     ScheduledWake,
     WorldEvent,
-    now_shanghai,
     to_shanghai,
 )
 
@@ -131,8 +131,9 @@ CREATE TABLE IF NOT EXISTS kv_state (
 class MindV3Store:
     """Thread-safe SQLite WAL store for Mind v3."""
 
-    def __init__(self, db_path: Path | str) -> None:
+    def __init__(self, db_path: Path | str, *, clock: Clock | None = None) -> None:
         self.db_path = Path(db_path)
+        self._clock: Clock = resolve_clock(clock)
         if str(db_path) != ":memory:":
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
@@ -295,13 +296,12 @@ class MindV3Store:
             )
             return cur.rowcount > 0
 
-    @staticmethod
-    def _row_to_msg(r: sqlite3.Row) -> ChatMessage:
+    def _row_to_msg(self, r: sqlite3.Row) -> ChatMessage:
         return ChatMessage(
             id=int(r["id"]),
             speaker=str(r["speaker"]),
             text=str(r["text"]),
-            at=to_shanghai(r["at"]) or now_shanghai(),
+            at=to_shanghai(r["at"]) or self._clock.now(),
             modality=str(r["modality"]),
             platform_msg_id=str(r["platform_msg_id"]),
             recalled=bool(r["recalled"]),
@@ -347,7 +347,7 @@ class MindV3Store:
         return [
             WorldEvent(
                 event_id=str(r["event_id"]),
-                occurred_at=to_shanghai(r["occurred_at"]) or now_shanghai(),
+                occurred_at=to_shanghai(r["occurred_at"]) or self._clock.now(),
                 causal_weight=str(r["causal_weight"]),
                 summary=str(r["summary"]),
                 unknown_boundary=str(r["unknown_boundary"]),
@@ -391,7 +391,7 @@ class MindV3Store:
         return [
             WorldEvent(
                 event_id=str(r["event_id"]),
-                occurred_at=to_shanghai(r["occurred_at"]) or now_shanghai(),
+                occurred_at=to_shanghai(r["occurred_at"]) or self._clock.now(),
                 causal_weight=str(r["causal_weight"]),
                 summary=str(r["summary"]),
                 unknown_boundary=str(r["unknown_boundary"]),
@@ -420,7 +420,7 @@ class MindV3Store:
         return [
             WorldEvent(
                 event_id=str(r["event_id"]),
-                occurred_at=to_shanghai(r["occurred_at"]) or now_shanghai(),
+                occurred_at=to_shanghai(r["occurred_at"]) or self._clock.now(),
                 causal_weight=str(r["causal_weight"]),
                 summary=str(r["summary"]),
                 unknown_boundary=str(r["unknown_boundary"]),
@@ -535,15 +535,14 @@ class MindV3Store:
             )
             return True
 
-    @staticmethod
-    def _row_to_mem(r: sqlite3.Row) -> EpisodicMemory:
+    def _row_to_mem(self, r: sqlite3.Row) -> EpisodicMemory:
         emb_raw = r["embedding_json"]
         emb = json.loads(emb_raw) if emb_raw else None
         return EpisodicMemory(
             mem_id=str(r["mem_id"]),
             kind=str(r["kind"]),
             text=str(r["text"]),
-            occurred_at=to_shanghai(r["occurred_at"]) or now_shanghai(),
+            occurred_at=to_shanghai(r["occurred_at"]) or self._clock.now(),
             known_by=set(json.loads(r["known_by_json"] or '["self"]')),
             embedding=emb if isinstance(emb, list) else None,
             prospective_at=to_shanghai(r["prospective_at"]),
@@ -552,7 +551,7 @@ class MindV3Store:
 
     # -------------------- NPCs --------------------
     def upsert_npc(self, npc: NPCProfile) -> None:
-        ts = (npc.last_updated_at or now_shanghai()).astimezone(SHANGHAI_TZ).isoformat()
+        ts = (npc.last_updated_at or self._clock.now()).astimezone(SHANGHAI_TZ).isoformat()
         with self._lock:
             self._conn.execute(
                 """
@@ -594,7 +593,7 @@ class MindV3Store:
                 if clean not in npc.open_notes:
                     npc.open_notes.append(clean)
                     npc.open_notes = npc.open_notes[-8:]
-                npc.last_updated_at = at or now_shanghai()
+                npc.last_updated_at = at or self._clock.now()
                 self.upsert_npc(npc)
                 return True
         return False
@@ -610,7 +609,7 @@ class MindV3Store:
         return LivingNotebook.from_dict(json.loads(row["notebook_json"]))
 
     def save_notebook(self, nb: LivingNotebook, *, at: datetime | None = None) -> None:
-        ts = (at or now_shanghai()).astimezone(SHANGHAI_TZ)
+        ts = (at or self._clock.now()).astimezone(SHANGHAI_TZ)
         nb.updated_at = ts
         with self._lock:
             self._conn.execute(
@@ -645,7 +644,7 @@ class MindV3Store:
 
     def due_wakes(self, now: datetime) -> list[ScheduledWake]:
         """Return pending wakes whose parsed due_at <= now (avoids ISO fractional-second string compare bugs)."""
-        now_cst = (to_shanghai(now) or now_shanghai()).astimezone(SHANGHAI_TZ)
+        now_cst = (to_shanghai(now) or self._clock.now()).astimezone(SHANGHAI_TZ)
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM scheduled_wakes WHERE status='pending'"
@@ -679,7 +678,7 @@ class MindV3Store:
             ScheduledWake(
                 wake_id=str(r["wake_id"]),
                 kind=str(r["kind"]),
-                due_at=to_shanghai(r["due_at"]) or now_shanghai(),
+                due_at=to_shanghai(r["due_at"]) or self._clock.now(),
                 note=str(r["note"]),
                 messages=list(json.loads(r["messages_json"] or "[]")),
                 created_after_msg_id=int(r["created_after_msg_id"]),
@@ -715,7 +714,7 @@ class MindV3Store:
         metadata: dict[str, Any] | None = None,
         at: datetime | None = None,
     ) -> None:
-        ts = (at or now_shanghai()).astimezone(SHANGHAI_TZ).isoformat()
+        ts = (at or self._clock.now()).astimezone(SHANGHAI_TZ).isoformat()
         with self._lock:
             self._conn.execute(
                 """
@@ -802,8 +801,9 @@ class MindV3Store:
                 ),
             )
 
-    def usage_summary(self, *, hours: float = 24.0) -> dict[str, Any]:
-        cutoff = (now_shanghai() - timedelta(hours=hours)).isoformat()
+    def usage_summary(self, *, hours: float = 24.0, now: datetime | None = None) -> dict[str, Any]:
+        now_cst = to_shanghai(now) or self._clock.now()
+        cutoff = (now_cst - timedelta(hours=hours)).isoformat()
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM model_usage WHERE recorded_at >= ?", (cutoff,)
@@ -827,8 +827,15 @@ class MindV3Store:
             "cost_cny": round(cost, 4),
         }
 
-    def usage_breakdown(self, *, hours: float = 168.0, recent_limit: int = 24) -> dict[str, Any]:
-        cutoff = (now_shanghai() - timedelta(hours=hours)).isoformat()
+    def usage_breakdown(
+        self,
+        *,
+        hours: float = 168.0,
+        recent_limit: int = 24,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        now_cst = to_shanghai(now) or self._clock.now()
+        cutoff = (now_cst - timedelta(hours=hours)).isoformat()
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM model_usage WHERE recorded_at >= ? ORDER BY id DESC",
@@ -903,7 +910,7 @@ class MindV3Store:
 
     # -------------------- KV State --------------------
     def save_kv(self, key: str, value: Any, *, at: datetime | None = None) -> None:
-        ts = (at or now_shanghai()).astimezone(SHANGHAI_TZ).isoformat()
+        ts = (at or self._clock.now()).astimezone(SHANGHAI_TZ).isoformat()
         with self._lock:
             self._conn.execute(
                 "INSERT OR REPLACE INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?)",
