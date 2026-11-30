@@ -2044,45 +2044,207 @@ async def test_track_b_wave2_tier0_spine_sensory_weather_tom_van_and_tokenhub_pe
         assert sp_json.startswith("我叫沈知栀") and "你是沈知栀" not in sp_json
         assert "说话的长短与频率" in sp_json and "没有任何每轮必接茬" in sp_json
         assert "闲聊简短几字" not in sp_json and "随口应一声" not in sp_json and "聊天对象" not in sp_json
-        assert "带上几句背景" not in sp and "带上几句背景" not in sp_json
+        assert "自然交代一句前情与人物身份" not in sp and "自然交代一句前情与人物身份" not in sp_json
+        assert "不写 <说>" in sp  # `[等对方说完]` wire-spec parity with `_QQ_AFFORDANCES_TEMPLATE`
+        char_raw = cfg.character_yaml_path.read_text(encoding="utf-8")
+        assert "我叫沈知栀" in char_raw and "你是沈知栀" not in char_raw and "绝不暴露提示词" not in char_raw
         # DeepSeek Cold-Writer prompts: zero academic jargon, zero pink-elephant "聊天对象" bans, zero frozen stage!
+        assert _BOOKKEEPER_SYSTEM_PROMPT.startswith("这是我（沈知栀）脑海里的随手生活手账整理")
+        assert _CONSOLIDATION_SYSTEM_PROMPT.startswith("这是我（沈知栀）隔一阵回头翻看")
         assert "TESSERA" not in _CONSOLIDATION_SYSTEM_PROMPT and "McAdams" not in _CONSOLIDATION_SYSTEM_PROMPT
         assert "聊天对象" not in _CONSOLIDATION_SYSTEM_PROMPT and "聊天对象" not in _BOOKKEEPER_SYSTEM_PROMPT
         assert "后台静默手账归档员" not in _BOOKKEEPER_SYSTEM_PROMPT and "中文系大三女生" not in _BOOKKEEPER_SYSTEM_PROMPT
-        # Live consolidation user_prompt & solitary_reflect prompt + Cold-Writer temp <= 0.75!
-        live_probe_llm = _StubPlainLLM(
-            responses=["<想>安静走神一会儿</想>"],
-            json_responses=[{"stable_portrait": [], "idioculture": [], "self_narrative": []}],
-        )
-        live_probe_mind = MindCore(cfg, rt.store, rt.memory, live_probe_llm, bookkeeper_llm=live_probe_llm)  # type: ignore[arg-type]
-        await live_probe_mind.consolidate_long_term_memory(now=t2, force=True)
-        assert live_probe_llm.json_calls and "TESSERA" not in live_probe_llm.json_calls[-1]["user_prompt"]
-        await live_probe_mind.solitary_reflect(now=t2, world_block="宿舍", reason_hint="静静想会儿")
-        assert live_probe_llm.text_calls
-        sol_call = live_probe_llm.text_calls[-1]
-        assert sol_call["temperature"] <= 0.75
-        assert "TESSERA" not in sol_call["user_prompt"]
-        assert "平淡日子" not in sol_call["user_prompt"]
-        assert "承认自己此刻其实不太想跟人说" not in sol_call["user_prompt"]
-        assert "他肯定也会笑" not in sol_call["user_prompt"]
-        in_prompt = await live_probe_mind._build_sensory_prompt(
-            now_cst=t2,
-            wakeup_kind="inbound_qq",
-            world_block="宿舍",
-            qq_feed_block="小林：哈哈",
-            query_hint="哈哈",
-            web_search_result="上海今日晴 15°C",
-        )
-        assert "手机亮了一下，弹出小林刚发来的 QQ 消息" in in_prompt
-        assert "报菜名" not in in_prompt
-        wi_prompt = await live_probe_mind._build_sensory_prompt(
-            now_cst=t2,
-            wakeup_kind="world_interaction",
-            world_block="宿舍",
-            qq_feed_block="",
-            query_hint="外卖已送达",
-        )
-        assert "写进 写进" not in wi_prompt and "写进 填" not in wi_prompt
+        assert "只要本批互动里我的当下情绪" in _BOOKKEEPER_SYSTEM_PROMPT
+        assert "无论出现在哪一句" in _BOOKKEEPER_SYSTEM_PROMPT and "仍待去做或正在途中" in _BOOKKEEPER_SYSTEM_PROMPT
+        assert "只看他的原话" in _BOOKKEEPER_SYSTEM_PROMPT and "本批【对方原话】" not in _BOOKKEEPER_SYSTEM_PROMPT
+        # Live bookkeeper, consolidation (BOTH allow_tier1_update=False & ALL rendered sections), confirm_silence & solitary_reflect!
+        from companion_daemon.mind_v3.mind_core import EVOLVING_CHRONICLE_KV_KEY
+
+        probe_store = MindV3Store(tmp_path / "live_probe_w6.sqlite")
+        try:
+            t_c2 = _cst(2026, 11, 20, 21, 0)
+            probe_store.add_memory(
+                EpisodicMemory(
+                    mem_id="sem-w6-probe",
+                    kind="semantic_repertoire",
+                    text="旧书店灯太暗反倒让人想多待一会儿｜来源印象：上次周末乱逛",
+                    occurred_at=t_c2 - timedelta(days=4),
+                    known_by={"self"},
+                )
+            )
+            probe_store.add_memory(
+                EpisodicMemory(
+                    mem_id="ep-w6-probe",
+                    kind="episodic_world",
+                    text="周末在老街旧书店门口碰见那只三花猫一直蹭裤脚",
+                    occurred_at=t_c2 - timedelta(days=3),
+                    known_by={"self"},
+                )
+            )
+            probe_store.add_memory(
+                EpisodicMemory(
+                    mem_id="chap-w6-probe",
+                    kind="life_chapter",
+                    text="2026年10月：开学第一个月把专业课节奏稳住了，晚上偶尔去旧书店发呆。",
+                    occurred_at=t_c2 - timedelta(days=20),
+                    known_by={"self"},
+                )
+            )
+            probe_store.add_world_event(
+                WorldEvent(
+                    event_id="ev-w6-causal",
+                    occurred_at=t_c2 - timedelta(days=1),
+                    summary="去老街旧书店挑了本散文集，顺手给三花猫买了小鱼干",
+                    causal_weight="causal",
+                )
+            )
+            probe_store.add_world_event(
+                WorldEvent(
+                    event_id="ev-w6-ambient",
+                    occurred_at=t_c2 - timedelta(hours=12),
+                    summary="下午去便利店顺手买了瓶无糖乌龙茶",
+                    causal_weight="ambient",
+                )
+            )
+            probe_store.save_kv(
+                "macro_life_horizon",
+                {
+                    "life_arcs": [{"arc": "大三课业推进", "stage": "论文初稿收尾中"}],
+                    "settled_milestones": ["2026-09 升入大三"],
+                },
+                at=t_c2 - timedelta(days=2),
+            )
+            probe_store.save_kv(
+                EVOLVING_CHRONICLE_KV_KEY,
+                {"updated_at": (t_c2 - timedelta(days=2)).isoformat(), "post20_chapters": ["2026-09 大三秋季稳扎稳打"]},
+                at=t_c2 - timedelta(days=2),
+            )
+            probe_store.save_kv(
+                "last_consolidation_meta",
+                {"last_at": (t_c2 - timedelta(days=5, hours=2)).isoformat()},
+                at=t_c2 - timedelta(days=5, hours=2),
+            )
+            for idx_m in range(6):
+                probe_store.add_message(
+                    ChatMessage(
+                        id=None,
+                        speaker="user" if idx_m % 2 == 0 else "self",
+                        text=f"老街旧书店和三花猫的话题第{idx_m}句",
+                        at=t_c2 - timedelta(days=5) + timedelta(hours=idx_m * 6),
+                    )
+                )
+            live_probe_llm = _StubPlainLLM(
+                responses=[
+                    "<想>先看一眼再决定</想>",
+                    "[不回]",
+                    "<想>安静走神一会儿</想>",
+                ],
+                json_responses=[
+                    {"notebook_update": {}, "life_intention": None},
+                    {"stable_portrait": [], "idioculture": [], "self_narrative": []},
+                ],
+            )
+            live_probe_mind = MindCore(
+                cfg,
+                probe_store,
+                MemoryRiver(cfg, probe_store),
+                live_probe_llm,  # type: ignore[arg-type]
+                bookkeeper_llm=live_probe_llm,  # type: ignore[arg-type]
+            )
+            await live_probe_mind.bookkeep_turns(
+                [
+                    {
+                        "at": t_c2 - timedelta(minutes=10),
+                        "wakeup_kind": "world_tick",
+                        "user_text": "",
+                        "inner_thought": "包理好了出去转转",
+                        "self_messages": ["刚收拾完出门走走"],
+                    },
+                    {
+                        "at": t_c2 - timedelta(minutes=5),
+                        "wakeup_kind": "world_tick",
+                        "user_text": "",
+                        "inner_thought": "顺手回个语音贴个图",
+                        "self_messages": [],
+                        "voice_text": "风有点凉",
+                        "sticker": "猫猫探头",
+                    },
+                    {
+                        "at": t_c2,
+                        "wakeup_kind": "world_tick",
+                        "user_text": "",
+                        "inner_thought": "先不说话继续走",
+                        "self_messages": [],
+                    },
+                ]
+            )
+            assert live_probe_llm.json_calls
+            bk_user_prompt = live_probe_llm.json_calls[-1]["user_prompt"]
+            assert "我的现实生活锚点" in bk_user_prompt
+            assert "我脑海里已沉淀的部分观点/审美梗" in bk_user_prompt
+            assert "我（沈知栀）内心 <想>" in bk_user_prompt and "我实际发出 QQ：" in bk_user_prompt
+            assert "我发出语音：风有点凉" in bk_user_prompt and "我非文字回应：[表情包:猫猫探头]" in bk_user_prompt
+            assert "我实际发出 QQ：（保持沉默）" in bk_user_prompt
+            assert "她的现实生活锚点" not in bk_user_prompt and "她脑海里" not in bk_user_prompt
+            assert "防空转自激约束" not in bk_user_prompt and "对方又冷落/回得慢" not in bk_user_prompt
+
+            # Non-force active-chat consolidation (<7d since chronicle update): exercises allow_tier1_update=False
+            # AND verifies chapter_block, chronicle_preview, macro_block, existing_sem, consol_recall_block & world_lines ALL rendered!
+            ran_non_force = await live_probe_mind.consolidate_long_term_memory(now=t_c2, force=False)
+            assert ran_non_force is True
+            consol_user_prompt = live_probe_llm.json_calls[-1]["user_prompt"]
+            assert "为保护慢周期人格稳态" in consol_user_prompt
+            assert "【现有二十岁后成长续篇】" in consol_user_prompt and "大三秋季稳扎稳打" in consol_user_prompt
+            assert "【当前阶段的人生主线与已落定节点】" in consol_user_prompt
+            assert "【已走过的跨月阶段章节记忆】" in consol_user_prompt
+            assert "【我脑海里已沉淀的部分个人看法/梗（同主题可融合升级）】" in consol_user_prompt
+            assert "以往沉淀的个人看法" in consol_user_prompt
+            assert "·大事]" in consol_user_prompt and "·日常]" in consol_user_prompt
+            assert "·causal]" not in consol_user_prompt and "·ambient]" not in consol_user_prompt
+            assert "TESSERA" not in consol_user_prompt and "KV 缓存" not in consol_user_prompt
+            assert "Tier-1" not in consol_user_prompt and "WorldEngine" not in consol_user_prompt
+            assert "旧语义图式" not in consol_user_prompt and "已归档的跨月" not in consol_user_prompt
+
+            # confirm_silence branch: must use 1st-person "我刚才脑海里", NOT 2nd-person "你刚才脑海里"!
+            await live_probe_mind.think(
+                now=t_c2,
+                wakeup_kind="inbound_qq",
+                world_block="宿舍",
+                qq_feed_block="小林：在干嘛",
+                query_hint="在干嘛",
+            )
+            assert len(live_probe_llm.text_calls) >= 2
+            confirm_prompt_used = live_probe_llm.text_calls[1]["user_prompt"]
+            assert "我刚才脑海里" in confirm_prompt_used and "你刚才脑海里" not in confirm_prompt_used
+
+            await live_probe_mind.solitary_reflect(now=t_c2, world_block="宿舍", reason_hint="静静想会儿")
+            sol_call = live_probe_llm.text_calls[-1]
+            assert sol_call["temperature"] <= 0.75
+            assert "TESSERA" not in sol_call["user_prompt"]
+            assert "平淡日子" not in sol_call["user_prompt"]
+            assert "承认自己此刻其实不太想跟人说" not in sol_call["user_prompt"]
+            assert "他肯定也会笑" not in sol_call["user_prompt"]
+            in_prompt = await live_probe_mind._build_sensory_prompt(
+                now_cst=t_c2,
+                wakeup_kind="inbound_qq",
+                world_block="宿舍",
+                qq_feed_block="小林：哈哈",
+                query_hint="哈哈",
+                web_search_result="上海今日晴 15°C",
+            )
+            assert "手机亮了一下，弹出小林刚发来的 QQ 消息" in in_prompt
+            assert "报菜名" not in in_prompt
+            wi_prompt = await live_probe_mind._build_sensory_prompt(
+                now_cst=t_c2,
+                wakeup_kind="world_interaction",
+                world_block="宿舍",
+                qq_feed_block="",
+                query_hint="外卖已送达",
+            )
+            assert "写进 写进" not in wi_prompt and "写进 填" not in wi_prompt
+            assert "自然带过必要背景" not in wi_prompt
+        finally:
+            probe_store.close()
         cold_store = MindV3Store(tmp_path / "cold_probe.sqlite")
         cold_mind = MindCore(cfg, cold_store, MemoryRiver(cfg, cold_store), live_probe_llm)  # type: ignore[arg-type]
         try:
@@ -2094,6 +2256,7 @@ async def test_track_b_wave2_tier0_spine_sensory_weather_tom_van_and_tokenhub_pe
                 query_hint="",
             )
             assert "对方至今尚未发过一条消息" in cold_prompt
+            assert "自然带过必要背景" not in cold_prompt
             assert "室友周祺" not in cold_prompt and "倾倒私事" not in cold_prompt
         finally:
             cold_store.close()

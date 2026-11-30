@@ -1743,7 +1743,7 @@ async def test_anti_self_pollution_gates_consolidation_routine_bookkeep_undercur
                 }
             ]
         )
-        assert "防空转自激约束" in fake_llm.calls[0]["user_prompt"]
+        assert "本批仅为日常独处/生活事件或作息节点" in fake_llm.calls[0]["user_prompt"]
         assert mind.notebook.current_mood == "群里终于把周五定下来了，松一口气"
         assert mind.notebook.relational_feel == "刚认识不久，聊得挺舒服"
         assert mind.notebook.dominant_tide == ""

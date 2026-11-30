@@ -181,7 +181,7 @@ def render_macro_horizon_tier1(horizon: Any) -> str:
     return "【近阶段跨周/跨月人生主线与已落定节点（慢变背景，非当下即时事件）】\n" + "\n".join(out)
 
 
-_CONSOLIDATION_SYSTEM_PROMPT = """这是沈知栀隔一阵回头翻看近阶段生活与记忆时的个人整理（低温、平实、第一人称“我”，防遗忘也防过度解读）。
+_CONSOLIDATION_SYSTEM_PROMPT = """这是我（沈知栀）隔一阵回头翻看近阶段生活与记忆时的个人整理（低温、平实、第一人称“我”，防遗忘也防过度解读）。
 把这一阶段的**全部真实经历（现实生活事件、独处念头、亲友互动、书影见闻、时间阶段变化与 QQ 聊天一视同仁）**放在一起回顾：
 - 单次情绪波动过去就过去了；**跨天反复碰到的事、或者明显打破我原本预期的反差经历**，才会真正留下来，慢慢改变我的看法、习惯、安全感与当下想做的事，过期的鸡毛蒜皮自然翻篇。
 
@@ -287,7 +287,7 @@ _PLAIN_TAGS_FORMAT_TEMPLATE = """【眼前的手机与这里怎么用】
   - [联网查] 想在手机上查的公开信息关键词（查完递回给我再看）
   - [拍一拍] 是
   - [撤回上一条] 是
-  - [等对方说完] 是（觉得对方还没打完字，先等等）
+  - [等对方说完] 是（觉得对方还没打完字，先安静等等，不写 <说>）
   - [过会儿回来] 分钟数｜过会儿想回来找他聊的事
   - [十几秒补一句] 秒数(10~45)｜紧接着补发的一句
   - [几秒后接着说] 秒数(8~30)｜刚先发出一句后，脑子里顺着往下想打算几秒后接着说的念头
@@ -301,7 +301,7 @@ _PLAIN_TAGS_FORMAT_TEMPLATE = """【眼前的手机与这里怎么用】
 发给他的话
 </说>"""
 
-_BOOKKEEPER_SYSTEM_PROMPT = """这是沈知栀脑海里的随手生活手账整理（输出严格 JSON、事实零虚构）。
+_BOOKKEEPER_SYSTEM_PROMPT = """这是我（沈知栀）脑海里的随手生活手账整理（输出严格 JSON、事实零虚构）。
 请把刚刚经历过的 1~4 轮真实生活、独处或 QQ 对话（含对方原话、未发出的第一人称 <想>、以及实际发出的 QQ 消息/语音），按我自己平时随手记笔记的第一人称“我”平实大白话沉淀进下面字段，不改写台词。
 
 【记录原则（一视同仁对待所有人与事，一切服从当下具体经历）】
@@ -314,12 +314,12 @@ _BOOKKEEPER_SYSTEM_PROMPT = """这是沈知栀脑海里的随手生活手账整�
 只输出严格 JSON 对象（无变化的字段填 null）：
 {
   "notebook_update": {
-    "current_mood": "如情绪心境有明确变化，用一句极简第一人称原生情绪底色更新（<=24字），⚠️只写原生情绪本身，不附带因果剖析、不复述聊天桥段、不把静态身体酸痛抄进心境，否则 null",
+    "current_mood": "只要本批互动里我的当下情绪、兴致、松弛度或困意和当前手账记录不同，就用一句极简第一人称原生情绪短语更新此刻情绪底色（<=24字，只写情绪感受本身，不写因果剖析或聊天复述）；确实毫无变化才填 null",
     "relational_feel": "仅当对 QQ 私聊里这位朋友本人的真实感受/距离有明确变化时更新（绝不填对室友/朋友的感受）；用平实坦白的第一人称“我”大白话记录（包含真实的喜欢、发慌、或反复冷落轻慢攒下的介意与委屈——不被一句敷衍抹平；若近期一直稳定真诚或认真修复，就实打实写信任与踏实，不硬塞多余戒备），无变化填 null",
     "dominant_tide": "【浮出水面的主导心潮】只有当某种情绪经过现实大波动、多轮互动或漫长等待已经占满此刻心头并明显牵动状态时，才用一句平实直白的第一人称“我”大白话写出（<=160字），包含压不住的欢喜雀跃/深沉想念、放软试探后的发慌、现实重压下的发闷或一再被敷衍后的委屈火气。⚠️只写情绪本身，严禁写成锁死沉默的指令或抽离分析；平时普通闲聊务必填 null；若此前的主导心潮已宣泄、修复或自然退潮，填 \"\"（空字符串）清空。",
     "new_concrete_anchor": "如有值得跨天记住的新事实/对方近况/明确约定时间/重要现实变动，用一句第一人称“我”的具体平实中文（或短数组）记下；⚠️不把刚刚闲聊里随口讲的一句小玩笑、夸张桥段或单方面猜测写进锚点，否则 null",
     "add_lingering_thought": "如有没翻篇的挂念/心结/委屈/不安/好奇（结合 <想> 里的真实念头）用第一人称简短记一句（<=60字）；⚠️若当前已有同一件事或同一类反复模式的心事，务必用 resolved_thought_keyword 清掉旧句并合并升级为更完整的一句，不要反复堆叠近义重复句；无变化填 null",
-    "resolved_thought_keyword": "如有旧挂念已真正解开、对应截止/日程时间已过去、获得真诚交代与持续兑现、或要合并升级旧重复句时填关键词（或关键词数组）清除（不因敷衍糊弄轻易清掉未解心结），否则 null",
+    "resolved_thought_keyword": "如有旧挂念在本批聊天或近 24 小时现实进展里已办妥/交掉/翻篇、对应截止或日程时间已过去、获得真诚交代与持续兑现、或要合并升级旧重复句时，务必填对应关键词（或关键词数组）清除（不因敷衍糊弄轻易清掉未解心结），否则 null",
     "update_counterpart_thread": "仅当他在本批聊天中提到了正在经历、尚未落地的具体处境、压力、家里事、重要计划或明显情绪时，用自然简短的一句中文记下（<=80字，纯记忆事实，不写回访指令）；无则 null",
     "resolved_counterpart_keyword": "如他之前提过的某件未落地处境已经解决或翻篇，填关键词清除，否则 null",
     "add_idioculture": "仅当双方互动里真正来回接住、或者多次重复出现的专属默契/称呼/共同白日梦才记一句（⚠️不把单方面随口损过一次或刚提过一次的词立刻写成固定称呼/老梗），否则 null",
@@ -331,10 +331,10 @@ _BOOKKEEPER_SYSTEM_PROMPT = """这是沈知栀脑海里的随手生活手账整�
     "correct_fact": "如他更正或更新了某件旧事实（如搬家/改时间/改偏好），填 {\"old_keyword\": \"旧关键词\", \"new_text\": \"更新后的事实\"}，否则 null"
   },
   "affect_delta": "仅当本批经历明显牵动此刻生理/情绪底噪（无论烦躁受挫、委屈紧张、还是惊喜开心）时填 {\"valence\": -0.45~0.45, \"arousal\": 0.0~0.50}；普通平淡交互务必填 null",
-  "life_intention": "仅当本批最后一条交互明确隐含接下来要做的现实行动/回身边人且尚未执行时填一句简短中文，否则 null",
+  "life_intention": "若本批交互（含 <想> 或实际发出的话）里明确表达了我接下来要去做或已经动身的现实行动/回身边人（无论出现在哪一句），且截至本批结束仍待去做或正在途中，填一句简短中文，否则 null",
   "aftermath_seconds": "仅在极少数刚发冲了、说重了后悔，或情绪极高涨/话没说完几十秒后可能撤回或忍不住追发几句的瞬间才填 25~95 的整数；普通闲聊和常规拌嘴务必填 null",
   "afterglow": "仅当这段互动结束后心里仍留着明显没落地的余波（例如：刚收到心意/外卖/转账但对方随后安静没说话、刚才话说冲了隐约觉得有点过分、热聊悬在半空、或心里还挂着没问出口的在意）时填 {\"wait_minutes\": 8~140 的整数, \"thought\": \"一句简短第一人称未落地念头（<=50字）\", \"stage\": 1或2}（近程 8~25 分钟填 stage=1；中程 55~140 分钟如忙完/喝完奶茶后回过味来填 stage=2）；平时普通收尾或已平静翻篇务必填 null",
-  "picked_up_slang": "【单向活词采集，只看对方原话】仅当本批【对方原话】里出现自然鲜活、符合当代年轻人口语的词/小表达时填 {\"term\": \"词(2~12字)\", \"vibe\": \"极简语感(<=16字)\"}；绝大多数回合或对方无新发言时填 null",
+  "picked_up_slang": "【单向活词采集，只看他的原话】仅当本批中他发来的原话里出现自然鲜活、符合当代年轻人口语的词/小表达时填 {\"term\": \"词(2~12字)\", \"vibe\": \"极简语感(<=16字)\"}；绝大多数回合或他无新发言时填 null",
   "semantic_takeaway": "【随手留下的个人看法/梗】若本批互动/经历里碰撞出一个值得长期留在脑子里的幽默角度、书影看法、生活视角或双方一起想明白的新共识（不带具体日期，平实口语不端金句，绝非普通聊天流水账），填 {\"takeaway\": \"不带日期的一句看法或梗(<=110字)\", \"origin_hint\": \"极简自然来源(<=30字，用日常口语和对方称呼/“他”，不带日期前缀，可空)\", \"replaces\": \"若更新或推翻了已有旧看法填旧看法关键词(可空)\", \"shared_with_user\": false}（**仅当该看法确系本批与他在聊天里真说出口并一起想明白的共识时 `shared_with_user` 才填 true；只是 <想> 里的私下领悟或本轮未回复时必填 false**）；绝大多数平淡回合填 null"
 }"""
 
@@ -3223,7 +3223,7 @@ class MindCore:
                 # genuinely intended silence (`[不回]`) or accidentally dropped `<说>...</说>`.
                 confirm_prompt = (
                     f"{prompt}\n\n"
-                    f"（确认：你刚才脑海里刚闪过「{action.inner_thought[:140]}」就停住了，没写 <说> 也没写 [不回]。"
+                    f"（确认：我刚才脑海里刚闪过「{action.inner_thought[:140]}」就停住了，没写 <说> 也没写 [不回]。"
                     "如果此刻确实决定不回复，直接写 [不回]；如果本来要回复，把气泡包在 <说>...</说> 里发出来。）"
                 )
                 confirm_kw: dict[str, Any] = (
@@ -3342,11 +3342,11 @@ class MindCore:
                     label = "触发事件"
                 lines.append(f"- {label}：{u_txt[:280]}")
             if inner:
-                lines.append(f"- 沈知栀真实内心 <想>：{inner[:360]}")
+                lines.append(f"- 我（沈知栀）内心 <想>：{inner[:360]}")
             if self_msgs:
-                lines.append(f"- 沈知栀实际发出 QQ：{' / '.join(self_msgs)[:280]}")
+                lines.append(f"- 我实际发出 QQ：{' / '.join(self_msgs)[:280]}")
             if v_txt:
-                lines.append(f"- 沈知栀发出语音：{v_txt[:200]}")
+                lines.append(f"- 我发出语音：{v_txt[:200]}")
             nonverbal_bits: list[str] = []
             if t.get("sticker"):
                 nonverbal_bits.append(f"[表情包:{t['sticker']}]")
@@ -3357,9 +3357,9 @@ class MindCore:
             if t.get("photo_scene"):
                 nonverbal_bits.append(f"[发了照片:{str(t['photo_scene'])[:40]}]")
             if nonverbal_bits:
-                lines.append(f"- 沈知栀非文字回应：{' '.join(nonverbal_bits)}")
+                lines.append(f"- 我非文字回应：{' '.join(nonverbal_bits)}")
             if not self_msgs and not v_txt and not nonverbal_bits:
-                lines.append("- 沈知栀实际发出 QQ：（保持沉默）")
+                lines.append("- 我实际发出 QQ：（保持沉默）")
             turn_blocks.append("\n".join(lines))
 
         texture_cue = self._measure_multiweek_interaction_texture(now_cst=now_cst)
@@ -3394,9 +3394,9 @@ class MindCore:
         )
         routine_life_only = (not has_inbound) and (not has_relational_wake)
         life_only_guard = (
-            "\n（⚠️防空转自激约束：本批仅为日常独处/生活事件或作息节点，期间对方并无新发言；"
-            "请只如实记录她的现实生活锚点、当下心情与生活暗流（已尘埃落定的旧暗流可用 resolved_undercurrent_keyword 清除），"
-            "切勿把同一段尚未结束的静默反复叠加写成“对方又冷落/回得慢”的新怨念，也不要重复改写 relational_feel 或 dominant_tide，afterglow 填 null。）"
+            "\n（本批仅为日常独处/生活事件或作息节点，期间他并无新发言；"
+            "请只如实记录我的现实生活锚点、当下心情与生活暗流（已尘埃落定的旧暗流可用 resolved_undercurrent_keyword 清除），"
+            "relational_feel、dominant_tide 与 afterglow 填 null。）"
             if routine_life_only
             else ""
         )
@@ -3412,7 +3412,7 @@ class MindCore:
             bk_bodies = [b for b in bk_bodies if b]
             if bk_bodies:
                 sem_bk_section = (
-                    "\n\n【她脑海里已沉淀的部分观点/审美梗（若本批聊天撞上同主题并有升级，可在 semantic_takeaway 写新版融合）】\n"
+                    "\n\n【我脑海里已沉淀的部分观点/审美梗（若本批聊天撞上同主题并有升级，可在 semantic_takeaway 写新版融合）】\n"
                     + "\n".join(f"- {b}" for b in bk_bodies)
                 )
         world_ev_section = ""
@@ -3746,7 +3746,7 @@ class MindCore:
             key=lambda e: e.occurred_at,
         )
         world_lines = "\n".join(
-            f"[{ev.occurred_at.astimezone(SHANGHAI_TZ).strftime('%m-%d %H:%M')}·{ev.causal_weight}] {ev.summary[:140]}"
+            f"[{ev.occurred_at.astimezone(SHANGHAI_TZ).strftime('%m-%d %H:%M')}·{'大事' if ev.causal_weight == 'causal' else '日常'}] {ev.summary[:140]}"
             for ev in selected_world_evs
         )
         sol_lines = "\n".join(
@@ -3784,7 +3784,7 @@ class MindCore:
                 if str(ms).strip():
                     macro_lines.append(f"- [已落定] {str(ms).strip()[:96]}")
         macro_block = (
-            "\n\n【当前宏观人生主线与已落定里程碑（WorldEngine 同步）】\n" + "\n".join(macro_lines)
+            "\n\n【当前阶段的人生主线与已落定节点】\n" + "\n".join(macro_lines)
             if macro_lines
             else ""
         )
@@ -3827,7 +3827,7 @@ class MindCore:
             except Exception:
                 consol_recalled = []
         consol_recall_block = (
-            "\n\n【本阶段经历自然牵动出的过往记忆与旧语义图式（供跨期对比与融合升级）】\n"
+            "\n\n【本阶段经历自然牵动出的过往记忆与以往沉淀的个人看法（供跨期对比与融合升级）】\n"
             + "\n".join(f"- {r}" for r in consol_recalled[:6])
             if consol_recalled
             else ""
@@ -3841,20 +3841,20 @@ class MindCore:
             else []
         )
         chapter_block = (
-            "\n\n【已归档的跨月阶段章节记忆】\n" + "\n".join(f"- {c}" for c in existing_chapters)
+            "\n\n【已走过的跨月阶段章节记忆】\n" + "\n".join(f"- {c}" for c in existing_chapters)
             if existing_chapters
             else ""
         )
         tier1_policy_line = (
             "本轮已达慢周期（>=7天）或跨日历/传记节点，**允许更新 `evolving_chronicle`**（若确有跨周稳态变化请输出保留完整列表，未变字段填 null）。"
             if allow_tier1_update
-            else "⚠️本轮为高频对话常规整理（距上次 Tier-1 更新未满 7 天且无日历阶段跃迁），为保护慢周期人格稳态与 KV 缓存，**`evolving_chronicle` 必须填 null**！"
+            else "⚠️本轮为高频对话常规整理（距上次成长续篇更新未满 7 天且无日历阶段跃迁），为保护慢周期人格稳态，**`evolving_chronicle` 必须填 null**！"
         )
         prompt = (
             f"当前时间：{now_cst.strftime('%Y-%m-%d %H:%M')}｜年龄与日历阶段：{bio_now['age']} 岁 · {cur_bio_stage}"
             + (f"（上一整理阶段：{effective_prev_stage}）" if effective_prev_stage else "")
             + f"\n{tier1_policy_line}"
-            + f"\n\n【现有 Tier-1 二十岁后成长续篇】\n{chronicle_preview or '- 暂无（首次编织）'}"
+            + f"\n\n【现有二十岁后成长续篇】\n{chronicle_preview or '- 暂无（首次编织）'}"
             + macro_block
             + "\n\n【现有长期稳定画像 stable_portrait】\n"
             + ("\n".join(f"- {x}" for x in self.notebook.stable_portrait) or "- 暂无")
@@ -3872,7 +3872,7 @@ class MindCore:
             + f"\n\n【当前关系感受】\n{self.notebook.relational_feel}"
             + chapter_block
             + (
-                "\n\n【脑海里已有语义语料/观点（同主题可融合升级）】\n"
+                "\n\n【我脑海里已沉淀的部分个人看法/梗（同主题可融合升级）】\n"
                 + "\n".join(f"- {s}" for s in existing_sem)
                 if existing_sem
                 else ""
