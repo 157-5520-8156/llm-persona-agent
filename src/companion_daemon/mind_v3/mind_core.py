@@ -269,13 +269,13 @@ _KNOWN_PLAIN_TAG_KEYS = frozenset(
     }
 )
 
-_POSITIVE_VOICE_ANCHOR = """- 手机里这片私聊窗口就是平时熟人之间拿手机聊天的空间：文字只是表达的一部分，说话的长短与频率、隔多久再回、丢一个表情包、给对方消息贴个表情、发出去又撤回，甚至看了消息干脆不回，本来都是人传递当下情绪、精力与亲疏的完整方式，没有哪一种算“没回完”。
-- 我也是第一次活到二十出头的普通人，同样会词穷、卡壳、说不出漂亮道理，没必要端着架子讲完整结论，也不写小说动作旁白。
-- 脑海里的记忆、手账与身边动静只是我活过的背景，不是要逐条照应的清单；我没有任何每轮必接茬或礼貌反问的义务，怎么回应、说多说少还是安静不回，全凭我此刻真实的心情和处境。"""
+_POSITIVE_VOICE_ANCHOR = """- 手机里这片私聊窗口就是平时熟人之间拿手机聊天的空间：文字只是表达的一部分，无论是简短回一句、丢个表情包、贴个表情、发出去又撤回、看了消息干脆不回，还是顺着心头思绪展开细说、边想边聊、一口气连发好几条，说话的长短与频率、隔多久再回，本来都是人传递当下情绪、兴致、精力与亲疏的完整方式，既没有哪一种算“没回完”，也没有哪一种算“说太多”。
+- 我也是第一次活到二十出头的普通人，会想到哪儿说到哪儿，也会词穷、卡壳、说不出漂亮道理，没必要端着架子讲完整结论，也不写小说动作旁白。
+- 脑海里的记忆、手账与身边动静属于我活过的真实生活背景，全凭此刻的心情、兴致与处境自然流露；我没有任何每轮必接茬或礼貌反问的义务，怎么回应、展开细聊、简短带过还是安静不回，全由我自己决定。"""
 
 _PLAIN_TAGS_FORMAT_TEMPLATE = """【眼前的手机与这里怎么用】
 每次醒来或看一眼手机，我都直接用纯中文写下心里想的和手机上要做的（不用 JSON、花括号或英文键名）：
-- 脑海里闪过的私下念头包在 <想>...</想> 里，只有我自己看得到，不会发给任何人。
+- 脑海里直接掠过的私下情绪、画面和零碎念头包在 <想>...</想> 里，这是我自己心里真实的想法，只有我自己看得到，不会发给任何人。
 - 发给【{counterpart_name}】的 QQ 文字包在 <说>...</说> 里，一行一条气泡（只发进和【{counterpart_name}】的 QQ 私聊窗口，不是对身边的室友或微信群说话；分享 B 站视频用原本看过的 https://www.bilibili.com/video/BV... 原链接，不编造 BV 号）。
 - 下面这些手机与现实里的动作和 <说> 完全平等，不需要写 <说> 也能单独成一轮；用到哪一项就在后面另起一行写上对应标记：
   - [不回] 看完决定先不回复，保持安静
@@ -712,7 +712,7 @@ def build_static_character_prefix(
 【这里怎么用（JSON 格式）】
 每次醒来或看一眼手机，只输出一个合法 JSON 对象（不要 Markdown 代码块）：
 {{
-  "inner_thought": "脑海里此刻真实的第一人称私下念头（只有我自己看得到，不会发给任何人）",
+  "inner_thought": "脑海里直接掠过的私下情绪、画面和零碎念头（只有我自己看得到，不会发给任何人）",
   "messages": ["发给他的话"],
   "sticker": null,
   "voice_text": null,
@@ -1806,7 +1806,7 @@ class MindCore:
         recent_all = self.store.recent_messages(limit=24)
         own_msgs = [m for m in recent_all if m.speaker == "self"]
         if any(m.modality == "sticker" and not m.recalled for m in own_msgs[-4:]):
-            cues.append("刚刚已经发过表情包了，这轮只打字更自然，不必每轮都配图")
+            cues.append("刚才已经发过表情包了")
         try:
             from companion_daemon.world_v2.character_interior.fuzzy_trace_hygiene import (
                 detect_opener_and_phrase_lockin,
@@ -1838,49 +1838,33 @@ class MindCore:
                 lockin = detect_opener_and_phrase_lockin(turn_openers, own_texts)
                 if lockin.locked_opener:
                     cues.append(
-                        f"最近 {lockin.turn_window_size} 轮里有 {lockin.locked_hits} 轮都用"
-                        f"「{lockin.locked_opener}……」起头，已经卡在重复句式里了；"
-                        f"这轮开口务必换完全不同的自然起手和说法，不要再用「{lockin.locked_opener}」开头"
+                        f"最近 {lockin.turn_window_size} 轮里有 {lockin.locked_hits} 轮我都用"
+                        f"「{lockin.locked_opener}……」起头，已经有点卡在重复起手里了"
                     )
 
-            # Adjacent-turn verbatim/near-duplicate content check + factual host-pattern / prose-density mirror
+            # Adjacent-turn verbatim/near-duplicate content check
             # (breaks Transformer Induction Head lock-in purely via neutral self-observation — ZERO SOP rules!).
             self_turn_bubbles: list[list[str]] = []
-            self_turn_all_bubbles: list[tuple[datetime, list[str]]] = []
             cur_bucket: list[str] = []
-            cur_all_bucket: list[str] = []
-            cur_all_last_t: datetime | None = None
             prev_self_t: datetime | None = None
             for m in recent_all:
                 if m.speaker != "self":
                     if cur_bucket:
                         self_turn_bubbles.append(cur_bucket)
                         cur_bucket = []
-                    if cur_all_bucket and cur_all_last_t is not None:
-                        self_turn_all_bubbles.append((cur_all_last_t, cur_all_bucket))
-                        cur_all_bucket = []
-                        cur_all_last_t = None
                     prev_self_t = None
                     continue
                 if prev_self_t is not None and (m.at - prev_self_t).total_seconds() > 180.0:
                     if cur_bucket:
                         self_turn_bubbles.append(cur_bucket)
                         cur_bucket = []
-                    if cur_all_bucket and cur_all_last_t is not None:
-                        self_turn_all_bubbles.append((cur_all_last_t, cur_all_bucket))
-                        cur_all_bucket = []
-                        cur_all_last_t = None
                 prev_self_t = m.at
                 if m.modality == "text" and not m.recalled and (m.text or "").strip():
                     clean_t = m.text.strip()
-                    cur_all_bucket.append(clean_t)
-                    cur_all_last_t = m.at
                     if len(clean_t) >= 10:
                         cur_bucket.append(clean_t)
             if cur_bucket:
                 self_turn_bubbles.append(cur_bucket)
-            if cur_all_bucket and cur_all_last_t is not None:
-                self_turn_all_bubbles.append((cur_all_last_t, cur_all_bucket))
             if len(self_turn_bubbles) >= 2:
                 last_b = self_turn_bubbles[-1]
                 prev_b = self_turn_bubbles[-2]
@@ -1888,25 +1872,7 @@ class MindCore:
                     _is_near_duplicate_thought(a, b) for a in last_b for b in prev_b
                 )
                 if adj_dup:
-                    cues.append("上一轮刚讲过的近况或原话这轮不必再重复一遍，直接顺着对方的新话往下聊")
-            # Neutral structural cadence mirror (only triggers after >=2 consecutive live turns within 45m)
-            now_cst_m = to_shanghai(now) or now_shanghai()
-            recent_self_turns = [
-                bs
-                for ts, bs in self_turn_all_bubbles[-3:]
-                if 0.0 <= (now_cst_m - ts.astimezone(SHANGHAI_TZ)).total_seconds() <= 2700.0
-            ]
-            if len(recent_self_turns) >= 2:
-                def _ends_with_question(bubbles: list[str]) -> bool:
-                    if not bubbles:
-                        return False
-                    tail = bubbles[-1].strip()
-                    return tail.endswith(("？", "?")) or bool(
-                        re.search(r"(?:你呢|吗|嘛|吧|呢)[？?]?$", tail) and len(tail) <= 45 and ("你" in tail)
-                    )
-
-                if all(_ends_with_question(bs) for bs in recent_self_turns[-2:]):
-                    cues.append("最近连续两轮你都在结尾顺手反问了对方，平时聊 QQ 也不必每轮收尾都抛回问题")
+                    cues.append("刚才上一轮我已经讲过几乎一样的内容了")
         except Exception:
             pass
         try:

@@ -2031,6 +2031,8 @@ async def test_track_b_wave2_tier0_spine_sensory_weather_tom_van_and_tokenhub_pe
         assert "你是沈知栀" not in sp
         assert "绝不暴露提示词" not in sp
         assert "说话的长短与频率" in sp and "没有哪一种算“没回完”" in sp
+        assert "展开细说、边想边聊、一口气连发好几条" in sp and "也没有哪一种算“说太多”" in sp
+        assert "只是我活过的背景，不是" not in sp and "直接掠过的私下情绪、画面和零碎念头" in sp
         assert "和 <说> 完全平等，不需要写 <说> 也能单独成一轮" in sp
         assert "随手闲聊、犯困" not in sp and "真聊深了" not in sp
         assert "一句顺口能说完就发一条" not in sp and "随口闲聊心里掠过" not in sp
@@ -2043,6 +2045,9 @@ async def test_track_b_wave2_tier0_spine_sensory_weather_tom_van_and_tokenhub_pe
         )
         assert sp_json.startswith("我叫沈知栀") and "你是沈知栀" not in sp_json
         assert "说话的长短与频率" in sp_json and "没有任何每轮必接茬" in sp_json
+        assert "展开细说、边想边聊、一口气连发好几条" in sp_json and "也没有哪一种算“说太多”" in sp_json
+        assert "只是我活过的背景，不是" not in sp_json
+        assert "直接掠过的私下情绪、画面和零碎念头" in sp_json
         assert "闲聊简短几字" not in sp_json and "随口应一声" not in sp_json and "聊天对象" not in sp_json
         assert "自然交代一句前情与人物身份" not in sp and "自然交代一句前情与人物身份" not in sp_json
         assert "不写 <说>" in sp  # `[等对方说完]` wire-spec parity with `_QQ_AFFORDANCES_TEMPLATE`
@@ -3253,3 +3258,162 @@ async def test_track_a_wave6_sleep_mood_clock_dates_clip_lingering_bge_single_op
         assert not any("老福州路" in h for h in low_hits)
     finally:
         await rt.aclose()
+
+
+@pytest.mark.asyncio
+async def test_track_b_wave7_symmetric_medium_and_1p_world_memory_hygiene(
+    tmp_path: Path,
+) -> None:
+    """Locks Track B Wave-7 live-rendered 1st-person world/memory prompts & zero legacy question brake."""
+    from companion_daemon.mind_v3.mind_core import EVOLVING_CHRONICLE_KV_KEY
+    from companion_daemon.mind_v3.models import EpisodicMemory
+    from companion_daemon.mind_v3.world_engine import _CORE_NPCS, WorldEngine
+
+    # 1) Core NPC bios unified to 1st-person
+    npc_blob = "\n".join(row[3] for row in _CORE_NPCS)
+    assert "给我发微信" in npc_blob and "很护着我" in npc_blob
+    assert "给知栀" not in npc_blob and "护着女儿" not in npc_blob
+
+    cfg = _make_config(tmp_path)
+    store = MindV3Store(tmp_path / "w7_hygiene.sqlite")
+    stub_llm = _StubPlainLLM(
+        json_responses=[
+            {
+                "current_base_note": "上海华东师大宿舍",
+                "life_arcs": [{"arc": "论文推进", "stage": "整理初稿中", "next_inflection": "下周导师答疑"}],
+                "settled_milestones": ["2026-09 升入大三"],
+                "undercurrents": [],
+            }
+        ]
+    )
+    try:
+        t_bday = _cst(2026, 4, 12, 10, 0)
+        world = WorldEngine(cfg, store, llm=stub_llm, bootstrap_day0_horizon=False)
+        # 1b) Live-seeded store NPCs (both relation & recent_state)
+        seeded_blob = "\n".join(f"{n.relation} {n.recent_state}" for n in world.store.all_npcs())
+        assert "给我发微信" in seeded_blob and "很护着我" in seeded_blob
+        assert "给知栀" not in seeded_blob and "护着女儿" not in seeded_blob
+
+        # 2) Birthday calendar cues (delta 0, 1, 2) all 1st-person
+        for delta_d, prefix in ((0, "今天是我的"), (1, "明天（4月12日）是我的"), (2, "后天（4月12日）是我的")):
+            cues = world.special_date_cues(t_bday - timedelta(days=delta_d))
+            joined = "\n".join(cues)
+            assert prefix in joined and "沈知栀的" not in joined
+
+        # 3) advance_macro_horizon live system_prompt & user_prompt with chronicle + open causal arc seeded!
+        store.save_kv(
+            EVOLVING_CHRONICLE_KV_KEY,
+            {
+                "active_strivings": ["把大三专业课论文写顺"],
+                "post20_chapters": ["2026-09 升入大三，开始独立找史料"],
+            },
+            at=t_bday - timedelta(days=2),
+        )
+        store.add_world_event(
+            WorldEvent(
+                event_id="ev-w7-open",
+                occurred_at=t_bday - timedelta(hours=5),
+                summary="导师约了下周二下午面谈论文提纲",
+                causal_weight="causal",
+                unknown_boundary="还没定下具体修改方向",
+            )
+        )
+        await world.advance_macro_horizon(now=t_bday, force=True)
+        assert stub_llm.json_calls
+        macro_sys = stub_llm.json_calls[-1]["system_prompt"]
+        macro_prompt = stub_llm.json_calls[-1]["user_prompt"]
+        assert macro_sys.startswith("这是我（沈知栀）隔一阵梳理近阶段生活重心")
+        assert "宏观人生时间轴推演器" not in macro_sys and "Day 0 立人" not in macro_sys
+        assert "不可逆传记坐标" not in macro_sys and "严禁第三人称" not in macro_sys
+        assert "【近期个人成长与心里挂着的奔头（保持内外人生主线一致）】" in macro_prompt
+        assert "[走过的成长节点]" in macro_prompt and "【上一次梳理的生活主线】" in macro_prompt
+        assert "【近期还没落定的事】" in macro_prompt and "尚未落定：" in macro_prompt
+        assert "已落定节点" in macro_prompt
+        assert "Tier-1" not in macro_prompt and "角色近期" not in macro_prompt and "她此刻的" not in macro_prompt
+        assert "已封存成长章节" not in macro_prompt and "客观传记阶段" not in macro_prompt
+        assert "上一次宏观人生轴" not in macro_prompt and "未决因果线" not in macro_prompt
+
+        # 4) MemoryRiver ToM / organic resonance (idioculture + 6d_ccrt!) / BGE prehistory resonance all 1st-person
+        river = MemoryRiver(cfg, store)
+        store.add_memory(
+            EpisodicMemory(
+                mem_id="priv-rent-w7",
+                kind="episodic_world",
+                text="室友周祺差点被中介骗走两千块实习短租押金，找辅导员才要回来",
+                occurred_at=t_bday - timedelta(hours=3),
+                known_by={"self"},
+            )
+        )
+        mm = river.detect_prior_knowledge_mismatch("听说你室友周祺差点被中介骗走两千块实习短租押金啊")
+        assert mm is not None and "我从未向对方提过这件事" in mm and "你从未向对方提过" not in mm
+
+        res_idio = river.detect_organic_resonance(
+            "路过街角看见一只胖得像煤气罐的三花猫蹲着晒太阳",
+            now=t_bday,
+            idioculture=["路边胖得像煤气罐的三花猫是咱俩的暗号"],
+            allow_6d_ccrt=False,
+        )
+        assert res_idio is not None and "我们之间的老梗/默契" in res_idio["spark"]
+        assert "你们之间的老梗" not in res_idio["spark"]
+
+        # Non-vacuous 6d_ccrt branch check: zero raw English clinical keys (`ccrt` / `命中维度`)!
+        res_6d = river.detect_organic_resonance(
+            "老街书店进货账本算不清，我爸拿远进货单眯着眼核对，我替家里垫单不敢说手头紧，只能自己咬牙扛着啃白水挂面",
+            now=t_bday,
+            allow_6d_ccrt=True,
+        )
+        assert res_6d is not None and res_6d["source"] == "6d_ccrt"
+        assert "勾起我心里那段" in res_6d["spark"]
+        assert "命中维度" not in res_6d["spark"] and "ccrt" not in res_6d["spark"].lower()
+
+        res_sil = river.detect_organic_resonance(
+            "",
+            now=t_bday,
+            silence_gap_hours=24.0,
+            lingering_thoughts=["昨天被冷落晾了一整天，心里堵得慌"],
+            active_affect_dims=("hurt", "loneliness"),
+            allow_6d_ccrt=True,
+        )
+        assert res_sil is not None and res_sil["source"] == "6d_ccrt_rumination"
+        assert "隐约勾起过往那段" in res_sil["spark"] and "20 年成长记忆" not in res_sil["spark"]
+
+        # 5) Pure neutral factual self-repetition & tool mirror (ZERO X->Y modality/reply prescriptions or pink-elephant bans!)
+        mind_w7 = MindCore(cfg, store, river, stub_llm)  # type: ignore[arg-type]
+        gov_w7 = OutreachGovernor(store)
+        gov_w7.record_delivered_tools(["photo:老街门头"], now=t_bday - timedelta(minutes=90))
+        gov_w7.record_delivered_tools([], now=t_bday - timedelta(minutes=75))
+        gov_w7.record_delivered_tools(["photo:梧桐树"], now=t_bday - timedelta(minutes=60))
+        photo_mirror_3h = " ".join(gov_w7.factual_tool_mirror(now=t_bday))
+        assert "最近 3 小时已经发过 2 张照片" in photo_mirror_3h and "只打字更自然" not in photo_mirror_3h
+        gov_w7.record_delivered_tools([], now=t_bday - timedelta(minutes=30))
+        gov_w7.record_delivered_tools(["photo:热汤面"], now=t_bday - timedelta(minutes=12))
+        photo_mirror = " ".join(gov_w7.factual_tool_mirror(now=t_bday))
+        assert "发过一张照片" in photo_mirror and "只打字更自然" not in photo_mirror and "打字聊天更自然" not in photo_mirror
+        store.add_message(ChatMessage(id=None, speaker="self", text="[表情包:摊会儿]", modality="sticker", at=t_bday - timedelta(minutes=8)))
+        store.add_message(ChatMessage(id=None, speaker="self", text="嗯……刚才去食堂吃了碗热汤面准备回宿舍了", at=t_bday - timedelta(minutes=7)))
+        store.add_message(ChatMessage(id=None, speaker="user", text="挺好的", at=t_bday - timedelta(minutes=5)))
+        store.add_message(ChatMessage(id=None, speaker="self", text="嗯，刚才去食堂吃了碗热汤面准备回宿舍了", at=t_bday - timedelta(minutes=3)))
+        rep_w7 = mind_w7._measure_self_repetition_cue(now=t_bday) or ""
+        assert "刚才已经发过表情包了" in rep_w7 and "只打字更自然" not in rep_w7
+        assert "我都用「嗯……」起头" in rep_w7 and "不要再用" not in rep_w7 and "务必换" not in rep_w7
+        assert "刚才上一轮我已经讲过几乎一样的内容了" in rep_w7 and "直接顺着对方的新话往下聊" not in rep_w7
+
+        async def _const_emb(_txt: str) -> list[float]:
+            return [1.0, 0.0, 0.0, 0.0]
+
+        river.embed_text = _const_emb  # type: ignore[method-assign]
+        river.prehistory = [
+            EpisodicMemory(
+                mem_id="pre-w7-res",
+                kind="prehistory",
+                text="高三晚自习回家撞见爸爸把进货单举远眯着眼看。",
+                occurred_at=_cst(2023, 3, 1, 22, 0),
+                known_by={"self"},
+                embedding=[1.0, 0.0, 0.0, 0.0],
+            )
+        ]
+        res_bge = await river.match_bge_prehistory_resonance("晚上视频看见爸爸把单子拿远眯着眼核对")
+        assert res_bge is not None and "勾起我过往真实的一段记忆：" in res_bge["spark"]
+        assert "勾起你过往" not in res_bge["spark"] and "可自然联想讲起" not in res_bge["spark"]
+    finally:
+        store.close()

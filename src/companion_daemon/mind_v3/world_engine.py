@@ -47,13 +47,13 @@ _CORE_NPCS: tuple[tuple[str, str, str, str], ...] = (
         "npc:mother-shen",
         "沈岚",
         "妈妈（在嘉兴老街经营小书店，平时爱跳社区舞）",
-        "最近书店里新书陆续到货、晚上照常和朋友约练舞，平时偶尔会给知栀发微信或寄点吃的",
+        "最近书店里新书陆续到货、晚上照常和朋友约练舞，平时偶尔会给我发微信或寄点吃的",
     ),
     (
         "npc:father-shen",
         "爸爸",
         "爸爸（和妈妈沈岚一起打理嘉兴老街小书店）",
-        "平时话不多但很护着女儿，最近在书店里理书架、进货搬书",
+        "平时话不多但很护着我，最近在书店里理书架、进货搬书",
     ),
     (
         "npc:roommate-zhouqi",
@@ -360,23 +360,23 @@ def compute_biographical_stage(local: datetime) -> dict[str, Any]:
     }
 
 
-_MACRO_HORIZON_SYSTEM_PROMPT = """你是沈知栀（Celia Shen）的宏观人生时间轴推演器（慢周期外部命运作者，零说教、克制真实）。
-你在首次初始化（Day 0 立人）以及之后每 10~14 天或跨人生阶段（开学、期末周、寒假回嘉兴老街书店、春季返校、实习、毕业等）运行一次，负责确保她从第一天起就是一个带着连续生活重心与未竟心事往前走的活人，绝不停留在零散碎段子里。
+_MACRO_HORIZON_SYSTEM_PROMPT = """这是我（沈知栀）隔一阵梳理近阶段生活重心、长期主线与水下心事的个人笔记（克制、平实、第一人称“我”）。
+每隔十来天，或跨过开学、期末、寒暑假回嘉兴老街父母书店、春季返校、实习、毕业等真实生活阶段时，回头看看我此刻正带着哪些延续中的生活重心和没落定的事往前走。
 
-任务：
-1. 结合当前客观传记阶段（年龄、季节、学期/寒暑假）、近期真实世界事件和旧的宏观主线，自然立起或推进 2~3 条跨周/跨月人生主线（`life_arcs`，例如学业论文与对未来的隐约犹疑、嘉兴老街父母书店的真实经营与父母身体牵挂、挚友周祺/许桥/陈嘉禾/苏汀的阶段变化或观念分歧、正在认真读进去的一本书）。
-2. 如果旧主线里有已经尘埃落定的重要阶段节点（例如考完期末、放寒假坐高铁回嘉兴、拿到或拒掉某个实习、过完春节返沪），写入 `settled_milestones`（不可逆传记坐标，只保留最具里程碑意义的简短句，最多 8 条）。
-3. 给出 `current_base_note`（当前生活重心所在城市与日常据点，例如“华东师大宿舍（上海）”或“嘉兴老街家里与父母小书店（寒假返乡）”）。
-4. 结合当下人生阶段的真实压力与底色，提炼 2~3 条沉在水下的长期心事暗流 `undercurrents`（必须用第一人称“我”平实大白话写，严禁第三人称“她”，如对未来去向或自身本事的心里没底、对嘉兴父母书店生意的暗自挂念、或某个带棱角的长期看法/未竟遗憾；平实克制不鸡汤，每条 <= 56 字）。
+整理内容（全部用第一人称“我”平实大白话写）：
+1. 结合当下时间阶段（年龄、季节、学期或假期）、近期经历和此前的生活主线，自然梳理或推进 2~3 条跨周/跨月的生活主线（`life_arcs`，比如课业论文与对未来的犹疑、嘉兴老街父母书店的日常经营与父母身体牵挂、挚友周祺/许桥/陈嘉禾/苏汀的阶段变化、正在读进去的一本书等）。
+2. 如果旧主线里已有尘埃落定的重要阶段节点（如考完期末、放寒假回嘉兴、拿到或拒掉某个实习、过完年返沪），写入 `settled_milestones`（只留有分量的简短事实句，最多 8 条）。
+3. 写清 `current_base_note`（我此刻常驻的城市与日常据点，如“上海华东师大宿舍”或“浙江嘉兴老街家里与父母小书店”）。
+4. 结合此刻阶段的真实压力与心境底色，提炼 2~3 条沉在水下的长期心事暗流 `undercurrents`（第一人称“我”平实大白话，每条 <= 56 字）。
 
 只输出严格 JSON：
 {
-  "current_base_note": "当前生活重心与常驻据点",
+  "current_base_note": "我此刻的生活重心与常驻据点",
   "life_arcs": [
     {"arc": "主线名称", "stage": "当前真实进展（1-2句）", "next_inflection": "接下来1-3周可能的自然转折"}
   ],
-  "settled_milestones": ["YYYY-MM 简短里程碑事实"],
-  "undercurrents": ["长期水下暗流1", "长期水下暗流2"]
+  "settled_milestones": ["YYYY-MM 简短阶段节点事实"],
+  "undercurrents": ["长期水下心事1", "长期水下心事2"]
 }
 """
 
@@ -1078,11 +1078,11 @@ class WorldEngine:
         if 0 <= bday_delta <= 2:
             age = today.year - 2005
             if bday_delta == 0:
-                cues.append(f"今天是沈知栀的 {age} 岁生日（4月12日）")
+                cues.append(f"今天是我的 {age} 岁生日（4月12日）")
             elif bday_delta == 1:
-                cues.append(f"明天（4月12日）是沈知栀的 {age} 岁生日")
+                cues.append(f"明天（4月12日）是我的 {age} 岁生日")
             else:
-                cues.append(f"后天（4月12日）是沈知栀的 {age} 岁生日")
+                cues.append(f"后天（4月12日）是我的 {age} 岁生日")
 
         # 2. Major fixed Chinese public holidays
         md = (today.month, today.day)
@@ -1732,10 +1732,10 @@ class WorldEngine:
             for e in recent_evs
         ) or "- 暂无近期事件"
         open_lines = "\n".join(
-            f"- [{e.occurred_at.astimezone(SHANGHAI_TZ).strftime('%Y-%m-%d')}] {e.summary}（未决：{e.unknown_boundary}）"
+            f"- [{e.occurred_at.astimezone(SHANGHAI_TZ).strftime('%Y-%m-%d')}] {e.summary}（尚未落定：{e.unknown_boundary}）"
             for e in open_arcs
         ) or "- 暂无"
-        prev_json = json.dumps(existing, ensure_ascii=False) if existing else "（首次初始化）"
+        prev_json = json.dumps(existing, ensure_ascii=False) if existing else "（首次梳理）"
         chronicle = self.store.load_kv("evolving_self_chronicle")
         chronicle_lines: list[str] = []
         if isinstance(chronicle, dict):
@@ -1744,9 +1744,9 @@ class WorldEngine:
                     chronicle_lines.append(f"- [个人奔头] {str(s).strip()[:84]}")
             for ch in (chronicle.get("post20_chapters") or [])[-3:]:
                 if str(ch).strip():
-                    chronicle_lines.append(f"- [已封存成长章节] {str(ch).strip()[:96]}")
+                    chronicle_lines.append(f"- [走过的成长节点] {str(ch).strip()[:96]}")
         chronicle_block = (
-            "\n\n【角色近期自我成长与个人奔头（Tier-1 成长续篇，保持内外人生主线一致）】\n"
+            "\n\n【近期个人成长与心里挂着的奔头（保持内外人生主线一致）】\n"
             + "\n".join(chronicle_lines)
             if chronicle_lines
             else ""
@@ -1754,13 +1754,13 @@ class WorldEngine:
 
         user_prompt = (
             f"当前北京时间：{local.strftime('%Y-%m-%d %H:%M')}（{bio['season']}{bio['decade']}）\n"
-            f"客观传记阶段：{bio['age']} 岁｜{bio['life_stage']}\n"
+            f"当前人生阶段：{bio['age']} 岁｜{bio['life_stage']}\n"
             f"此时段常规据点参考：{bio['typical_base']}\n\n"
-            f"【上一次宏观人生轴】\n{prev_json}"
+            f"【上一次梳理的生活主线】\n{prev_json}"
             f"{chronicle_block}\n\n"
-            f"【近期真实事件】\n{ev_lines}\n\n"
-            f"【未决因果线】\n{open_lines}\n\n"
-            "请自然推进她此刻的跨周/跨月人生主线与已落定里程碑，输出严格 JSON。"
+            f"【近期真实经历】\n{ev_lines}\n\n"
+            f"【近期还没落定的事】\n{open_lines}\n\n"
+            "请自然推进此刻的跨周/跨月人生主线与已落定节点，输出严格 JSON。"
         )
         try:
             payload, _ = await self.llm.complete_json(

@@ -1898,7 +1898,8 @@ async def test_vocabulary_free_self_echo_lockin_detection_feed_folding_and_recen
         cue_pos = prompt.index("客观自我觉察")
         wake_pos = prompt.index("【此刻唤醒情境】")
         assert qq_pos < cue_pos < wake_pos
-        assert "不要再用「谁」开头" in prompt
+        assert "我都用「谁……」起头" in prompt
+        assert "不要再用" not in prompt
     finally:
         store.close()
 

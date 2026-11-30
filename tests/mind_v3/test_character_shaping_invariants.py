@@ -814,12 +814,12 @@ async def test_multicue_recall_with_real_world_block_low_info_gate_15m_window_an
     assert "[脑海里一直留着的个人看法/梗]" not in sensory_followup
     assert "文学史课上走神想到的" in sensory_followup
 
-    # Factual cadence mirror: 1 question turn -> silent; 2 consecutive question turns -> neutral mirror!
-    assert "连续两轮你都在结尾顺手反问" not in (mind._measure_self_repetition_cue(now=t_oct1 + timedelta(minutes=3)) or "")
+    # Natural follow-up questions must NOT trip a hard legacy question-regex brake!
+    assert "顺手反问" not in (mind._measure_self_repetition_cue(now=t_oct1 + timedelta(minutes=3)) or "")
     store.add_message(ChatMessage(id=None, speaker="user", text="对啊重看呢", at=t_oct1 + timedelta(minutes=4)))
     store.add_message(ChatMessage(id=None, speaker="self", text="哈哈挺有意思的，你看到第几回了？", at=t_oct1 + timedelta(minutes=5)))
     mirror_q2 = mind._measure_self_repetition_cue(now=t_oct1 + timedelta(minutes=6)) or ""
-    assert "连续两轮你都在结尾顺手反问" in mirror_q2
+    assert mirror_q2 == ""
 
     # 4. Cold-start solo `run_world_tick` torture test:
     #    - Uses REAL dense vectors to prove third-person `world_sem` does NOT prematurely supersede the

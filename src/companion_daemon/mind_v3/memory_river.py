@@ -1254,7 +1254,7 @@ class MemoryRiver:
                         matched = True
                         break
             if matched:
-                return f"客观核对：你从未向对方提过这件事（“{rec.text[:48]}”），但对方刚才直接提到了。"
+                return f"客观核对：我从未向对方提过这件事（“{rec.text[:48]}”），但对方刚才直接提到了。"
         return None
 
     def prospective_trigger_candidates(
@@ -1366,7 +1366,7 @@ class MemoryRiver:
                             best = {
                                 "source": "idioculture",
                                 "dedupe_key": f"res:idio:{idx}:{hashlib.sha1(raw[:40].encode('utf-8')).hexdigest()[:8]}",
-                                "spark": f"刚看到/经历「{raw[:72]}」，突然想到你们之间的老梗/默契「{item[:64]}」",
+                                "spark": f"刚看到/经历「{raw[:72]}」，突然想到我们之间的老梗/默契「{item[:64]}」",
                                 "score": score,
                             }
 
@@ -1477,7 +1477,7 @@ class MemoryRiver:
                         "dedupe_key": f"res:silence:{arc_id}:{day_half}",
                         "spark": (
                             f"已经安静了约 {silence_gap_hours:.0f} 小时，心里挂着的事（{lingering_thoughts[-1][:48]}）"
-                            f"隐约勾起 20 年成长记忆里的共鸣「{title}」"
+                            f"隐约勾起过往那段「{title}」的感觉"
                         ),
                         "score": arc_score,
                     }
@@ -1496,10 +1496,7 @@ class MemoryRiver:
                     cand = {
                         "source": "6d_ccrt",
                         "dedupe_key": f"res:6d:{arc_id}:{hashlib.sha1(raw[:40].encode('utf-8')).hexdigest()[:8]}",
-                        "spark": (
-                            f"刚看到/经历「{raw[:72]}」，意外触景生情勾起过往心结共鸣「{title}」"
-                            f"（命中维度：{'/'.join(dim_hits.keys())}）"
-                        ),
+                        "spark": f"刚看到/经历「{raw[:72]}」，意外触景生情勾起我心里那段「{title}」的感觉",
                         "score": arc_score,
                     }
                     if best is None or cand["score"] > best["score"]:
@@ -1541,7 +1538,7 @@ class MemoryRiver:
             "dedupe_key": f"res:bge20y:{best_doc.mem_id}",
             "spark": (
                 f"刚刚经历：{raw[:140]}\n"
-                f"这个具体瞬间突然勾起你过往真实的一段记忆（可自然联想讲起，也可自己消化）：{best_doc.text[:220]}"
+                f"这个具体瞬间突然勾起我过往真实的一段记忆：{best_doc.text[:220]}"
             ),
         }
 
