@@ -1678,14 +1678,17 @@ async def test_cold_start_privacy_unanswered_bge_block_and_living_lexicon_rotati
         concrete_anchors=[
             "[11-27 16:02] 抱着大箱子回宿舍差点撞上路边电线杆",
             "[11-27 10:00] 下周三下午文学社有小型读书会",
+            "[11-27 17:00] 抱着大箱子回宿舍差点撞上路边电线杆，其实心里一直慌着箱底压着那张教务处签发的退学警告单和家里催债短信",
         ]
     )
     rendered_nb = render_notebook(
         nb_echo,
-        recent_qq_texts=["刚才一路抱回来差点撞路边电线杆上"],
+        recent_qq_texts=["刚才抱着大箱子回宿舍差点撞上路边电线杆"],
     )
-    assert "电线杆" not in rendered_nb
     assert "文学社有小型读书会" in rendered_nb
+    # Verbatim covered anchor collapses, while distinct longer secret sharing only cover phrase stays intact!
+    assert "[11-27 16:02] 抱着大箱子回宿舍差点撞上路边电线杆" not in rendered_nb
+    assert "退学警告单" in rendered_nb
     store.close()
 
 

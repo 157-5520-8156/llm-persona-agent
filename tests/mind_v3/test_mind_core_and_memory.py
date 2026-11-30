@@ -1937,18 +1937,31 @@ async def test_sensory_prompt_cross_section_semantic_dedup_and_recent_memory_ded
         assert sum(1 for ln in recent_lines if "选题意向表" in ln) == 1
         assert any("打印店" in ln for ln in recent_lines)
 
-        # 2. _build_sensory_prompt skips facts already covered by world_block, while keeping unique ones!
+        # 2. _build_sensory_prompt removes `近 48 小时记住的具体事`, deduplicates world_block facts,
+        #    and surfaces unique episodic memories only on topical recall!
         mind = MindCore(cfg, store, river, FakeLLMClient([]))  # type: ignore[arg-type]
         world_block = f"今天与近期真实发生的事：\n- [11-26 12:30]【已聊过】 {dup_a}"
         prompt = await mind._build_sensory_prompt(
             now_cst=now,
             wakeup_kind="inbound_qq",
             world_block=world_block,
-            qq_feed_block="[11-26 20:44] 小林：今晚干嘛呢",
+            qq_feed_block="[11-26 20:44] 小林：选题意向表交了吗",
             query_hint="选题意向表交了吗",
         )
-        assert prompt.count("选题意向表") == 1
-        assert "打印店" in prompt
+        assert "近 48 小时记住的具体事" not in prompt
+        assert prompt.count("翻班群") == 1
+        assert "教务办" not in prompt
+        assert prompt.count("选题意向表") == 2  # once in world_block + once in qq_feed_block (zero 3x-4x recall dup!)
+        assert "打印店" not in prompt
+
+        prompt_print = await mind._build_sensory_prompt(
+            now_cst=now,
+            wakeup_kind="inbound_qq",
+            world_block=world_block,
+            qq_feed_block="[11-26 20:45] 小林：古代文学课讲义装订好了没",
+            query_hint="古代文学课讲义打印装订好了没",
+        )
+        assert "打印店" in prompt_print
     finally:
         store.close()
 

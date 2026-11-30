@@ -1797,9 +1797,7 @@ class MindV3Runtime:
         if not resolved_event_id and dedupe_token.startswith("event:"):
             resolved_event_id = dedupe_token.split(":", 1)[1].strip()
 
-        rpw_sol_params = inspect.signature(self.world.render_present_world).parameters
-        rpw_sol_kw: dict[str, Any] = {}
-        world_block = self.world.render_present_world(turn_now, **rpw_sol_kw)
+        world_block = self.world.render_present_world(turn_now)
         hint = (reason_hint or "").strip() or auto_hint
         sol_params = inspect.signature(self.mind.solitary_reflect).parameters
         sol_kw: dict[str, Any] = {}

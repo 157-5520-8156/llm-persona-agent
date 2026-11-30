@@ -1927,7 +1927,8 @@ async def test_live_eval_fixes_prehistory_dedup_cross_turn_20y_suppression_and_s
     #    each individual conversational bubble has <35% overlap with 200+ char Story B AND sits >8 rows
     #    back past `recent_self_pool[-8:]`, so ONLY `recent_self_union_bi` over `[-16:]` can catch it!)
     mind = MindCore(cfg, store, river, _ScriptedLLM())  # type: ignore[arg-type]
-    # Control A: Only 1 generic word ("书店") spoken recently -> Story B MUST still recall!
+    # Control A: Opening user turn + 1 generic word ("书店") spoken recently -> Story B MUST still recall!
+    store.add_message(ChatMessage(id=None, speaker="user", text="你家书店平时忙不忙", at=t0 - timedelta(minutes=11)))
     store.add_message(ChatMessage(id=None, speaker="self", text="我家书店在嘉兴老街那边", at=t0 - timedelta(minutes=10)))
     sensory_before = await mind._build_sensory_prompt(
         now_cst=t0,

@@ -31,9 +31,13 @@ from .memory_river import (
     _LOW_INFO_RE,
     MemoryRiver,
     _cosine,
+    _prehistory_content_bigrams,
     _soft_hazy_clip,
+    asymmetric_content_covered,
     extract_prospective_datetime,
+    has_private_projection_marker,
     infer_active_affect_dims,
+    strip_prompt_line_tags,
     update_matching_concrete_anchors,
 )
 from .models import (
@@ -456,31 +460,8 @@ def _is_near_duplicate_thought(a: str, b: str) -> bool:
     return overlap >= 0.42
 
 
-_PROMPT_META_TAG_RE = re.compile(r"^(?:-\s*)?(?:\[[^\]]{1,36}\]\s*|(?:【[^】]{1,24}】|（[^）]{1,24}）)\s*)+")
-_PROMPT_TRAILING_META_RE = re.compile(r"(?:\s*（私下[^）]{1,24}）)+$")
-
-
-def _strip_prompt_line_tags(line: str) -> str:
-    s = _PROMPT_META_TAG_RE.sub("", (line or "").strip()).strip()
-    return _PROMPT_TRAILING_META_RE.sub("", s).strip()
-
-
-def _line_covered_by_existing(candidate: str, existing_bodies: list[tuple[str, set[str]]]) -> bool:
-    """Return True if a memory/recall line duplicates content already shown in notebook/world_block."""
-    clean = _strip_prompt_line_tags(candidate)
-    if len(clean) < 4:
-        return False
-    cand_bi = _thought_bigrams(clean)
-    for ex_clean, ex_bi in existing_bodies:
-        if not ex_clean:
-            continue
-        if clean == ex_clean or clean in ex_clean or (len(ex_clean) >= 6 and ex_clean in clean):
-            return True
-        if cand_bi and ex_bi:
-            overlap = len(cand_bi & ex_bi) / max(1, min(len(cand_bi), len(ex_bi)))
-            if overlap >= 0.50:
-                return True
-    return False
+_strip_prompt_line_tags = strip_prompt_line_tags
+_asymmetric_content_covered = asymmetric_content_covered
 
 
 _QQ_AFFORDANCES_TEMPLATE = """眼前的手机与现实动作（以下 QQ 动作全部仅发给手机另一头的【{counterpart_name}】，不是跟身边面对面的室友/朋友说话，也不是发微信群；各项动作与 messages 完全平等，不发文字时 messages 填 []）：
@@ -570,11 +551,11 @@ def render_notebook(
     counterpart_name: str = "对方",
     now_cst: datetime | None = None,
     recent_qq_texts: list[str] | None = None,
+    recent_self_texts: list[str] | None = None,
     extra_covered_texts: list[str] | None = None,
 ) -> str:
     """Render the subjective LivingNotebook with submerged undercurrents, surfaced dominant tide,
-    and single-point projection (deduplicating concrete_anchors already visible in undercurrents,
-    lingering_thoughts, recent QQ, or present-world events)."""
+    and single-point projection (deduplicating concrete_anchors via strict asymmetric coverage)."""
     rel_label = "他" if counterpart_name == "对方" else counterpart_name
     lines: list[str] = []
     if (nb.dominant_tide or "").strip():
@@ -603,48 +584,51 @@ def render_notebook(
         for p in nb.stable_portrait[-MAX_STABLE_PORTRAIT:]:
             lines.append(f"- {p}")
     if nb.concrete_anchors:
-        qq_pool: list[tuple[str, set[str]]] = []
+        qq_all_clean: list[str] = []
+        qq_all_bi: set[str] = set()
         for qt in recent_qq_texts or ():
             s = _strip_prompt_line_tags(str(qt or ""))
-            if len(s) >= 6:
-                qq_pool.append((s, _thought_bigrams(s)))
-        # Separate single-point-projection pool for undercurrents / lingering_thoughts / world event bullets:
-        # strictly requires high coverage of the ANCHOR itself (`shared >= 6` and `shared / len(bi_a) >= 0.55`)
-        # AND preserves explicit `·私下未提]` epistemic boundaries unless the covering line is also tagged private!
-        context_event_pool: list[tuple[bool, str, set[str]]] = []
+            if len(s) >= 4:
+                qq_all_clean.append(s)
+                qq_all_bi.update(_prehistory_content_bigrams(s))
+        self_qq_clean: list[str] = []
+        self_qq_bi: set[str] = set()
+        for st in (recent_self_texts if recent_self_texts is not None else ()):
+            s = _strip_prompt_line_tags(str(st or ""))
+            if len(s) >= 4:
+                self_qq_clean.append(s)
+                self_qq_bi.update(_prehistory_content_bigrams(s))
+
+        ctx_refs: list[tuple[bool, str, set[str]]] = []
         for raw_src in (
             *nb.undercurrents[-MAX_UNDERCURRENTS:],
             *nb.lingering_thoughts[-MAX_LINGERING_THOUGHTS:],
             *(extra_covered_texts or ()),
         ):
             raw_s = str(raw_src or "")
-            is_priv_src = any(tok in raw_s for tok in ("私下未提", "私下发生", "私下经历"))
+            is_priv_src = has_private_projection_marker(raw_s)
             s = _strip_prompt_line_tags(raw_s)
-            if len(s) >= 8:
-                context_event_pool.append((is_priv_src, s, _thought_bigrams(s)))
+            if len(s) >= 6:
+                ctx_refs.append((is_priv_src, s, _prehistory_content_bigrams(s)))
 
         def _covered_by_existing_view(anchor: str) -> bool:
-            clean_a = _strip_prompt_line_tags(anchor)
-            bi_a = _thought_bigrams(clean_a)
-            if qq_pool:
-                if _line_covered_by_existing(anchor, qq_pool):
+            anchor_is_priv = "·私下未提]" in anchor
+            if anchor_is_priv:
+                if recent_self_texts is not None and _asymmetric_content_covered(
+                    anchor, self_qq_bi, self_qq_clean
+                ):
                     return True
-                if bi_a:
-                    for _q_clean, bi_q in qq_pool:
-                        shared = len(bi_a & bi_q)
-                        if shared >= 4 or (shared / max(1, min(len(bi_a), len(bi_q))) >= 0.35):
-                            return True
-            if context_event_pool and bi_a:
-                anchor_is_priv = "·私下未提]" in anchor
-                for src_is_priv, ex_clean, bi_ex in context_event_pool:
-                    if anchor_is_priv and not src_is_priv:
-                        continue
-                    if clean_a == ex_clean or (len(clean_a) >= 8 and clean_a in ex_clean):
-                        return True
-                    shared = len(bi_a & bi_ex)
-                    if shared >= 6 and (shared / len(bi_a)) >= 0.55:
-                        return True
-            return False
+                return any(
+                    _asymmetric_content_covered(anchor, ex_bi, (ex_clean,))
+                    for src_priv, ex_clean, ex_bi in ctx_refs
+                    if src_priv
+                )
+            if _asymmetric_content_covered(anchor, qq_all_bi, qq_all_clean):
+                return True
+            return any(
+                _asymmetric_content_covered(anchor, ex_bi, (ex_clean,))
+                for _src_priv, ex_clean, ex_bi in ctx_refs
+            )
 
         visible_anchors = [
             a for a in nb.concrete_anchors[-10:] if not _covered_by_existing_view(a)
@@ -1868,23 +1852,14 @@ class MindCore:
             return None
         return "（近两周客观互动节奏事实，非统计播报，绝不照念：" + "；".join(facts) + "。）"
 
-    def _build_native_chat_history(
+    def _select_native_history_messages(
         self,
         *,
         now_cst: datetime,
         is_inbound: bool,
-        sensory_arrival_note: str = "",
-    ) -> tuple[list[dict[str, str]], str]:
-        """Build append-only alternating native `user`/`assistant` history messages for KV-cached multi-turn chat.
-
-        Returns `(history_messages, latest_burst_block)`:
-        - Uses epoch-anchored chunked truncation (`kv_state["native_history_anchor_id"]`) so `history_messages[0]`
-          stays byte-for-byte frozen across 6–10 consecutive turns instead of shifting every turn past 24 rows.
-        - Preserves ALL trailing unread `speaker == "user"` buckets (even when spaced >3 minutes apart while
-          sleeping or busy) with each bucket's own `[HH:MM]` timestamp — ZERO silent unread-burst loss!
-        - Preserves concise non-text (`[贴表情]`/`[表情包]`) and `[引用回复]` morphology inside assistant history
-          so in-context induction naturally reinforces concise/multimodal/quoted replies instead of 4-bubble lock-in.
-        """
+        persist_anchor: bool = False,
+    ) -> tuple[list[Any], set[int]]:
+        """Align visible chat window strictly with `native_history_anchor_id`."""
         deferred_ids = set() if is_inbound else _deferred_sensory_msg_ids(self.store)
         if hasattr(self.store, "messages_from_id"):
             anchor_id = int(self.store.load_kv("native_history_anchor_id", 0) or 0)
@@ -1920,7 +1895,7 @@ class MindCore:
                     if cand < first_protected_idx:
                         slice_start = cand
                 recent = tail[slice_start:]
-                if recent and recent[0].id is not None:
+                if persist_anchor and recent and recent[0].id is not None:
                     new_anchor = int(recent[0].id)
                     if new_anchor != anchor_id:
                         self.store.save_kv("native_history_anchor_id", new_anchor, at=now_cst)
@@ -1933,6 +1908,30 @@ class MindCore:
             and (m.text or "").strip()
             and not (m.id is not None and m.id in deferred_ids)
         ]
+        return visible, deferred_ids
+
+    def _build_native_chat_history(
+        self,
+        *,
+        now_cst: datetime,
+        is_inbound: bool,
+        sensory_arrival_note: str = "",
+    ) -> tuple[list[dict[str, str]], str]:
+        """Build append-only alternating native `user`/`assistant` history messages for KV-cached multi-turn chat.
+
+        Returns `(history_messages, latest_burst_block)`:
+        - Uses epoch-anchored chunked truncation (`kv_state["native_history_anchor_id"]`) so `history_messages[0]`
+          stays byte-for-byte frozen across 6–10 consecutive turns instead of shifting every turn past 24 rows.
+        - Preserves ALL trailing unread `speaker == "user"` buckets (even when spaced >3 minutes apart while
+          sleeping or busy) with each bucket's own `[HH:MM]` timestamp — ZERO silent unread-burst loss!
+        - Preserves concise non-text (`[贴表情]`/`[表情包]`) and `[引用回复]` morphology inside assistant history
+          so in-context induction naturally reinforces concise/multimodal/quoted replies instead of 4-bubble lock-in.
+        """
+        visible, _ = self._select_native_history_messages(
+            now_cst=now_cst,
+            is_inbound=is_inbound,
+            persist_anchor=True,
+        )
         if not visible:
             return [], ""
 
@@ -2112,16 +2111,27 @@ class MindCore:
         is_inbound = "inbound" in (wakeup_kind or "").lower()
         sections: list[str] = []
 
-        deferred_ids = set() if is_inbound else _deferred_sensory_msg_ids(self.store)
+        raw_visible, _ = self._select_native_history_messages(
+            now_cst=now_cst,
+            is_inbound=is_inbound,
+            persist_anchor=False,
+        )
+        # Align strictly with `_build_native_chat_history`: pop leading `self` rows before first `user`,
+        # and exclude pre-sleep bubbles via `sleep_reset` (zero time-window blackout!).
+        first_vis_user = next((i for i, m in enumerate(raw_visible) if m.speaker == "user"), None)
+        aligned_visible = raw_visible[first_vis_user:] if first_vis_user is not None else []
+        sleep_reset = self._latest_sleep_reset_at()
         recent_qq_msgs = [
             m
-            for m in self.store.recent_messages(limit=40)
-            if m.modality in {"text", "voice"}
-            and not (m.recalled and not m.seen_before_recall)
-            and not (m.id is not None and m.id in deferred_ids)
-            and m.text.strip()
+            for m in aligned_visible
+            if getattr(m, "modality", "text") in {"text", "voice"}
+            and (
+                (m_at := to_shanghai(getattr(m, "at", None))) is None
+                or (m_at <= now_cst and (sleep_reset is None or m_at >= sleep_reset))
+            )
         ]
         recent_qq_visible = [m.text for m in recent_qq_msgs]
+        recent_qq_self_texts = [m.text for m in recent_qq_msgs if m.speaker == "self"]
         # Pass ONLY world-event bullet lines (`- [...]`) for single-point projection of concrete_anchors —
         # NEVER static metadata headers (`当前时间：`, `地点与活动：`, `近期生活据点：`)!
         world_event_bullets = [
@@ -2133,7 +2143,8 @@ class MindCore:
             self.notebook,
             counterpart_name=self.config.counterpart_name,
             now_cst=now_cst,
-            recent_qq_texts=recent_qq_visible[-12:],
+            recent_qq_texts=recent_qq_visible,
+            recent_self_texts=recent_qq_self_texts,
             extra_covered_texts=world_event_bullets,
         )
         inner_thread = self._render_active_inner_thread(now_cst=now_cst)
@@ -2253,6 +2264,9 @@ class MindCore:
             has_acute_tension=has_acute_tension_affect,
             has_asymmetry=bool(texture_cue),
         )
+        # Zero time-window blackout: pass items already rendered elsewhere on this turn so
+        # `spontaneous_recall` skips them BEFORE top-k slicing and recovers them immediately when scrolled off.
+        already_projected = [*world_event_bullets, *self.notebook.concrete_anchors[-10:], *prospective]
         try:
             recalled = await self.memory.spontaneous_recall(
                 recall_query,
@@ -2265,6 +2279,7 @@ class MindCore:
                 top_k_episodic=recall_k_epi,
                 top_k_semantic=recall_k_sem,
                 prehistory_max_chars=recall_pre_chars,
+                exclude_texts=already_projected,
                 low_bandwidth=low_bandwidth,
             )
         except TypeError:
@@ -2280,28 +2295,29 @@ class MindCore:
                     top_k_episodic=recall_k_epi,
                     top_k_semantic=recall_k_sem,
                     prehistory_max_chars=recall_pre_chars,
+                    low_bandwidth=low_bandwidth,
                 )
             except TypeError:
-                recalled = await self.memory.spontaneous_recall(
-                    recall_query or query_hint,
-                    now=now_cst,
-                    silence_gap_hours=recall_silence_h,
-                    unresolved_texts=self.notebook.lingering_thoughts,
-                )
-        recent_facts = self.memory.recent_memories_lines(
-            now_cst,
-            hours=48.0,
-            limit=5 if is_inbound else 12,
-        )
-
-        # Cross-section semantic dedup pool (prevents paying 3x-4x uncached tokens for the same event
-        # already printed verbatim in notebook.concrete_anchors or world_block!).
-        covered_pool: list[tuple[str, set[str]]] = []
-        for block_txt in (nb_block, world_block or ""):
-            for raw_ln in block_txt.splitlines():
-                stripped = _strip_prompt_line_tags(raw_ln)
-                if len(stripped) >= 4:
-                    covered_pool.append((stripped, _thought_bigrams(stripped)))
+                try:
+                    recalled = await self.memory.spontaneous_recall(
+                        recall_query,
+                        now=now_cst,
+                        silence_gap_hours=recall_silence_h,
+                        unresolved_texts=self.notebook.lingering_thoughts,
+                        active_affect_dims=affect_dims,
+                        relational_asymmetry=bool(texture_cue),
+                        top_k_prehistory=recall_k_pre,
+                        top_k_episodic=recall_k_epi,
+                        top_k_semantic=recall_k_sem,
+                        prehistory_max_chars=recall_pre_chars,
+                    )
+                except TypeError:
+                    recalled = await self.memory.spontaneous_recall(
+                        recall_query or query_hint,
+                        now=now_cst,
+                        silence_gap_hours=recall_silence_h,
+                        unresolved_texts=self.notebook.lingering_thoughts,
+                    )
 
         mem_lines: list[str] = []
         if prospective:
@@ -2309,107 +2325,66 @@ class MindCore:
                 "临近日程与记挂：\n"
                 + "\n".join(f"- {c}" for c in prospective)
             )
-        if recent_facts:
-            uniq_facts: list[str] = []
-            for f in recent_facts:
-                if _line_covered_by_existing(f, covered_pool):
-                    continue
-                clipped_f = f if len(f) <= 130 else (f[:129] + "…")
-                uniq_facts.append(clipped_f)
-                fs = _strip_prompt_line_tags(f)
-                if len(fs) >= 8:
-                    covered_pool.append((fs, _thought_bigrams(fs)))
-                if len(uniq_facts) >= 8:
-                    break
-            if uniq_facts:
-                mem_lines.append(
-                    "近 48 小时记住的具体事：\n"
-                    + "\n".join(f"- {f}" for f in uniq_facts)
-                )
         if recalled:
-            # Keep per-bubble `recent_self_pool` strictly scoped to `[-8:]` (<=30 min) so short bubbles
-            # never over-suppress unrelated recalls, while aggregating:
-            # - `recent_self_union_bi`: her own recent visible bubbles (`[-16:]`, <=30 min) for 20y blocks
-            #   and private semantic_repertoire views she just voiced;
-            # - `recent_vis_union_bi`: BOTH speakers' recent visible bubbles (`[-16:]`, <=30 min) so a
-            #   shared `[之前聊着聊着一起想明白的看法/梗]` literally just co-constructed right above in live
-            #   chat collapses cleanly without blind clock blackouts (zero amnesia on scrolled-out or
-            #   consolidated shared memories!).
-            recent_self_pool: list[tuple[str, set[str]]] = []
-            recent_self_union_bi: set[str] = set()
-            recent_vis_pool: list[tuple[str, set[str]]] = []
-            recent_vis_union_bi: set[str] = set()
-            tail_8_start = max(0, len(recent_qq_msgs) - 8)
-            for idx_m, m in enumerate(recent_qq_msgs):
-                m_speaker = getattr(m, "speaker", "")
-                if m_speaker not in {"self", "user"}:
-                    continue
-                m_at = to_shanghai(getattr(m, "at", None))
-                if m_at is not None and not (0.0 <= (now_cst - m_at).total_seconds() <= 1800.0):
-                    continue
-                st_m = _strip_prompt_line_tags(m.text)
-                if len(st_m) >= 6:
-                    m_bi = _thought_bigrams(st_m)
-                    recent_vis_union_bi.update(m_bi)
-                    if idx_m >= tail_8_start:
-                        recent_vis_pool.append((st_m, m_bi))
-                    if m_speaker == "self":
-                        recent_self_union_bi.update(m_bi)
-                        if idx_m >= tail_8_start:
-                            recent_self_pool.append((st_m, m_bi))
+            # Unified visible-window asymmetric coverage (no 30m window, no symmetric min()).
+            nb_cover_refs: list[tuple[bool, str, set[str]]] = []
+            for raw_blk in (nb_block, world_block or ""):
+                for raw_ln in raw_blk.splitlines():
+                    ln_priv = has_private_projection_marker(raw_ln)
+                    st_ln = _strip_prompt_line_tags(raw_ln)
+                    if len(st_ln) >= 4:
+                        nb_cover_refs.append((ln_priv, st_ln, _prehistory_content_bigrams(st_ln)))
 
-            def _semantic_repertoire_covered_by_recent(line: str) -> bool:
-                is_shared = line.startswith("[之前聊着聊着一起想明白的看法/梗]")
-                is_private = line.startswith("[脑海里一直留着的个人看法/梗]")
-                if not (is_shared or is_private):
-                    return False
-                body_raw = line.split("（模糊印象：", 1)[0]
-                body_clean = _strip_prompt_line_tags(body_raw)
-                body_bi = _thought_bigrams(body_clean)
-                if not body_bi:
-                    return False
-                if recent_self_pool and _line_covered_by_existing(body_raw, recent_self_pool):
-                    return True
-                union_bi = recent_vis_union_bi if is_shared else recent_self_union_bi
-                if union_bi:
-                    shared_bi = len(body_bi & union_bi)
-                    if shared_bi >= 6 and (shared_bi / len(body_bi)) >= 0.38:
-                        return True
-                return False
+            vis_self_clean = [_strip_prompt_line_tags(t) for t in recent_qq_self_texts if len(_strip_prompt_line_tags(t)) >= 4]
+            vis_self_bi: set[str] = set()
+            for st_s in vis_self_clean:
+                vis_self_bi.update(_prehistory_content_bigrams(st_s))
+            vis_all_clean = [_strip_prompt_line_tags(t) for t in recent_qq_visible if len(_strip_prompt_line_tags(t)) >= 4]
+            vis_all_bi: set[str] = set()
+            for st_a in vis_all_clean:
+                vis_all_bi.update(_prehistory_content_bigrams(st_a))
 
             uniq_recalled: list[str] = []
             for r in recalled:
-                if _line_covered_by_existing(r, covered_pool):
-                    continue
+                is_priv_rec = (
+                    has_private_projection_marker(r)
+                    or r.startswith("[脑海里一直留着的个人看法/梗]")
+                )
                 is_sem_rep = r.startswith(
                     ("[脑海里一直留着的个人看法/梗]", "[之前聊着聊着一起想明白的看法/梗]")
                 )
-                if (
-                    (is_sem_rep and _semantic_repertoire_covered_by_recent(r))
-                    or (recent_self_pool and _line_covered_by_existing(r, recent_self_pool))
+                is_20y = r.startswith(("[20年过往共鸣", "[过往记忆·"))
+                cand_check = r.split("（模糊印象：", 1)[0] if is_sem_rep else r
+
+                if any(
+                    _asymmetric_content_covered(cand_check, ref_bi, (ref_txt,))
+                    for ref_priv, ref_txt, ref_bi in nb_cover_refs
+                    if not is_priv_rec or ref_priv
                 ):
-                    if is_sem_rep and "（模糊印象：" in r:
-                        orig_part = r.split("（模糊印象：", 1)[1].rstrip("）").strip()
-                        orig_pool = (
-                            recent_vis_pool
-                            if r.startswith("[之前聊着聊着一起想明白的看法/梗]")
-                            else recent_self_pool
-                        )
-                        if orig_part and not _line_covered_by_existing(orig_part, orig_pool):
-                            uniq_recalled.append(f"[刚才聊到的看法模糊印象] {orig_part}")
                     continue
-                # Suppress already-cited long 20y resonance/prehistory blocks across multi-bubble turns
-                # (cap denominator at 100 so 460-char prehistory & multi-scene 20y arcs don't under-trigger!).
-                if recent_self_union_bi and r.startswith(("[20年过往共鸣", "[过往记忆·")):
-                    r_bi = _thought_bigrams(_strip_prompt_line_tags(r))
-                    if r_bi:
-                        shared_cnt = len(r_bi & recent_self_union_bi)
-                        if shared_cnt >= 10 and (shared_cnt / min(len(r_bi), 100)) >= 0.16:
-                            continue
+
+                if is_20y:
+                    if _asymmetric_content_covered(
+                        r, vis_self_bi, vis_self_clean, min_shared=10, min_ratio=0.16
+                    ):
+                        continue
+                else:
+                    use_vis_all = r.startswith("[之前聊着聊着一起想明白的看法/梗]")
+                    qq_bi_pool = vis_all_bi if use_vis_all else vis_self_bi
+                    qq_txt_pool = vis_all_clean if use_vis_all else vis_self_clean
+                    if _asymmetric_content_covered(cand_check, qq_bi_pool, qq_txt_pool):
+                        if is_sem_rep and "（模糊印象：" in r:
+                            orig_part = r.split("（模糊印象：", 1)[1].rstrip("）").strip()
+                            if orig_part and not _asymmetric_content_covered(
+                                orig_part, qq_bi_pool, qq_txt_pool
+                            ):
+                                uniq_recalled.append(f"[刚才聊到的看法模糊印象] {orig_part}")
+                        continue
+
                 uniq_recalled.append(r)
-                rs = _strip_prompt_line_tags(r)
-                if len(rs) >= 8:
-                    covered_pool.append((rs, _thought_bigrams(rs)))
+                rs = _strip_prompt_line_tags(cand_check)
+                if len(rs) >= 6:
+                    nb_cover_refs.append((is_priv_rec, rs, _prehistory_content_bigrams(rs)))
             if uniq_recalled:
                 mem_lines.append(
                     "此刻脑海里自然浮现的联想记忆：\n" + "\n".join(f"- {r}" for r in uniq_recalled)

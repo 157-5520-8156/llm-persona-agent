@@ -2887,7 +2887,7 @@ async def test_track_a_wave4_no_self_citation_recall_loop_and_time_bounded_30m_d
         )
         assert "老葱油拌面" in q_short
 
-        # 2) Time-bounded <=30m scan across 20+ bubbles prevents solitary residue & semantic_repertoire resurrection!
+        # 2) Visible-window scan across 20+ bubbles (aligned to native_history_anchor_id, starts on `user`) prevents resurrection!
         rt.store.save_kv(
             "solitary_reflections",
             [
@@ -2897,6 +2897,14 @@ async def test_track_a_wave4_no_self_citation_recall_loop_and_time_bounded_30m_d
                 }
             ],
             at=t0 - timedelta(minutes=25),
+        )
+        rt.store.add_message(
+            ChatMessage(
+                id=None,
+                speaker="user",
+                text="你今晚吃啥呢",
+                at=t0 - timedelta(minutes=20),
+            )
         )
         rt.store.add_message(
             ChatMessage(
@@ -2921,6 +2929,8 @@ async def test_track_a_wave4_no_self_citation_recall_loop_and_time_bounded_30m_d
                 at=t0 - timedelta(minutes=15),
             )
         )
+        # Anchor native history epoch before the next 18 bubbles (total 21 <= 40 rows keep full epoch visible)
+        rt.mind._build_native_chat_history(now_cst=t0 - timedelta(minutes=14), is_inbound=True)
         # Add 18 intervening bubbles within the last 12 minutes (> old `[-12:]/[-16:]` raw slice!)
         for i in range(18):
             rt.store.add_message(
@@ -3774,5 +3784,191 @@ async def test_commit3_world_events_weight_split_digested_visibility_and_single_
             ]
         )
         assert rt.store.load_kv("active_inner_thread") == []
+    finally:
+        await rt.aclose()
+
+
+@pytest.mark.asyncio
+async def test_commit4_no_recent_facts_deterministic_exclude_and_asymmetric_visible_dedup(
+    tmp_path: Path,
+) -> None:
+    """Locks Commit 4 Track A invariants (anti-amnesia + single-point projection + asymmetric coverage):
+    1) Removes `近 48 小时记住的具体事` (`recent_facts`) and Slot B `recency_boost` (pure relevance wins);
+    2) `spontaneous_recall(..., exclude_texts=...)` excludes items already rendered in `world_block`,
+       `concrete_anchors[-10:]`, and `prospective` BEFORE top-k slicing, protects `{"self"}` privacy
+       from un-tagged public text, and recovers 100% immediately when slid off `concrete_anchors[-10:]`;
+    3) Aligned `native_history_anchor_id` visible pool pops pre-user leading `self` rows and respects
+       `sleep_reset` (while catching >30m in-window echoes without time blackouts and recovering once
+       messages roll out past `native_history_anchor_id`);
+    4) Strict asymmetric coverage (`len(cand_bi)` denominator, NEVER `min()`): a short cover phrase
+       NEVER masks a longer secret in `render_notebook` or `recalled`.
+    """
+    from companion_daemon.mind_v3.mind_core import render_notebook
+
+    cfg = _make_config(tmp_path)
+    llm = _StubPlainLLM()
+    rt = MindV3Runtime(config=cfg, llm=llm, reply_target_factory=_FakeReplyTarget, pacing_enabled=False)
+    try:
+        t0 = _cst(2026, 11, 29, 15, 0)
+
+        # 1) Slot B removes recency_boost: higher relevance 50h memory beats lower relevance 2h memory
+        await rt.memory.add_episodic(
+            kind="episodic_chat",
+            text="上次聊到东门那家新开的旧书铺子里藏着绝版诗集和手写书签",
+            occurred_at=t0 - timedelta(hours=50),
+            known_by={"self", "user"},
+            embed=False,
+        )
+        await rt.memory.add_episodic(
+            kind="episodic_chat",
+            text="中午顺路经过东门站了半分钟",
+            occurred_at=t0 - timedelta(hours=2),
+            known_by={"self", "user"},
+            embed=False,
+        )
+        top1_rec = await rt.memory.spontaneous_recall(
+            "东门旧书铺子绝版诗集手写书签",
+            now=t0,
+            top_k_episodic=1,
+            top_k_semantic=0,
+            top_k_prehistory=0,
+        )
+        assert len(top1_rec) == 1 and "绝版诗集" in top1_rec[0]
+
+        # 2) exclude_texts skips already-projected items BEFORE top_k slicing, protects privacy, and
+        #    recovers immediately when an anchor rolls past `concrete_anchors[-10:]`!
+        rt.mind.notebook.concrete_anchors = [
+            "[11-29 14:00] 东门那家新开的旧书铺子里藏着绝版诗集和手写书签",
+        ]
+        await rt.memory.add_episodic(
+            kind="episodic_world",
+            text="昨晚偷偷在图书馆顶楼走廊打电话哭了一场这事没跟任何人说",
+            occurred_at=t0 - timedelta(hours=14),
+            known_by={"self"},
+            embed=False,
+        )
+        # Un-tagged public exclude string MUST NOT hide private `{"self"}` memory;
+        # `concrete_anchors[-10:]` item IS excluded so top_k_episodic=1 yields the second hit!
+        rec_excluded = await rt.memory.spontaneous_recall(
+            "东门旧书铺子绝版诗集 经过东门站",
+            now=t0,
+            top_k_episodic=1,
+            top_k_semantic=0,
+            top_k_prehistory=0,
+            exclude_texts=rt.mind.notebook.concrete_anchors[-10:],
+        )
+        assert all("绝版诗集" not in r for r in rec_excluded)
+        assert any("东门站" in r for r in rec_excluded)
+
+        priv_safe = await rt.memory.spontaneous_recall(
+            "图书馆顶楼走廊打电话哭",
+            now=t0,
+            top_k_episodic=2,
+            top_k_semantic=0,
+            top_k_prehistory=0,
+            exclude_texts=["[11-29 10:00] 昨晚在图书馆顶楼走廊打电话"],  # un-tagged!
+        )
+        assert any("哭了一场" in r for r in priv_safe)
+
+        # Slide the poetry bookstore anchor past `concrete_anchors[-10:]` -> recovers immediately (0s blackout!)
+        for k in range(10):
+            rt.mind.notebook.concrete_anchors.append(f"[11-29 14:1{k}] 无关日常备忘第{k}件")
+        p_recovered = await rt.mind._build_sensory_prompt(
+            now_cst=t0,
+            wakeup_kind="inbound_qq",
+            world_block="",
+            qq_feed_block="",
+            query_hint="东门旧书铺子绝版诗集和手写书签",
+        )
+        assert "近 48 小时记住的具体事" not in p_recovered
+        assert "绝版诗集" in p_recovered
+
+        # 3) Asymmetric short-cover protection in render_notebook & recalled
+        long_secret_anchor = "[11-29 13:00·私下未提] 刚才去老街书店买纸发现抽屉里压着外婆病历单和三十万欠条"
+        nb_cov = LivingNotebook(concrete_anchors=[long_secret_anchor])
+        assert "三十万欠条" in render_notebook(
+            nb_cov,
+            recent_qq_texts=["刚才去老街书店买纸"],
+            recent_self_texts=["刚才去老街书店买纸"],
+        )
+
+        # 4) Native history alignment: leading `self` before first `user` popped (does not suppress),
+        #    >30m in-window echo DOES suppress, sleep_reset clears dedup, and anchor rollover recovers!
+        rt.mind.notebook.concrete_anchors = []
+        await rt.memory.add_semantic_repertoire(
+            takeaway="深夜逛便利店买热豆浆时总觉得路灯下影子拉得老长",
+            occurred_at=t0 - timedelta(days=5),
+            origin_hint="大二冬天",
+            known_by={"self", "user"},
+            embed=False,
+        )
+        # Leading `self` BEFORE any `user` message: popped from visible window -> NOT suppressed!
+        rt.store.add_message(
+            ChatMessage(
+                id=None,
+                speaker="self",
+                text="深夜逛便利店买热豆浆时总觉得路灯下影子拉得老长",
+                at=t0 - timedelta(hours=3),
+            )
+        )
+        p_pre_user = await rt.mind._build_sensory_prompt(
+            now_cst=t0,
+            wakeup_kind="inbound_qq",
+            world_block="",
+            qq_feed_block="",
+            query_hint="深夜逛便利店买热豆浆路灯下影子拉得老长",
+        )
+        assert "影子拉得老长" in p_pre_user
+
+        # Now add an opening `user` turn + `self` echo 2h ago (>30m!) inside same session -> suppressed!
+        rt.store.add_message(ChatMessage(id=None, speaker="user", text="夜里冷不冷", at=t0 - timedelta(hours=2, minutes=10)))
+        rt.store.add_message(
+            ChatMessage(
+                id=None,
+                speaker="self",
+                text="深夜逛便利店买热豆浆时总觉得路灯下影子拉得老长",
+                at=t0 - timedelta(hours=2),
+            )
+        )
+        p_in_window = await rt.mind._build_sensory_prompt(
+            now_cst=t0,
+            wakeup_kind="inbound_qq",
+            world_block="",
+            qq_feed_block="",
+            query_hint="深夜逛便利店买热豆浆路灯下影子拉得老长",
+        )
+        assert "[之前聊着聊着一起想明白的看法/梗] 深夜逛便利店买热豆浆时总觉得路灯下影子拉得老长" not in p_in_window
+
+        # Sleep reset boundary clears pre-sleep suppression -> memory becomes recallable again!
+        rt.store.save_kv("last_sleep_reset_at", (t0 - timedelta(minutes=30)).isoformat(), at=t0)
+        p_post_sleep = await rt.mind._build_sensory_prompt(
+            now_cst=t0,
+            wakeup_kind="inbound_qq",
+            world_block="",
+            qq_feed_block="",
+            query_hint="深夜逛便利店买热豆浆路灯下影子拉得老长",
+        )
+        assert "影子拉得老长" in p_post_sleep
+
+        # Clear sleep reset and push >40 messages so anchor_id rolls forward past the echo -> recovers too!
+        rt.store.save_kv("last_sleep_reset_at", "", at=t0)
+        for i in range(42):
+            rt.store.add_message(
+                ChatMessage(
+                    id=None,
+                    speaker="user" if i % 2 == 0 else "self",
+                    text=f"换话题聊第{i}句明天早八课程表安排",
+                    at=t0 - timedelta(minutes=45) + timedelta(seconds=i * 30),
+                )
+            )
+        rt.mind._build_native_chat_history(now_cst=t0, is_inbound=True)
+        p_scrolled = await rt.mind._build_sensory_prompt(
+            now_cst=t0,
+            wakeup_kind="inbound_qq",
+            world_block="",
+            qq_feed_block="",
+            query_hint="深夜逛便利店买热豆浆路灯下影子拉得老长",
+        )
+        assert "影子拉得老长" in p_scrolled
     finally:
         await rt.aclose()

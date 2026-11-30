@@ -9,7 +9,6 @@ import pytest
 
 from companion_daemon.mind_v3.clock import SHANGHAI_TZ, FakeClock
 from companion_daemon.mind_v3.config import MindV3Config, REPO_ROOT
-from companion_daemon.mind_v3.mind_core import render_notebook
 from companion_daemon.mind_v3.models import CallTelemetry, ChatMessage, LivingNotebook
 from companion_daemon.mind_v3.runtime import MindV3Runtime
 

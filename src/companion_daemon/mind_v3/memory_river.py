@@ -73,6 +73,11 @@ _PREHISTORY_STOP_BIGRAMS: frozenset[str] = frozenset(
 _PREHISTORY_STOP_RE = re.compile(
     "|".join(sorted((re.escape(w) for w in _PREHISTORY_STOP_BIGRAMS), key=len, reverse=True))
 )
+_PRIVATE_PROJECTION_MARKERS = ("私下未提", "私下发生", "私下经历", "对方按理不知情")
+_PROMPT_META_TAG_RE = re.compile(
+    r"^(?:-\s*)?(?:\[[^\]]{1,36}\]\s*|(?:【[^】]{1,24}】|（[^）]{1,24}）)\s*)+"
+)
+_PROMPT_TRAILING_META_RE = re.compile(r"(?:\s*（私下[^）]{1,24}）)+$")
 
 # Legacy v2 tool-call instruction embedded in autobiographical_traces._HEADER (strip in v3)
 _LEGACY_V2_ATLAS_SENTENCE = (
@@ -139,6 +144,53 @@ def _prehistory_content_bigrams(text: str) -> set[str]:
                 if bg not in _PREHISTORY_STOP_BIGRAMS:
                     out.add(bg)
     return out
+
+
+def has_private_projection_marker(text: str) -> bool:
+    """Return True if a rendered prompt line or text carries explicit non-shared/private markers."""
+    s = str(text or "")
+    return any(tok in s for tok in _PRIVATE_PROJECTION_MARKERS)
+
+
+def strip_prompt_line_tags(line: str) -> str:
+    """Strip leading timestamp/category brackets and trailing epistemic meta tags from prompt lines."""
+    s = _PROMPT_META_TAG_RE.sub("", (line or "").strip()).strip()
+    return _PROMPT_TRAILING_META_RE.sub("", s).strip()
+
+
+def asymmetric_content_covered(
+    candidate: str,
+    ref_bi: set[str],
+    ref_clean_texts: list[str] | tuple[str, ...] = (),
+    *,
+    min_shared: int = 6,
+    min_ratio: float = 0.50,
+) -> bool:
+    """Asymmetric content coverage using ONLY candidate content bigram count as denominator.
+
+    Never uses `min(len(cand_bi), len(ref_bi))`, so a short spoken remark can never mask a
+    longer private anchor, memory, or prehistory block. Requires `min_shared` bigrams so
+    shared proper nouns alone (e.g. '嘉兴老街书店') never cross-suppress unrelated entries.
+    """
+    clean = strip_prompt_line_tags(candidate)
+    if len(clean) < 4:
+        return False
+    for ref_txt in ref_clean_texts:
+        if not ref_txt:
+            continue
+        if (
+            clean == ref_txt
+            or clean in ref_txt
+            or (len(ref_txt) >= 8 and len(clean) <= len(ref_txt) * 1.4 and ref_txt in clean)
+        ):
+            return True
+    if not ref_bi:
+        return False
+    cand_bi = _prehistory_content_bigrams(clean)
+    if not cand_bi:
+        return False
+    shared = len(cand_bi & ref_bi)
+    return shared >= min_shared and (shared / len(cand_bi)) >= min_ratio
 
 
 def update_matching_concrete_anchors(
@@ -922,6 +974,7 @@ class MemoryRiver:
         top_k_semantic: int = 2,
         prehistory_max_chars: int = 360,
         exclude_recent_hours: float = 0.0,
+        exclude_texts: list[str] | tuple[str, ...] = (),
         low_bandwidth: bool = False,
     ) -> list[str]:
         """Unified 6D CCRT resonance + BGE-M3 multi-cue recall with safe dynamic bandwidth.
@@ -988,11 +1041,36 @@ class MemoryRiver:
                     episodic_rows.append(lt_rec)
                     seen_mem_ids.add(lt_rec.mem_id)
 
+        excluded_refs: list[tuple[bool, str, set[str]]] = []
+        for raw_ex in exclude_texts or ():
+            raw_s = str(raw_ex or "").strip()
+            if not raw_s:
+                continue
+            is_priv_src = has_private_projection_marker(raw_s)
+            clean_ex = strip_prompt_line_tags(raw_s)
+            if len(clean_ex) >= 4:
+                excluded_refs.append((is_priv_src, clean_ex, _prehistory_content_bigrams(clean_ex)))
+
+        def _is_excluded_by_projected(rec: EpisodicMemory) -> bool:
+            if not excluded_refs:
+                return False
+            cand_raw = _split_semantic_repertoire(rec.text)[0] if rec.kind == "semantic_repertoire" else rec.text
+            rec_is_priv = "user" not in rec.known_by
+            return any(
+                asymmetric_content_covered(cand_raw, ex_cbi, (ex_clean,))
+                for src_is_priv, ex_clean, ex_cbi in excluded_refs
+                if not rec_is_priv or src_is_priv
+            )
+
         sem_scored: list[tuple[float, EpisodicMemory]] = []
         epi_scored: list[tuple[float, EpisodicMemory]] = []
+        excluded_ids: set[str] = set()
         for rec in episodic_rows:
             age_h = max(0.0, (now_cst - rec.occurred_at).total_seconds() / 3600.0)
             if exclude_recent_hours > 0.0 and age_h < exclude_recent_hours:
+                continue
+            if _is_excluded_by_projected(rec):
+                excluded_ids.add(rec.mem_id)
                 continue
             search_text = _split_semantic_repertoire(rec.text)[0] if rec.kind == "semantic_repertoire" else rec.text
             has_dense = bool(q_emb and rec.embedding and len(q_emb) == len(rec.embedding))
@@ -1012,8 +1090,7 @@ class MemoryRiver:
                 sem_bonus = 0.06 if rec.kind == "semantic_repertoire" else 0.0
                 sem_scored.append((base_rel + sem_bonus, rec))
             else:
-                recency_boost = 0.12 if age_h <= 24.0 else 0.05
-                epi_scored.append((base_rel + recency_boost, rec))
+                epi_scored.append((base_rel, rec))
 
         sem_scored.sort(key=lambda x: -x[0])
         epi_scored.sort(key=lambda x: -x[0])
@@ -1036,7 +1113,7 @@ class MemoryRiver:
             lt_understanding_rows: list[EpisodicMemory] = []
             ep_understanding_rows: list[EpisodicMemory] = []
             for rec in episodic_rows:
-                if rec.mem_id in selected_ids:
+                if rec.mem_id in selected_ids or rec.mem_id in excluded_ids:
                     continue
                 age_h = max(0.0, (now_cst - rec.occurred_at).total_seconds() / 3600.0)
                 if exclude_recent_hours > 0.0 and age_h < exclude_recent_hours:
@@ -1706,7 +1783,13 @@ class MemoryRiver:
 
 __all__ = [
     "MemoryRiver",
+    "_PROMPT_META_TAG_RE",
+    "_PROMPT_TRAILING_META_RE",
+    "_prehistory_content_bigrams",
+    "asymmetric_content_covered",
     "extract_prospective_datetime",
+    "has_private_projection_marker",
     "infer_active_affect_dims",
+    "strip_prompt_line_tags",
     "update_matching_concrete_anchors",
 ]
