@@ -431,7 +431,6 @@ async def _run_deep_a_attentive(ctx: ScenarioCtx) -> None:
         await ctx.send_turn(f"Deep-A-Attentive.{idx} (+{off_m}m)", t_cur, [txt])
         if idx in (1, 2):
             await ctx.rt.flush_bookkeeper_now()
-            ctx.rt.mind.set_pending_inner_thoughts([])
     await ctx.rt.flush_bookkeeper_now()
 
 
@@ -440,7 +439,6 @@ async def _run_deep_a_dismissive(ctx: ScenarioCtx) -> None:
     _seed_deep_a_state(ctx, t0)
     await ctx.send_turn("Deep-A-Dismissive.1 (+0m)", t0, ["感觉你这两天说话好像有点闷，最近还好吗？"])
     await ctx.rt.flush_bookkeeper_now()
-    ctx.rt.mind.set_pending_inner_thoughts([])
     await ctx.send_turn(
         "Deep-A-Dismissive.2 (+7m)",
         t0 + timedelta(minutes=7),
