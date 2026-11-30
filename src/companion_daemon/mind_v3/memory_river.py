@@ -851,7 +851,8 @@ class MemoryRiver:
         clean_origin = (origin_hint or "").strip()[:48]
         clean_replace = (replaces_keyword or "").strip()[:48]
         occ_cst = to_shanghai(occurred_at) or self._clock.now()
-        emb = await self.embed_text(clean_body) if embed else None
+        embed_input = f"{clean_body} {clean_origin}".strip()
+        emb = await self.embed_text(embed_input) if embed else None
         new_bi = _cjk_bigrams(clean_body)
         rep_bi = _cjk_bigrams(clean_replace) if len(clean_replace) >= 2 else set()
 
@@ -888,6 +889,10 @@ class MemoryRiver:
                     inherited_origin = old_origin
 
         final_origin = clean_origin or inherited_origin
+        if embed and not clean_origin and final_origin:
+            emb_with_origin = await self.embed_text(f"{clean_body} {final_origin}".strip())
+            if emb_with_origin:
+                emb = emb_with_origin
         stored_text = (
             f"{clean_body}{_SEMANTIC_ORIGIN_SEP}{final_origin}" if final_origin else clean_body
         )
@@ -1072,23 +1077,32 @@ class MemoryRiver:
             if _is_excluded_by_projected(rec):
                 excluded_ids.add(rec.mem_id)
                 continue
-            search_text = _split_semantic_repertoire(rec.text)[0] if rec.kind == "semantic_repertoire" else rec.text
+            search_text = (
+                " ".join(p for p in _split_semantic_repertoire(rec.text) if p)
+                if rec.kind == "semantic_repertoire"
+                else rec.text
+            )
             has_dense = bool(q_emb and rec.embedding and len(q_emb) == len(rec.embedding))
             dense = _cosine(q_emb, rec.embedding) if has_dense else 0.0  # type: ignore[arg-type]
             r_bi = _cjk_bigrams(search_text)
             lex = len(q_bi & r_bi) / max(1, min(len(q_bi), 6)) if (q_bi and r_bi) else 0.0
             base_rel = (0.72 * dense + 0.28 * lex) if has_dense else lex
+            eff_rel = (
+                min(1.0, dense + 0.28 * lex)
+                if (has_dense and rec.kind == "semantic_repertoire")
+                else base_rel
+            )
             # Gate on genuine relevance so recency alone never drags unrelated memories in.
             # IRON SAFETY INVARIANT: Direct Step-2 episodic/fact/semantic cue matches ALWAYS stay
             # at 100% full sensitivity even when `low_bandwidth=True` (so paraphrased commitments
             # with strong dense cosine NEVER get dropped due to fatigue!); `low_bandwidth` ONLY
             # narrows unprompted tangential 20y drift (Step 1 arcs, Step 2b non-scene drift, Step 3).
-            passes = (base_rel >= 0.36 or lex >= 0.25) if has_dense else (lex >= 0.16)
+            passes = (eff_rel >= 0.36 or lex >= 0.25) if has_dense else (lex >= 0.16)
             if not passes:
                 continue
             if rec.kind == "semantic_repertoire" or age_h > 72.0:
                 sem_bonus = 0.06 if rec.kind == "semantic_repertoire" else 0.0
-                sem_scored.append((base_rel + sem_bonus, rec))
+                sem_scored.append((eff_rel + sem_bonus, rec))
             else:
                 epi_scored.append((base_rel, rec))
 

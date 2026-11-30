@@ -456,14 +456,72 @@ def _thought_bigrams(text: str) -> set[str]:
     return {clean[i : i + 2] for i in range(len(clean) - 1)}
 
 
+_THOUGHT_LEX_MIN = 0.32
+_UNDERCURRENT_LEX_MIN = 0.28
+_THOUGHT_BGE_WITH_BIGRAM_MIN = 0.74
+_THOUGHT_BGE_STRONG_MIN = 0.80
+_UNDERCURRENT_BGE_MIN = 0.72
+
+
+def _bigram_overlap_ratio(ba: set[str], bb: set[str]) -> tuple[int, float]:
+    if not ba or not bb:
+        return 0, 0.0
+    shared = len(ba & bb)
+    return shared, shared / max(1, min(len(ba), len(bb)))
+
+
 def _is_near_duplicate_thought(a: str, b: str) -> bool:
     if a == b or a in b or b in a:
         return True
-    ba, bb = _thought_bigrams(a), _thought_bigrams(b)
-    if not ba or not bb:
-        return False
-    overlap = len(ba & bb) / max(1, min(len(ba), len(bb)))
+    _, overlap = _bigram_overlap_ratio(_thought_bigrams(a), _thought_bigrams(b))
     return overlap >= 0.42
+
+
+_TEMPORAL_COMPOUND_BOUNDARY_RE = re.compile(
+    r"(今天|明天|昨天|前天|后天)(?=(?:早上|早晨|上午|中午|下午|傍晚|晚上|夜里|凌晨))"
+)
+
+
+def _resolution_cue_bigrams(text: str) -> set[str]:
+    segmented = _TEMPORAL_COMPOUND_BOUNDARY_RE.sub(r"\1 ", text or "")
+    out: set[str] = set()
+    for part in segmented.split():
+        out.update(_thought_bigrams(part))
+    return out
+
+
+def _matches_resolution_cue(
+    target: str,
+    cue: str,
+    *,
+    target_emb: list[float] | None = None,
+    cue_emb: list[float] | None = None,
+) -> bool:
+    """Match resolved thought/undercurrent cues via substring, bigram paraphrase overlap, or BGE cosine."""
+    tgt = (target or "").strip()
+    kw = (cue or "").strip()
+    if not tgt or not kw:
+        return False
+    if kw in tgt:
+        return True
+    t_bi = _resolution_cue_bigrams(tgt)
+    k_bi = _resolution_cue_bigrams(kw)
+    shared_set = (t_bi & k_bi) if (t_bi and k_bi) else set()
+    shared = len(shared_set)
+    non_generic_shared = any(bg not in _GENERIC_TEMPORAL_BIGRAMS for bg in shared_set)
+    if shared >= 2 and non_generic_shared:
+        overlap = shared / max(1, min(len(t_bi), len(k_bi)))
+        if overlap >= _UNDERCURRENT_LEX_MIN:
+            return True
+    if (
+        non_generic_shared
+        and target_emb is not None
+        and cue_emb is not None
+        and len(target_emb) == len(cue_emb)
+        and _cosine(target_emb, cue_emb) >= _THOUGHT_BGE_WITH_BIGRAM_MIN
+    ):
+        return True
+    return False
 
 
 _strip_prompt_line_tags = strip_prompt_line_tags
@@ -2675,6 +2733,87 @@ class MindCore:
 
         return "\n\n".join(sections)
 
+    async def _filter_unresolved_by_cues(self, items: list[str], cues: list[str]) -> list[str]:
+        """Drop notebook entries matched by resolution cues (substring, bigram paraphrase, or lazy BGE)."""
+        if not items or not cues:
+            return list(items)
+        kept_sync: list[str] = [
+            item for item in items if not any(_matches_resolution_cue(item, cue) for cue in cues)
+        ]
+        if not kept_sync or not hasattr(self.memory, "embed_text"):
+            return kept_sync
+        cue_embs: dict[str, list[float] | None] = {}
+        item_embs: dict[str, list[float] | None] = {}
+        for cue in cues:
+            if len(cue.strip()) < 2:
+                cue_embs[cue] = None
+                continue
+            try:
+                cue_embs[cue] = await self.memory.embed_text(cue)
+            except Exception:
+                cue_embs[cue] = None
+        if not any(cue_embs.values()):
+            return kept_sync
+        kept_final: list[str] = []
+        for item in kept_sync:
+            try:
+                t_emb = item_embs.get(item)
+                if item not in item_embs:
+                    t_emb = await self.memory.embed_text(item)
+                    item_embs[item] = t_emb
+            except Exception:
+                t_emb = None
+            if any(
+                _matches_resolution_cue(item, cue, target_emb=t_emb, cue_emb=cue_embs.get(cue))
+                for cue in cues
+            ):
+                continue
+            kept_final.append(item)
+        return kept_final
+
+    def resolve_lingering_by_indices(
+        self,
+        indices: list[int] | tuple[int, ...] | set[int],
+        *,
+        expected_texts: dict[int, str] | None = None,
+        now: datetime | None = None,
+    ) -> int:
+        """Clear lingering_thoughts resolved by WorldEngine progress while preserving MindCore ownership."""
+        if not indices:
+            return 0
+        now_cst = to_shanghai(now) or self._clock.now()
+        latest_nb = self.store.load_notebook()
+        if latest_nb.updated_at is not None and (
+            self.notebook.updated_at is None or latest_nb.updated_at > self.notebook.updated_at
+        ):
+            self.notebook = latest_nb
+        cur = list(self.notebook.lingering_thoughts)
+        if not cur:
+            return 0
+        to_drop_idx: set[int] = set()
+        to_drop_texts: set[str] = set()
+        for raw_i in indices:
+            try:
+                idx = int(raw_i)
+            except (TypeError, ValueError):
+                continue
+            if expected_texts and idx in expected_texts:
+                exp_t = expected_texts[idx]
+                if 0 <= idx < len(cur) and cur[idx] == exp_t:
+                    to_drop_idx.add(idx)
+                elif exp_t in cur:
+                    to_drop_texts.add(exp_t)
+            elif 0 <= idx < len(cur):
+                to_drop_idx.add(idx)
+        if not to_drop_idx and not to_drop_texts:
+            return 0
+        kept = [txt for idx, txt in enumerate(cur) if idx not in to_drop_idx and txt not in to_drop_texts]
+        removed = len(cur) - len(kept)
+        if removed > 0:
+            self.notebook.lingering_thoughts = kept
+            self.store.save_notebook(self.notebook, at=now_cst)
+        return removed
+
     def _upsert_concrete_anchor(self, clean_body: str, dated_entry: str) -> bool:
         """Upsert a concrete anchor into `LivingNotebook.concrete_anchors`; returns True when newly added."""
         dup_idx: int | None = None
@@ -2726,7 +2865,7 @@ class MindCore:
                     self.notebook.dominant_tide = cleaned_tide[:220]
                     self.store.save_kv("dominant_tide_updated_at", now_cst.isoformat(), at=now_cst)
 
-        # Resolve cleared thoughts before adding any new ones (accept string OR list of keywords)
+        # Resolve cleared thoughts before adding any new ones (accept string OR list of cues)
         raw_res_kw = upd.get("resolved_thought_keyword")
         res_kws: list[str] = []
         if isinstance(raw_res_kw, list):
@@ -2736,16 +2875,15 @@ class MindCore:
             if single_rk:
                 res_kws = [single_rk]
         if res_kws:
-            self.notebook.lingering_thoughts = [
-                t for t in self.notebook.lingering_thoughts if not any(kw in t for kw in res_kws)
-            ]
+            self.notebook.lingering_thoughts = await self._filter_unresolved_by_cues(
+                self.notebook.lingering_thoughts, res_kws
+            )
 
         new_thought = _opt_str(upd.get("add_lingering_thought"))
         if new_thought:
             clipped = _safe_clip_zh(_anchor_relative_dates(new_thought, now_cst), 108)
             if clipped:
-                # Replace near-duplicate or same-incident paraphrases in-place (lexical >=0.32 OR BGE cosine
-                # >=0.74 with >=1 shared bigram OR >=0.80 standalone) instead of snowballing 4-5 variants!
+                # Replace near-duplicate or same-incident paraphrases in-place instead of snowballing.
                 new_lt_bi = _thought_bigrams(clipped)
                 new_lt_emb: list[float] | None = None
                 if self.notebook.lingering_thoughts and hasattr(self.memory, "embed_text"):
@@ -2758,12 +2896,8 @@ class MindCore:
                     if _is_near_duplicate_thought(old_t, clipped):
                         continue
                     old_lt_bi = _thought_bigrams(old_t)
-                    shared_lt = len(new_lt_bi & old_lt_bi) if (new_lt_bi and old_lt_bi) else 0
-                    if (
-                        new_lt_bi
-                        and old_lt_bi
-                        and (shared_lt / max(1, min(len(new_lt_bi), len(old_lt_bi)))) >= 0.32
-                    ):
+                    shared_lt, ov_lt = _bigram_overlap_ratio(new_lt_bi, old_lt_bi)
+                    if ov_lt >= _THOUGHT_LEX_MIN:
                         continue
                     if new_lt_emb is not None and hasattr(self.memory, "embed_text"):
                         try:
@@ -2772,7 +2906,9 @@ class MindCore:
                             old_lt_emb = None
                         if old_lt_emb and len(old_lt_emb) == len(new_lt_emb):
                             sim_lt = _cosine(new_lt_emb, old_lt_emb)
-                            if sim_lt >= 0.80 or (shared_lt >= 1 and sim_lt >= 0.74):
+                            if sim_lt >= _THOUGHT_BGE_STRONG_MIN or (
+                                shared_lt >= 1 and sim_lt >= _THOUGHT_BGE_WITH_BIGRAM_MIN
+                            ):
                                 continue
                     kept_thoughts.append(old_t)
                 kept_thoughts.append(clipped)
@@ -2827,15 +2963,14 @@ class MindCore:
             if single_ru:
                 res_u_kws = [single_ru]
         if res_u_kws:
-            self.notebook.undercurrents = [
-                u for u in self.notebook.undercurrents if not any(kw in u for kw in res_u_kws)
-            ]
+            self.notebook.undercurrents = await self._filter_unresolved_by_cues(
+                self.notebook.undercurrents, res_u_kws
+            )
 
         new_under = _opt_str(upd.get("update_undercurrent") or upd.get("add_undercurrent"))
         if new_under:
             clipped_u = new_under[:180]
-            # Dedupe against near-duplicate or same-topic paraphrases (lexical >=0.28, whole-sentence
-            # BGE >=0.72, OR compound-clause BGE >=0.74) so repeated updates supersede in-place!
+            # Dedupe against near-duplicate or same-topic paraphrases so repeated updates supersede in-place.
             new_bi = _thought_bigrams(clipped_u)
             new_emb: list[float] | None = None
             clause_embs: list[tuple[set[str], list[float]]] = []
@@ -2850,13 +2985,12 @@ class MindCore:
                 if _is_near_duplicate_thought(old_u, clipped_u):
                     continue
                 old_bi = _thought_bigrams(old_u)
-                if new_bi and old_bi and (len(new_bi & old_bi) / max(1, min(len(new_bi), len(old_bi)))) >= 0.28:
+                shared_u, ov_u = _bigram_overlap_ratio(new_bi, old_bi)
+                if ov_u >= _UNDERCURRENT_LEX_MIN:
                     continue
                 if (
                     new_emb is not None
-                    and new_bi
-                    and old_bi
-                    and len(new_bi & old_bi) >= 1
+                    and shared_u >= 1
                     and hasattr(self.memory, "embed_text")
                 ):
                     try:
@@ -2864,10 +2998,9 @@ class MindCore:
                     except Exception:
                         old_emb = None
                     if old_emb and len(old_emb) == len(new_emb):
-                        if _cosine(new_emb, old_emb) >= 0.72:
+                        if _cosine(new_emb, old_emb) >= _UNDERCURRENT_BGE_MIN:
                             continue
-                        # Compound sentence merging 2 existing threads (e.g. grad path + family bookstore):
-                        # lazily check clause-level BGE cosine >= 0.74 (requiring >=1 shared clause bigram!).
+                        # Compound sentence merging 2 existing threads: lazily check clause-level BGE match.
                         if not clauses_ready:
                             clauses_ready = True
                             raw_clauses = [
@@ -2887,7 +3020,7 @@ class MindCore:
                                     if c_emb and len(c_emb) == len(new_emb):
                                         clause_embs.append((c_bi, c_emb))
                         if any(
-                            len(c_bi & old_bi) >= 1 and _cosine(c_emb, old_emb) >= 0.74
+                            len(c_bi & old_bi) >= 1 and _cosine(c_emb, old_emb) >= _THOUGHT_BGE_WITH_BIGRAM_MIN
                             for c_bi, c_emb in clause_embs
                         ):
                             continue
@@ -3265,7 +3398,7 @@ class MindCore:
             recent_evs = [
                 ev
                 for ev in self.store.recent_world_events(limit=6)
-                if 0.0 <= (now_cst - ev.occurred_at.astimezone(SHANGHAI_TZ)).total_seconds() <= 24.0 * 3600.0
+                if ev.occurred_at.astimezone(SHANGHAI_TZ) <= now_cst
             ][-4:]
             if recent_evs:
                 ev_lines = "\n".join(
@@ -3273,7 +3406,7 @@ class MindCore:
                     for ev in recent_evs
                 )
                 world_ev_section = (
-                    "\n\n【近 24 小时已发生的客观现实进展（若某条旧挂念/旧暗流已在此办妥落地，请同步用 resolved_*_keyword 清除）】\n"
+                    "\n\n【近期已发生的客观现实进展（若某条旧挂念/旧暗流已在此办妥落地，请同步用 resolved_*_keyword 清除）】\n"
                     f"{ev_lines}"
                 )
         prompt = (
@@ -3801,11 +3934,11 @@ class MindCore:
                 user_prompt=prompt,
                 purpose="mind_v3_consolidation",
                 temperature=0.35,
-                max_tokens=1200,
+                max_tokens=2400,
             )
         except Exception:
             return False
-        if not isinstance(raw_out, dict):
+        if not isinstance(raw_out, dict) or "parse_error" in raw_out:
             return False
 
         # Reload latest notebook right before applying consolidated deltas so concurrent foreground

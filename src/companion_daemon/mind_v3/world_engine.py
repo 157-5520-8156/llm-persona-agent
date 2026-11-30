@@ -496,9 +496,9 @@ def describe_raw_somatic_substrate(
             bits.append("人莫名有点轻快坐不住")
         else:
             bits.append("心里有点紧、静不太下来")
-    elif core_affect_valence <= -0.34:
+    elif core_affect_valence <= -0.24:
         bits.append("整个人莫名提不起劲")
-    elif core_affect_valence >= 0.38:
+    elif core_affect_valence >= 0.26:
         bits.append("心情莫名挺轻松")
     return "；".join(bits)
 
@@ -691,6 +691,9 @@ class WorldEngine:
             else bool(bootstrap_day0_horizon)
         )
         self.last_semantic_takeaway: dict[str, str] | None = None
+        self.last_resolved_lingering_indices: list[int] = []
+        self.last_resolved_lingering_map: dict[int, str] = {}
+        self._last_prompted_lingering_map: dict[int, str] = {}
         self._seed_core_npcs_if_empty()
 
     def _seed_core_npcs_if_empty(self) -> None:
@@ -1533,8 +1536,13 @@ class WorldEngine:
 
         nb = self.store.load_notebook()
         mood_bits = [f"当前心境：{nb.current_mood}"]
-        if nb.lingering_thoughts:
-            mood_bits.append(f"心里挂着的事：{nb.lingering_thoughts[-1]}")
+        prompt_thoughts = list(nb.lingering_thoughts[-6:])
+        self._last_prompted_lingering_map = {idx: t for idx, t in enumerate(prompt_thoughts)}
+        if prompt_thoughts:
+            mood_bits.append(
+                "心里挂着的事：\n"
+                + "\n".join(f"  [L{idx}] {t}" for idx, t in enumerate(prompt_thoughts))
+            )
         recent_chat = self.store.recent_messages(3)
         if recent_chat:
             chat_brief = " / ".join(
@@ -1912,6 +1920,9 @@ class WorldEngine:
         """
         local = to_shanghai(now) or self._clock.now()
         self.last_semantic_takeaway = None
+        self.last_resolved_lingering_indices = []
+        self.last_resolved_lingering_map = {}
+        self._last_prompted_lingering_map = {}
         embodied = self.load_embodied()
         meta = self._load_meta()
         prev_emb_updated_at = embodied.updated_at
@@ -2114,6 +2125,31 @@ class WorldEngine:
             for eid in resolved_ev_ids:
                 if str(eid or "").strip():
                     self.store.resolve_world_event_boundary(str(eid).strip())
+
+        raw_res_lingering = payload.get("resolved_lingering_indices")
+        if isinstance(raw_res_lingering, list):
+            parsed_idx: list[int] = []
+            seen_idx: set[int] = set()
+            for item in raw_res_lingering:
+                idx_val: int | None = None
+                if isinstance(item, int) and not isinstance(item, bool):
+                    idx_val = item
+                elif isinstance(item, str):
+                    m = re.fullmatch(r"\[?\s*[Ll]?(\d+)\s*\]?", item.strip())
+                    if m:
+                        idx_val = int(m.group(1))
+                if (
+                    idx_val is not None
+                    and idx_val >= 0
+                    and idx_val in self._last_prompted_lingering_map
+                    and idx_val not in seen_idx
+                ):
+                    seen_idx.add(idx_val)
+                    parsed_idx.append(idx_val)
+            self.last_resolved_lingering_indices = parsed_idx
+            self.last_resolved_lingering_map = {
+                idx: self._last_prompted_lingering_map[idx] for idx in parsed_idx
+            }
 
         # Single-direction living slang intake from external feeds ONLY (never self-echo!)
         raw_slang = payload.get("fresh_slang")

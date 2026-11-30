@@ -1116,6 +1116,21 @@ class MindV3Runtime:
         )
         ev = await self.world.tick(now=turn_now)
         self._last_world_tick_at = turn_now
+        raw_res_idx = list(getattr(self.world, "last_resolved_lingering_indices", []) or [])
+        raw_res_map = dict(getattr(self.world, "last_resolved_lingering_map", {}) or {})
+        if hasattr(self.world, "last_resolved_lingering_indices"):
+            self.world.last_resolved_lingering_indices = []
+        if hasattr(self.world, "last_resolved_lingering_map"):
+            self.world.last_resolved_lingering_map = {}
+        if raw_res_idx and hasattr(self.mind, "resolve_lingering_by_indices"):
+            try:
+                self.mind.resolve_lingering_by_indices(
+                    raw_res_idx,
+                    expected_texts=raw_res_map or None,
+                    now=turn_now,
+                )
+            except Exception as exc:
+                logger.warning("Failed resolving world-completed lingering thoughts: %s", exc)
         raw_world_sem = getattr(self.world, "last_semantic_takeaway", None)
         pending_world_sem: dict[str, Any] | None = (
             dict(raw_world_sem)

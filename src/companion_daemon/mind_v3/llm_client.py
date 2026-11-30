@@ -782,17 +782,17 @@ class UnifiedLLMClient:
         err = ""
         raw = ""
 
+        is_mind_turn = (
+            purpose.startswith("mind_v3_")
+            and "consolidation" not in purpose
+            and "bookkeeper" not in purpose
+        )
         # Enable DeepSeek lowthink for MindCore dialogue/reflection turns when configured,
         # while explicitly disabling thinking on Cold-Writer background JSON jobs (bookkeeper,
         # consolidation, world_engine) for DeepSeek V4 endpoints that otherwise default to thinking ON.
         ds_effort = ""
         if self.provider == "deepseek":
             raw_eff = str(getattr(self.config, "deepseek_reasoning_effort", "low") or "").strip().lower()
-            is_mind_turn = (
-                purpose.startswith("mind_v3_")
-                and "consolidation" not in purpose
-                and "bookkeeper" not in purpose
-            )
             if is_mind_turn and raw_eff in {"low", "medium", "high"}:
                 ds_effort = raw_eff
             elif (not is_mind_turn) and any(
@@ -955,16 +955,19 @@ class UnifiedLLMClient:
                 "中文对话引用请用「」或“”。）"
             )
             retry_temp = min(float(temperature), 0.5)
+            retry_max_tokens = max(int(max_tokens), 2400)
             try:
                 if self.provider == "deepseek":
                     assert self._http is not None
+                    retry_ds_effort = ds_effort or ("disabled" if not is_mind_turn else "")
                     retry_payload = build_deepseek_payload(
                         model=self.model,
                         system_prompt=system_prompt,
                         user_prompt=retry_prompt,
                         temperature=retry_temp,
                         image_data_urls=cleaned_images or None,
-                        max_tokens=max_tokens,
+                        max_tokens=retry_max_tokens,
+                        reasoning_effort=retry_ds_effort,
                     )
                     r2 = await self._http.post(self._deepseek_endpoint, json=retry_payload)
                     r2.raise_for_status()
@@ -989,7 +992,7 @@ class UnifiedLLMClient:
                         user_prompt=retry_prompt,
                         temperature=retry_temp,
                         image_data_urls=cleaned_images or None,
-                        max_tokens=max_tokens,
+                        max_tokens=retry_max_tokens,
                         reasoning_effort="off",
                         json_mode=True,
                     )
@@ -1016,9 +1019,10 @@ class UnifiedLLMClient:
                         user_prompt=retry_prompt,
                         temperature=retry_temp,
                         image_data_urls=cleaned_images or None,
-                        max_tokens=max_tokens,
+                        max_tokens=retry_max_tokens,
                         json_mode=True,
                         enable_prompt_cache=True,
+                        reasoning_effort="off",
                     )
                     r2 = await self._http.post(self._openrouter_endpoint, json=retry_payload)
                     r2.raise_for_status()

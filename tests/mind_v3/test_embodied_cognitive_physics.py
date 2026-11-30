@@ -1619,7 +1619,7 @@ async def test_track_a_wave2_unembedded_prehistory_guard_logical_chain_bookkeepe
        while exact high-overlap unembedded rows (>=4 bigrams, lex>=0.50) and fully offline corpora still work;
     2) `_collect_logical_chat_turns` prevents Celia's own multi-bubble Turn-1 reply from self-tripping VAN
        `ongoing_deep_chain`, and `_build_multicue_recall_query` never injects prior bubbles into `_LOW_INFO_RE` fillers;
-    3) `bookkeep_turns` receives recent <=24h `WorldEvent` progress so completed errands get resolved;
+    3) `bookkeep_turns` receives recent `WorldEvent` progress (across day boundaries) so completed errands resolve;
     4) `_apply_notebook_update` supersedes semantically duplicate `undercurrents` (BGE cos>=0.72) in-place
        without touching orthogonal topics, and accepts list `resolved_undercurrent_keyword`;
     5) `channel_qq.deliver_action` suppresses `short_continue` behind >=3-bubble bursts while allowing <=2 bubbles.
@@ -1735,7 +1735,16 @@ async def test_track_a_wave2_unembedded_prehistory_guard_logical_chain_bookkeepe
         assert spy_log[-1]["query"] == "行吧哈哈"
         assert spy_log[-1]["low_bandwidth"] is True
 
-        # 3) Bookkeeper receives recent <=24h WorldEvents so completed tasks can resolve lingering thoughts
+        # 3) Bookkeeper receives recent WorldEvents across >24h day boundaries so completed tasks can resolve
+        store.add_world_event(
+            WorldEvent(
+                event_id="we:whitefog-old-crossday",
+                occurred_at=t_next - timedelta(hours=36),
+                causal_weight="ambient",
+                summary="昨天下午已交掉文学理论读书报告的电子版。",
+                unknown_boundary="",
+            )
+        )
         store.add_world_event(
             WorldEvent(
                 event_id="we:whitefog-done",
@@ -1758,8 +1767,9 @@ async def test_track_a_wave2_unembedded_prehistory_guard_logical_chain_bookkeepe
         )
         assert llm.json_calls
         bk_prompt = llm.json_calls[-1]["user_prompt"]
-        assert "近 24 小时已发生的客观现实进展" in bk_prompt
+        assert "近期已发生的客观现实进展" in bk_prompt
         assert "白雾" in bk_prompt
+        assert "读书报告" in bk_prompt
 
         # 4) Semantic undercurrent supersession (BGE cos>=0.72) + list `resolved_undercurrent_keyword`
         vec_map = {
@@ -4281,5 +4291,338 @@ async def test_commit1_structured_embodied_invariants_and_bookkeeper_proposal(tm
         assert e_morn.location == "华东师大宿舍书桌前"
         assert e_morn.current_activity == "起床换好衣服整理书包"
         assert e_morn.co_presence == "周祺在洗漱"
+    finally:
+        await rt.aclose()
+
+
+@pytest.mark.asyncio
+async def test_commit2_consolidation_guard_cross_day_resolution_somatic_and_semantic_recall(
+    tmp_path: Path,
+) -> None:
+    """Commit 2 Track A closure tests:
+    1) `consolidate_long_term_memory` rejects `parse_error` without advancing `last_consolidation_meta`,
+       and requests `max_tokens=2400` on valid runs;
+    2) DeepSeek JSON retry forwards non-thinking `reasoning_effort` and `max_tokens >= 2400`;
+    3) `_matches_resolution_cue` matches paraphrased cues (`下午改时间那事` -> `下午那事`) for both
+       `lingering_thoughts` and `undercurrents`, while rejecting pure temporal-only coincidences;
+    4) `WorldEngine` prompts numbered `[L0]..[L2]` lingering_thoughts and `MindV3Runtime.run_world_tick`
+       clears `resolved_lingering_indices` through `MindCore`;
+    5) Low-arousal somatic substrate (`affect=(-0.28, 0.14)`) renders non-empty texture;
+    6) `semantic_repertoire` indexes `body + origin_hint` and recalls abstract cross-topic queries.
+    """
+    import dataclasses as _dataclasses
+    import math as _math
+
+    from companion_daemon.mind_v3.clock import FakeClock
+    from companion_daemon.mind_v3.llm_client import UnifiedLLMClient
+
+    cfg = _make_config(tmp_path)
+    t0 = _cst(2026, 11, 28, 21, 0)
+
+    class _StubConsolidationLLM:
+        def __init__(self, json_replies: list[dict[str, Any]]) -> None:
+            self._replies = list(json_replies)
+            self.json_calls: list[dict[str, Any]] = []
+            self.calls = self.json_calls
+
+        async def complete_json(self, **kwargs: Any) -> tuple[dict[str, Any], CallTelemetry]:
+            self.json_calls.append(kwargs)
+            rep = self._replies.pop(0) if self._replies else {}
+            return rep, CallTelemetry(
+                recorded_at=t0,
+                provider="test",
+                model="test",
+                purpose=str(kwargs.get("purpose") or ""),
+                latency_ms=1,
+                prompt_tokens=10,
+                cache_hit_tokens=0,
+                completion_tokens=10,
+                cost_cny=0.0,
+            )
+
+        async def complete_text(self, **kwargs: Any) -> tuple[str, str, CallTelemetry]:
+            return "", "", CallTelemetry(
+                recorded_at=t0,
+                provider="test",
+                model="test",
+                purpose=str(kwargs.get("purpose") or ""),
+                latency_ms=1,
+                prompt_tokens=10,
+                cache_hit_tokens=0,
+                completion_tokens=10,
+                cost_cny=0.0,
+            )
+
+    llm = _StubConsolidationLLM(
+        [
+            {"parse_error": "truncated", "messages": []},
+            {
+                "evolving_chronicle": None,
+                "semantic_repertoire_updates": [],
+                "stable_portrait": None,
+                "idioculture": None,
+                "self_narrative": None,
+                "keep_lingering_thoughts": None,
+                "keep_undercurrents": None,
+                "keep_counterpart_threads": None,
+                "dominant_tide": None,
+                "relational_feel": None,
+                "chapter_memory": None,
+                "chapter_known_by_user": False,
+            },
+            {
+                "event": {
+                    "causal_weight": "ambient",
+                    "summary": "在二教走廊正好遇见他把改后的论文打印稿递过来，当面顺好了安排。",
+                    "unknown_boundary": "",
+                    "involved_npcs": [],
+                    "irreversible": False,
+                },
+                "resolved_lingering_indices": ["L0"],
+            },
+        ]
+    )
+    rt = MindV3Runtime(cfg, llm=llm, feeds=None, clock=FakeClock(t0), pacing_enabled=False)  # type: ignore[arg-type]
+    try:
+        # 1) parse_error MUST return False and MUST NOT advance last_consolidation_meta
+        rt.mind.notebook.concrete_anchors = ["[11-28 19:00] 晚饭吃了馄饨"]
+        assert rt.store.load_kv("last_consolidation_meta") is None
+        ran_fail = await rt.mind.consolidate_long_term_memory(now=t0, force=True)
+        assert ran_fail is False
+        assert rt.store.load_kv("last_consolidation_meta") is None
+        assert llm.json_calls[-1]["max_tokens"] == 2400
+
+        # Next valid response DOES succeed and advance meta
+        ran_ok = await rt.mind.consolidate_long_term_memory(now=t0 + timedelta(minutes=5), force=True)
+        assert ran_ok is True
+        assert rt.store.load_kv("last_consolidation_meta") is not None
+
+        # 2) DeepSeek JSON retry forwards reasoning_effort="disabled" & max_tokens >= 2400
+        import json as _json
+
+        import httpx as _httpx
+
+        ds_cfg = _dataclasses.replace(
+            _make_config(tmp_path),
+            deepseek_api_key="sk-test",
+            deepseek_model="deepseek-v4",
+        )
+        captured_ds_payloads: list[dict[str, Any]] = []
+
+        def _ds_handler(request: _httpx.Request) -> _httpx.Response:
+            captured_ds_payloads.append(_json.loads(request.content.decode("utf-8")))
+            if len(captured_ds_payloads) == 1:
+                return _httpx.Response(
+                    200,
+                    json={
+                        "choices": [{"message": {"content": '{"bad": '}}],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                    },
+                )
+            return _httpx.Response(
+                200,
+                json={
+                    "choices": [{"message": {"content": '{"ok": true}'}}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                },
+            )
+
+        ds_client = UnifiedLLMClient(
+            ds_cfg,
+            provider_override="deepseek",
+            transport=_httpx.MockTransport(_ds_handler),
+            clock=FakeClock(t0),
+        )
+        try:
+            parsed_ds, _ = await ds_client.complete_json(
+                system_prompt="sys",
+                user_prompt="user",
+                purpose="mind_v3_consolidation",
+                temperature=0.35,
+                max_tokens=1200,
+            )
+            assert parsed_ds == {"ok": True}
+            assert len(captured_ds_payloads) == 2
+            assert captured_ds_payloads[1]["thinking"] == {"type": "disabled"}
+            assert captured_ds_payloads[1]["max_tokens"] >= 2400
+        finally:
+            await ds_client.aclose()
+
+        # Non-DeepSeek providers (`openrouter`, `tokenhub`, `gemini`) MUST ALSO survive parse_error retry!
+        for prov_name, extra_cfg in (
+            ("openrouter", {"openrouter_api_key": "sk-or-test"}),
+            ("tokenhub", {"tokenhub_api_key": "sk-th-test"}),
+            ("gemini", {"gemini_api_key": "sk-gem-test", "gemini_base_url": "https://generativelanguage.googleapis.com"}),
+        ):
+            prov_cfg = _dataclasses.replace(_make_config(tmp_path), **extra_cfg)
+            prov_payloads: list[dict[str, Any]] = []
+
+            def _make_handler(p_name: str, payloads_out: list[dict[str, Any]]):
+                def _handler(request: _httpx.Request) -> _httpx.Response:
+                    payloads_out.append(_json.loads(request.content.decode("utf-8")))
+                    raw_txt = '{"bad": ' if len(payloads_out) == 1 else '{"ok": true}'
+                    if p_name == "gemini":
+                        return _httpx.Response(
+                            200,
+                            json={
+                                "candidates": [{"content": {"parts": [{"text": raw_txt}]}}],
+                                "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5},
+                            },
+                        )
+                    return _httpx.Response(
+                        200,
+                        json={
+                            "choices": [{"message": {"content": raw_txt}}],
+                            "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                        },
+                    )
+
+                return _handler
+
+            prov_client = UnifiedLLMClient(
+                prov_cfg,
+                provider_override=prov_name,
+                transport=_httpx.MockTransport(_make_handler(prov_name, prov_payloads)),
+                clock=FakeClock(t0),
+            )
+            try:
+                parsed_prov, _ = await prov_client.complete_json(
+                    system_prompt="sys",
+                    user_prompt="user",
+                    purpose="world_engine_step",
+                    temperature=0.7,
+                    max_tokens=900,
+                )
+                assert parsed_prov == {"ok": True}, f"retry failed on {prov_name}: {parsed_prov}"
+                assert len(prov_payloads) == 2
+                if prov_name in {"openrouter", "tokenhub"}:
+                    assert prov_payloads[1]["max_tokens"] >= 2400
+            finally:
+                await prov_client.aclose()
+
+        # 3) Paraphrased resolution cues clear lingering_thoughts + undercurrents without pure-temporal misfire
+        rt.mind.notebook.lingering_thoughts = [
+            "这人下午那事，今天还一直没给个准信",
+            "图书馆借书下周三到期记得去续借",
+            "今天下午还要去打印社取讲义",
+        ]
+        rt.mind.notebook.undercurrents = [
+            "关于下午那事一直没个明确说法，心里有点悬着",
+            "下个月回家给爸妈带点新茶叶",
+        ]
+        await rt.mind._apply_notebook_update(
+            MindAction(
+                messages=[],
+                notebook_update={
+                    "resolved_thought_keyword": "下午改时间那事",
+                    "resolved_undercurrent_keyword": "下午改时间那事",
+                },
+            ),
+            now_cst=t0 + timedelta(minutes=10),
+            wakeup_kind="inbound_qq",
+        )
+        assert all("下午那事" not in x for x in rt.mind.notebook.lingering_thoughts)
+        assert any("图书馆借书" in x for x in rt.mind.notebook.lingering_thoughts)
+        assert any("打印社" in x for x in rt.mind.notebook.lingering_thoughts)  # "下午" alone must not misfire!
+        assert rt.mind.notebook.undercurrents == ["下个月回家给爸妈带点新茶叶"]
+
+        # Pure temporal coincidence ("今天下午" vs "今天下午") without content cue MUST NOT clear
+        rt.mind.notebook.lingering_thoughts = ["今天下午要去校医院拿体检单"]
+        await rt.mind._apply_notebook_update(
+            MindAction(messages=[], notebook_update={"resolved_thought_keyword": "今天下午去喝咖啡"}),
+            now_cst=t0 + timedelta(minutes=12),
+            wakeup_kind="inbound_qq",
+        )
+        assert rt.mind.notebook.lingering_thoughts == ["今天下午要去校医院拿体检单"]
+
+        # 4) WorldEngine lists numbered [L0]..[L2] and runtime.run_world_tick clears `resolved_lingering_indices`
+        rt.mind.notebook.lingering_thoughts = [
+            "昨天说好把论文打印稿带给我一直没见人影",
+            "周五文学社讨论提纲还没整理",
+            "嘉兴家里寄来的梅干菜快递还没查单号",
+        ]
+        rt.store.save_notebook(rt.mind.notebook, at=t0 + timedelta(minutes=15))
+        t_world = t0 + timedelta(hours=3)
+        emb_w = rt.world.load_embodied()
+        emb_w.asleep = False
+        emb_w.updated_at = t0 + timedelta(minutes=15)
+        rt.world.save_embodied(emb_w)
+        await rt.run_world_tick(now=t_world)
+        world_user_prompt = llm.json_calls[-1]["user_prompt"]
+        assert "[L0] 昨天说好把论文打印稿带给我" in world_user_prompt
+        assert "[L1] 周五文学社讨论提纲" in world_user_prompt
+        assert "[L2] 嘉兴家里寄来的梅干菜快递" in world_user_prompt
+        assert len(rt.mind.notebook.lingering_thoughts) == 2
+        assert all("论文打印稿" not in t for t in rt.mind.notebook.lingering_thoughts)
+        assert rt.mind.notebook.lingering_thoughts == [
+            "周五文学社讨论提纲还没整理",
+            "嘉兴家里寄来的梅干菜快递还没查单号",
+        ]
+
+        # 5) Somatic low-arousal threshold widened: (-0.28, 0.14) and (0.28, 0.14) produce texture
+        assert "整个人莫名提不起劲" in describe_raw_somatic_substrate(
+            energy_level=0.75,
+            core_affect_valence=-0.28,
+            core_affect_arousal=0.14,
+        )
+        assert "心情莫名挺轻松" in describe_raw_somatic_substrate(
+            energy_level=0.75,
+            core_affect_valence=0.28,
+            core_affect_arousal=0.14,
+        )
+
+        # 6) semantic_repertoire: origin_hint indexed at write+search & cross-topic abstract dense recall
+        vec_q = [1.0, 0.0, 0.0, 0.0]
+        vec_sem_mid = [0.42, _math.sqrt(1.0 - 0.42**2), 0.0, 0.0]  # cos = 0.42 w/ vec_q, 0 shared bigrams!
+        vec_neg = [0.22, 0.0, _math.sqrt(1.0 - 0.22**2), 0.0]  # cos = 0.22 w/ vec_q (and 0.09 w/ mid) -> rejected!
+        seen_embed_inputs: list[str] = []
+
+        async def _fake_embed_sem(text: str) -> list[float]:
+            seen_embed_inputs.append(text)
+            if "划痕" in text or "铅笔批注" in text:
+                return vec_sem_mid
+            if "最容易被哪种不起眼的细节戳中" in text or "《一一》" in text:
+                return vec_q
+            return vec_neg
+
+        rt.memory.embed_text = _fake_embed_sem  # type: ignore[method-assign]
+        await rt.memory.add_semantic_repertoire(
+            takeaway="旧木桌划痕与旧书铅笔批注总比崭新东西更容易留住时间感",
+            occurred_at=t_world - timedelta(days=3),
+            origin_hint="重看《一一》随想",
+            known_by={"self"},
+            embed=True,
+        )
+        await rt.memory.add_semantic_repertoire(
+            takeaway="超市晚上八点半以后的打折熟食摊永远挤满刚下班的大人",
+            occurred_at=t_world - timedelta(days=3),
+            origin_hint="路过菜市场门口",
+            known_by={"self"},
+            embed=True,
+        )
+        assert any("旧木桌划痕" in s and "重看《一一》随想" in s for s in seen_embed_inputs)
+        recalled_cross = await rt.memory.spontaneous_recall(
+            "最容易被哪种不起眼的细节戳中",
+            now=t_world,
+            top_k_prehistory=0,
+            top_k_episodic=0,
+            top_k_semantic=2,
+        )
+        assert any("旧木桌划痕与旧书铅笔批注" in r and "模糊印象：重看《一一》随想" in r for r in recalled_cross)
+        assert all("打折熟食摊" not in r for r in recalled_cross)
+
+        # Also verify offline lexical matching hits `origin_hint` (`《一一》`) without BGE!
+        async def _no_embed(_: str) -> list[float] | None:
+            return None
+
+        rt.memory.embed_text = _no_embed  # type: ignore[method-assign]
+        recalled_origin_lex = await rt.memory.spontaneous_recall(
+            "聊起《一一》里那些不起眼的片刻",
+            now=t_world,
+            top_k_prehistory=0,
+            top_k_episodic=0,
+            top_k_semantic=2,
+        )
+        assert any("旧木桌划痕与旧书铅笔批注" in r for r in recalled_origin_lex)
     finally:
         await rt.aclose()
