@@ -1162,10 +1162,16 @@ async def test_nine_layer_soil_bge_resonance_macro_undercurrents_and_anti_spam(t
 
         rt.memory.embed_text = _fake_embed  # type: ignore[method-assign]
 
-        # Seed macro horizon -> undercurrents populated in LivingNotebook
+        # Macro horizon stays strictly in Tier-1 `macro_life_horizon` and NEVER dual-writes into `nb.undercurrents`
         await rt.world.advance_macro_horizon(now=now, force=True)
-        rt._sync_macro_undercurrents_to_mind()
-        assert any("父母书店" in u for u in rt.mind.notebook.undercurrents)
+        assert rt.store.load_notebook().undercurrents == []
+        assert "大三学业" in rt.mind.effective_system_prompt
+        # Seed notebook undercurrents directly to verify MindCore topic-overlap dedupe keeps orthogonal threads alive
+        rt.mind.notebook.undercurrents = [
+            "怕自己读中文系只有文艺感悟拿不出硬本事",
+            "挂念嘉兴老街父母书店秋冬淡季生意不好",
+        ]
+        rt.store.save_notebook(rt.mind.notebook, at=now)
 
         # Threshold check: unrelated text returns None
         assert await rt.memory.match_bge_prehistory_resonance("今天天气不错去食堂吃了个饭", threshold=0.65) is None

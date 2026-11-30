@@ -1070,19 +1070,6 @@ class MindV3Runtime:
             return False
         return all(m.speaker == "self" for m in recent[-count:])
 
-    def _sync_macro_undercurrents_to_mind(self) -> None:
-        """Keep in-memory MindCore.notebook.undercurrents synced after WorldEngine macro horizon seeds them."""
-        nb_obj = getattr(self.mind, "notebook", None)
-        if nb_obj is None:
-            return
-        stored_nb = self.store.load_notebook()
-        if stored_nb.undercurrents and stored_nb.undercurrents != nb_obj.undercurrents:
-            merged = list(nb_obj.undercurrents)
-            for u in stored_nb.undercurrents:
-                if u not in merged:
-                    merged.append(u)
-            nb_obj.undercurrents = merged[-4:]
-
     def _is_cold_start_private(self, nb: Any | None = None) -> bool:
         """Single source of truth for cold-start 0-QQ privacy.
 
@@ -1133,7 +1120,6 @@ class MindV3Runtime:
         )
         ev = await self.world.tick(now=turn_now)
         self._last_world_tick_at = turn_now
-        self._sync_macro_undercurrents_to_mind()
         raw_world_sem = getattr(self.world, "last_semantic_takeaway", None)
         pending_world_sem: dict[str, Any] | None = (
             dict(raw_world_sem)

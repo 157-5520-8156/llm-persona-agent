@@ -3417,3 +3417,196 @@ async def test_track_b_wave7_symmetric_medium_and_1p_world_memory_hygiene(
         assert "勾起你过往" not in res_bge["spark"] and "可自然联想讲起" not in res_bge["spark"]
     finally:
         store.close()
+
+
+@pytest.mark.asyncio
+async def test_commit1_track_a_invariants_bigrams_tags_sticker_correct_fact_and_sleep_venue(
+    tmp_path: Path,
+) -> None:
+    """Locks Commit 1 Track A deterministic fixes & reverse boundaries:
+    1) `_prehistory_content_bigrams` splits across punctuation/stopwords without bridge-gluing;
+    2) `_strip_prompt_line_tags` strips both leading stamps and trailing `（私下...）` tags;
+    3) `_measure_self_repetition_cue` uses injected `now`/Clock with a 30m sticker window;
+    4) `correct_fact()` updates matching `nb.concrete_anchors` in-place (both standalone and via `_apply_notebook_update`);
+    5) Unified sleep-entry invariant snaps public venues back to home base (dorm or Jiaxing break bedroom),
+       clears public `co_presence` and study/work `physical_friction` across all 3 entry paths.
+    """
+    import math as _math
+    from companion_daemon.mind_v3.clock import FakeClock
+    from companion_daemon.mind_v3.memory_river import _prehistory_content_bigrams
+    from companion_daemon.mind_v3.mind_core import _strip_prompt_line_tags
+    from companion_daemon.mind_v3.models import EpisodicMemory, LivingNotebook
+
+    # 1) Prehistory content-bigram filtering
+    cbi = _prehistory_content_bigrams("忘说了，刚被室友拽出来吃烤肉，自己直接回去")
+    assert "说刚" not in cbi
+    assert "出来" not in cbi and "自己" not in cbi and "直接" not in cbi
+    assert "室友" in cbi and "烤肉" in cbi
+
+    # 2) Leading and trailing meta-tag stripping
+    assert _strip_prompt_line_tags("[11-27 21:15]（私下经历，对方按理不知情） 食堂改论文") == "食堂改论文"
+    assert _strip_prompt_line_tags("[明天] 下午三点去图书馆（私下安排，对方按理不知情）") == "下午三点去图书馆"
+
+    t0 = _cst(2026, 11, 27, 21, 40)
+    clock = FakeClock(t0)
+    cfg = _make_config(tmp_path)
+    llm = _StubPlainLLM()
+    rt = MindV3Runtime(config=cfg, llm=llm, pacing_enabled=False, clock=clock)  # type: ignore[arg-type]
+    try:
+        def _uvec(cx: float) -> list[float]:
+            return [cx, _math.sqrt(max(0.0, 1.0 - cx * cx)), 0.0, 0.0]
+
+        async def _q_embed(_text: str) -> list[float]:
+            return [1.0, 0.0, 0.0, 0.0]
+
+        rt.memory.embed_text = _q_embed  # type: ignore[method-assign]
+        rt.memory.prehistory = [
+            EpisodicMemory(
+                mem_id="pre:c1_filler",
+                kind="prehistory",
+                text="那天自己直接出来在走廊站了会儿，觉得刚才那阵风挺凉。",
+                occurred_at=_cst(2024, 11, 1, 18, 0),
+                known_by={"self"},
+                embedding=_uvec(0.54),
+            ),
+            EpisodicMemory(
+                mem_id="pre:c1_book",
+                kind="prehistory",
+                text="三月周末独自去老福州路逛实体二手书店，旧纸和樟脑味让人静下来。",
+                occurred_at=_cst(2025, 3, 15, 14, 0),
+                known_by={"self"},
+                embedding=_uvec(0.53),
+            ),
+        ]
+        hits_filler = await rt.memory.spontaneous_recall(
+            "我刚才自己直接出来走走，觉得外面风好大", now=t0, top_k_prehistory=2, low_bandwidth=False
+        )
+        assert not any("走廊站了会儿" in h for h in hits_filler)
+        hits_book = await rt.memory.spontaneous_recall(
+            "现在很多实体书店其实早就变味了", now=t0, top_k_prehistory=2, low_bandwidth=False
+        )
+        assert any("老福州路" in h for h in hits_book)
+
+        # 3) Sticker 30m window via FakeClock / explicit `now`
+        rt.store.add_message(
+            ChatMessage(id=None, speaker="self", text="[表情包:摊会儿]", modality="sticker", at=t0)
+        )
+        assert "刚才已经发过表情包了" in (rt.mind._measure_self_repetition_cue(now=t0 + timedelta(minutes=29)) or "")
+        assert "刚才已经发过表情包了" not in (rt.mind._measure_self_repetition_cue(now=t0 + timedelta(minutes=31)) or "")
+        clock.set(t0 + timedelta(minutes=35))
+        assert "刚才已经发过表情包了" not in (rt.mind._measure_self_repetition_cue(now=clock.now()) or "")
+
+        # 4) `correct_fact()` updates matching `nb.concrete_anchors` in-place
+        rt.mind.notebook = LivingNotebook(
+            concrete_anchors=[
+                "[11-26 10:00] 对方住在杭州西湖区",
+                "[11-26 12:00·私下未提] 下周要去医院复查牙科",
+                "[11-26 18:00] 周末约好一起吃云南菜",
+            ]
+        )
+        rt.store.save_notebook(rt.mind.notebook, at=t0)
+        await rt.mind._apply_notebook_update(
+            MindAction(
+                notebook_update={
+                    "correct_fact": {"old_keyword": "西湖区", "new_text": "对方刚搬到杭州滨江区了"}
+                }
+            ),
+            now_cst=t0 + timedelta(hours=1),
+            wakeup_kind="inbound_qq",
+        )
+        nb_corr = rt.store.load_notebook()
+        assert any("滨江区" in a for a in nb_corr.concrete_anchors)
+        assert not any("西湖区" in a for a in nb_corr.concrete_anchors)
+        assert any("云南菜" in a for a in nb_corr.concrete_anchors)
+        # Standalone `MemoryRiver.correct_fact()` preserves privacy tag on private anchor
+        rt.memory.correct_fact("牙科", "复查牙科改期到下个月月初", now=t0 + timedelta(hours=2))
+        nb_priv = rt.store.load_notebook()
+        assert any("下个月月初" in a and "·私下未提]" in a for a in nb_priv.concrete_anchors)
+        assert not any("下周要去医院复查牙科" in a for a in nb_priv.concrete_anchors)
+
+        # 5) Unified sleep-entry venue invariant across all 3 paths
+        # 5a) `apply_self_intention(wants_sleep)` while at library
+        rt.world.save_embodied(
+            EmbodiedState(
+                location="华东师大闵行校区图书馆三楼",
+                current_activity="整理古代文学论文笔记",
+                physical_friction="图书馆自习区不能发语音",
+                co_presence="斜对面几个同学在敲键盘",
+                asleep=False,
+                updated_at=t0,
+            )
+        )
+        rt.world.apply_self_intention("好困，先睡觉了", now=t0 + timedelta(minutes=10))
+        e1 = rt.world.load_embodied()
+        assert e1.asleep is True
+        assert "宿舍" in e1.location and "图书馆" not in e1.location
+        assert e1.co_presence == ""
+        assert e1.physical_friction == "正在睡觉，没看手机"
+
+        # 5b) `_update_circadian(deep_night_settle)` while at canteen during winter break
+        t_win = _cst(2027, 1, 25, 2, 15)
+        rt.store.save_kv("macro_life_horizon", {"current_base_note": "浙江嘉兴老家与父母书店（寒假返乡）"}, at=t_win)
+        rt.world.save_embodied(
+            EmbodiedState(
+                location="校外通宵自习室",
+                current_activity="赶提纲",
+                physical_friction="不能大声说话",
+                co_presence="旁边还有人在背书",
+                awake_hours=15.0,
+                asleep=False,
+                updated_at=t_win - timedelta(minutes=30),
+            )
+        )
+        meta_2 = rt.world._load_meta()
+        e2 = rt.world.load_embodied()
+        rt.world._update_circadian(e2, meta_2, t_win)
+        assert e2.asleep is True
+        assert "嘉兴" in e2.location and "自习室" not in e2.location
+        assert e2.co_presence == ""
+        assert e2.physical_friction == "正在睡觉，没看手机"
+
+        # 5c) `WorldEngine.tick()` `embodied_update(asleep=True)` while in public venue
+        class _SleepTickLLM:
+            async def complete_json(self, **_kw: Any) -> tuple[dict[str, Any], CallTelemetry]:
+                return (
+                    {
+                        "embodied_update": {
+                            "asleep": True,
+                            "current_activity": "关灯睡着了",
+                        },
+                        "event": None,
+                    },
+                    CallTelemetry(
+                        recorded_at=t_win,
+                        provider="stub",
+                        model="stub",
+                        purpose="world_engine_step",
+                        latency_ms=1,
+                        prompt_tokens=1,
+                        cache_hit_tokens=0,
+                        completion_tokens=1,
+                        cost_cny=0.0,
+                    ),
+                )
+
+        rt.store.save_kv("macro_life_horizon", {}, at=t_win)
+        rt.world.llm = _SleepTickLLM()
+        t_pub = _cst(2026, 11, 28, 23, 50)
+        rt.world.save_embodied(
+            EmbodiedState(
+                location="华东师大河东食堂",
+                current_activity="看手机",
+                physical_friction="食堂里人挺吵",
+                co_presence="旁边有人收拾餐盘",
+                asleep=False,
+                updated_at=t_pub - timedelta(hours=2),
+            )
+        )
+        await rt.world.tick(now=t_pub)
+        e3 = rt.world.load_embodied()
+        assert e3.asleep is True
+        assert "宿舍" in e3.location and "食堂" not in e3.location
+        assert e3.co_presence == ""
+        assert e3.physical_friction == "正在睡觉，没看手机"
+    finally:
+        await rt.aclose()

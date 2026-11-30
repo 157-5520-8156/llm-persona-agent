@@ -40,6 +40,39 @@ _LOW_INFO_RE = re.compile(
 )
 _CJK_PARTICLES_RE = re.compile(r"[的了着过吧呢嘛呀啊哦嗯哈就都也还又在把被让给和与跟]")
 _CLAUSE_SPLIT_RE = re.compile(r"[，。！？?!；;\n]+")
+_PREHISTORY_SPLIT_RE = re.compile(
+    r"[^\u4e00-\u9fffA-Za-z0-9]+|[的了着过吧呢嘛呀啊哦嗯哈就都也还又在把被让给和与跟]+"
+)
+# Pure universal Chinese function/discourse/deictic/time bigrams (ZERO character/domain words).
+# Filtered when computing cross-genre prehistory lexical overlap so filler matches like
+# "自己/出来/刚才/觉得/一下/今天" never bypass the BGE-M3 dense floor.
+_PREHISTORY_STOP_BIGRAMS: frozenset[str] = frozenset(
+    {
+        "自己", "我们", "你们", "他们", "她们", "大家", "别人", "人家", "对方",
+        "这个", "那个", "这些", "那些", "什么", "怎么", "怎样", "哪里", "哪儿",
+        "这样", "那样", "这么", "那么", "一下", "一点", "一些", "一种", "一个",
+        "两个", "几个", "很多", "不少", "特别", "非常", "其实", "确实", "真的",
+        "真是", "就是", "不是", "也是", "还是", "都是", "只是", "但是", "不过",
+        "可是", "因为", "所以", "如果", "虽然", "然后", "接着", "后来", "以后",
+        "以前", "之前", "之后", "刚才", "刚刚", "现在", "目前", "已经", "曾经",
+        "一直", "总是", "永远", "从来", "本来", "原来", "可能", "可以", "应该",
+        "需要", "必须", "觉得", "感觉", "以为", "知道", "记得", "发现", "看见",
+        "看到", "看着", "听见", "听到", "出来", "进去", "回来", "回去", "起来",
+        "下去", "过来", "过去", "上去", "下来", "直接", "顺便", "顺手", "随便",
+        "干脆", "反正", "毕竟", "大概", "也许", "好像", "似乎", "有点", "有些",
+        "没有", "没啥", "没事", "不能", "不会", "不想", "不用", "不准", "不要",
+        "不错", "很好", "挺好", "还好", "好的", "行吧", "今天", "明天", "昨天",
+        "今晚", "昨晚", "明晚", "早上", "上午", "中午", "下午", "晚上", "夜里",
+        "半夜", "周末", "上周", "下周", "最近", "前阵", "那阵", "那天", "那会",
+        "当时", "时候", "时间", "一看", "一听", "一想", "一说", "说起", "说到",
+        "说道", "说是", "说了", "一起", "一边", "一面", "一样", "一般", "突然",
+        "忽然", "居然", "竟然", "明明", "偏偏", "干嘛", "为啥", "稍微",
+        "倒不", "反而", "而且", "或者", "要是", "就算", "哪怕",
+    }
+)
+_PREHISTORY_STOP_RE = re.compile(
+    "|".join(sorted((re.escape(w) for w in _PREHISTORY_STOP_BIGRAMS), key=len, reverse=True))
+)
 
 # Legacy v2 tool-call instruction embedded in autobiographical_traces._HEADER (strip in v3)
 _LEGACY_V2_ATLAS_SENTENCE = (
@@ -89,6 +122,56 @@ def _cjk_bigrams(text: str) -> set[str]:
     if len(clean) < 2:
         return {clean} if clean else set()
     return {clean[i : i + 2] for i in range(len(clean) - 1)}
+
+
+def _prehistory_content_bigrams(text: str) -> set[str]:
+    """Extract content-bearing bigrams by splitting on punctuation/whitespace/particles and
+    universal stop-words (never gluing bridge bigrams across boundaries or adjacent stop-words)."""
+    out: set[str] = set()
+    for seg in _PREHISTORY_SPLIT_RE.split((text or "").lower()):
+        if len(seg) < 2:
+            continue
+        for sub in _PREHISTORY_STOP_RE.split(seg):
+            if len(sub) < 2:
+                continue
+            for i in range(len(sub) - 1):
+                bg = sub[i : i + 2]
+                if bg not in _PREHISTORY_STOP_BIGRAMS:
+                    out.add(bg)
+    return out
+
+
+def update_matching_concrete_anchors(
+    anchors: list[str],
+    old_keyword: str,
+    new_text: str,
+    *,
+    now_cst: datetime,
+    is_private: bool = False,
+) -> tuple[list[str], bool]:
+    """Update matching entries in `concrete_anchors` in-place when `correct_fact` supersedes an old fact."""
+    kw = (old_keyword or "").strip()
+    clean_new = (new_text or "").strip()
+    if not kw or not clean_new or not anchors:
+        return list(anchors), False
+    if not any(kw in a for a in anchors):
+        return list(anchors), False
+    stamp = now_cst.strftime("%m-%d %H:%M")
+    had_priv_tag = any(kw in a and "·私下未提]" in a for a in anchors)
+    priv_suffix = "·私下未提" if (is_private or had_priv_tag) else ""
+    max_body = 110 if priv_suffix else 116
+    body = _soft_hazy_clip(clean_new, max_chars=max_body)
+    updated_anchor = f"[{stamp}{priv_suffix}] {body}"
+    out: list[str] = []
+    inserted = False
+    for a in anchors:
+        if kw in a:
+            if not inserted:
+                out.append(updated_anchor)
+                inserted = True
+        else:
+            out.append(a)
+    return out, True
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
@@ -504,6 +587,7 @@ class MemoryRiver:
         self.store = store
         self._clock: Clock = resolve_clock(clock)
         self.prehistory: list[EpisodicMemory] = []
+        self._prehistory_content_bi_cache: dict[str, tuple[str, set[str]]] = {}
         self.bge_matched_count: int = 0
 
         try:
@@ -1028,14 +1112,23 @@ class MemoryRiver:
             corpus_has_dense = bool(q_emb) and any(
                 bool(r.embedding) and len(r.embedding) == len(q_emb) for r in self.prehistory
             )
+            q_cbi = _prehistory_content_bigrams(q)
             for rec in self.prehistory:
                 has_dense = bool(q_emb and rec.embedding and len(q_emb) == len(rec.embedding))
                 dense = _cosine(q_emb, rec.embedding) if has_dense else 0.0  # type: ignore[arg-type]
-                r_bi = _cjk_bigrams(rec.text)
-                shared_ov = len(q_bi & r_bi) if (q_bi and r_bi) else 0
-                lex = shared_ov / max(1, min(len(q_bi), 8)) if (q_bi and r_bi) else 0.0
-                score = (0.72 * dense + 0.28 * lex) if has_dense else lex
                 if has_dense:
+                    # Use clause-split, stopword-filtered content bigrams so filler/cross-boundary
+                    # bigrams ("自己/出来/刚才/说刚") never pull in irrelevant 20y memoirs while
+                    # genuine colloquial-to-prose domain overlaps ("实体/书店", "表情/手机") pass.
+                    cached_cbi = self._prehistory_content_bi_cache.get(rec.mem_id)
+                    if cached_cbi is not None and cached_cbi[0] == rec.text:
+                        r_cbi = cached_cbi[1]
+                    else:
+                        r_cbi = _prehistory_content_bigrams(rec.text)
+                        self._prehistory_content_bi_cache[rec.mem_id] = (rec.text, r_cbi)
+                    content_ov = len(q_cbi & r_cbi) if (q_cbi and r_cbi) else 0
+                    content_lex = content_ov / max(1, min(len(q_cbi), 8)) if (q_cbi and r_cbi) else 0.0
+                    score = 0.72 * dense + 0.28 * content_lex
                     # Evaluate dense cosine directly alongside hybrid score so colloquial-to-prose
                     # deep-talk recall works (BGE-M3 topical matches sit around 0.50-0.58) while
                     # low_bandwidth stays strict and ungrounded lexical noise (<0.50) stays rejected.
@@ -1044,22 +1137,22 @@ class MemoryRiver:
                     lex_dense_floor = 0.60 if low_bandwidth else 0.50
                     passes = (
                         dense >= dense_only_floor
-                        or (score >= fused_floor and dense >= lex_dense_floor)
+                        or (score >= fused_floor and dense >= lex_dense_floor and content_ov >= 1)
                         or (
                             (not low_bandwidth)
-                            and shared_ov >= 2
+                            and content_ov >= 2
                             and dense >= lex_dense_floor
                         )
                         or (
-                            lex >= (0.45 if low_bandwidth else 0.35)
-                            and shared_ov >= 3
+                            content_lex >= (0.45 if low_bandwidth else 0.35)
+                            and content_ov >= 3
                             and dense >= lex_dense_floor
                         )
                         or (
                             (not low_bandwidth)
-                            and len(q_bi) <= 4
-                            and shared_ov >= 1
-                            and lex >= 0.33
+                            and 1 <= len(q_cbi) <= 4
+                            and content_ov >= 1
+                            and content_lex >= 0.33
                             and dense >= 0.54
                         )
                     )
@@ -1067,6 +1160,8 @@ class MemoryRiver:
                     # Mixed corpus (BGE live, this individual prehistory row missing an embedding):
                     # scale denominator up to min(len(q_bi), 20) so long multi-cue chat queries
                     # never bypass BGE floors on 4-6 generic bigrams, while direct entity probes work!
+                    r_bi = _cjk_bigrams(rec.text)
+                    shared_ov = len(q_bi & r_bi) if (q_bi and r_bi) else 0
                     unemb_lex = shared_ov / max(1, min(len(q_bi), 20)) if (q_bi and r_bi) else 0.0
                     min_ov = 6 if low_bandwidth else 4
                     min_lex = 0.45 if low_bandwidth else 0.35
@@ -1075,6 +1170,9 @@ class MemoryRiver:
                 else:
                     # Pure offline / BGE-timeout lexical fallback: preserve >=8-char & >=4-bigram guard
                     # so casual short greetings ("晚安，早点睡", "今天好累") never dump unrelated 20y essays!
+                    r_bi = _cjk_bigrams(rec.text)
+                    shared_ov = len(q_bi & r_bi) if (q_bi and r_bi) else 0
+                    score = shared_ov / max(1, min(len(q_bi), 8)) if (q_bi and r_bi) else 0.0
                     passes = (
                         len(q) >= 8
                         and len(q_bi) >= 4
@@ -1592,7 +1690,23 @@ class MemoryRiver:
         self.store.add_memory(new_mem)
         for old in matched_olds:
             self.store.supersede_memory(old.mem_id, new_mem.mem_id)
+        nb = self.store.load_notebook()
+        updated_anchors, anchors_changed = update_matching_concrete_anchors(
+            nb.concrete_anchors,
+            kw,
+            clean_new,
+            now_cst=now_cst,
+            is_private=("user" not in resolved_known_by),
+        )
+        if anchors_changed:
+            nb.concrete_anchors = updated_anchors
+            self.store.save_notebook(nb, at=now_cst)
         return new_mem
 
 
-__all__ = ["MemoryRiver", "extract_prospective_datetime", "infer_active_affect_dims"]
+__all__ = [
+    "MemoryRiver",
+    "extract_prospective_datetime",
+    "infer_active_affect_dims",
+    "update_matching_concrete_anchors",
+]

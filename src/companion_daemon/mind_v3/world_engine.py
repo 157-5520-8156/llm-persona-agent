@@ -658,6 +658,19 @@ def _render_sensory_weather(raw_weather: str) -> str:
     return "，".join(bits) if bits else txt
 
 
+_HOME_LOC_MARKERS = ("宿舍", "寝室", "卧室", "家里", "床", "老家")
+_IN_TRANSIT_LOC_MARKERS = ("途中", "路上")
+
+
+def _is_home_sleep_location(location: str) -> bool:
+    loc = str(location or "").strip()
+    return (
+        bool(loc)
+        and any(m in loc for m in _HOME_LOC_MARKERS)
+        and not any(t in loc for t in _IN_TRANSIT_LOC_MARKERS)
+    )
+
+
 class WorldEngine:
     """Independent external reality engine persisted via MindV3Store."""
 
@@ -834,18 +847,8 @@ class WorldEngine:
         e.physical_friction = ""
         # Reset ephemeral overnight venue/activity/appearance on wake so yesterday's library/canteen
         # never lingers as a zombie location after sleeping!
-        _HOME_LOC_MARKERS = ("宿舍", "寝室", "卧室", "家里", "床", "老家")
-        cur_loc = str(e.location or "").strip()
-        if not any(m in cur_loc for m in _HOME_LOC_MARKERS):
-            horizon = self.load_macro_horizon()
-            base_note = str(horizon.get("current_base_note") or "").strip()
-            stage_str = str(compute_biographical_stage(local).get("life_stage") or "")
-            if any(k in base_note for k in ("嘉兴", "老家", "返乡")) or (
-                not base_note and any(k in stage_str for k in ("嘉兴", "寒假", "暑假"))
-            ):
-                e.location = "浙江嘉兴老家卧室"
-            else:
-                e.location = EmbodiedState().location
+        if not _is_home_sleep_location(e.location):
+            e.location = self._resolve_home_sleep_location(local)
         e.current_activity = "刚睡醒，还在屋里缓着"
         e.co_presence = ""
         e.appearance = EmbodiedState().appearance
@@ -860,6 +863,44 @@ class WorldEngine:
             meta["last_woke_up_at"] = local.isoformat()
             self._save_meta(meta, at=local)
         return e
+
+    def _resolve_home_sleep_location(self, local: datetime) -> str:
+        horizon = self.load_macro_horizon()
+        base_note = str(horizon.get("current_base_note") or "").strip()
+        stage_str = str(compute_biographical_stage(local).get("life_stage") or "")
+        if any(k in base_note for k in ("嘉兴", "老家", "返乡")) or (
+            not base_note and any(k in stage_str for k in ("嘉兴", "寒假", "暑假"))
+        ):
+            return "浙江嘉兴老家卧室"
+        return EmbodiedState().location
+
+    def _enter_sleep_state(
+        self,
+        embodied: EmbodiedState,
+        meta: dict[str, Any],
+        local: datetime,
+        *,
+        current_activity: str | None = None,
+        physical_feel: str | None = None,
+    ) -> None:
+        """Deterministic sleep-entry invariant: never fall asleep in a public venue."""
+        embodied.asleep = True
+        embodied.energy_level = 0.05
+        embodied.activity_absorption = 1.0
+        was_public = not _is_home_sleep_location(embodied.location)
+        if was_public:
+            embodied.location = self._resolve_home_sleep_location(local)
+            embodied.co_presence = ""
+        if current_activity is not None:
+            embodied.current_activity = current_activity
+        elif was_public or not any(
+            k in str(embodied.current_activity or "") for k in ("睡", "关灯", "熄灯", "躺")
+        ):
+            embodied.current_activity = "睡觉中"
+        if physical_feel is not None:
+            embodied.physical_feel = physical_feel
+        embodied.physical_friction = "正在睡觉，没看手机"
+        meta["sleep_started_at"] = local.isoformat()
 
     # -------------------- Character Self-Agency (Mind -> World) --------------------
     def get_pending_intention(self) -> str:
@@ -880,13 +921,13 @@ class WorldEngine:
         ) and not any(neg in clean for neg in ("不睡", "睡不着", "睡醒", "醒了"))
 
         if wants_sleep:
-            embodied.asleep = True
-            embodied.current_activity = "睡觉中"
-            embodied.physical_friction = "正在睡觉，没看手机"
-            embodied.physical_feel = "入睡中"
-            embodied.energy_level = 0.05
-            embodied.activity_absorption = 1.0
-            meta["sleep_started_at"] = local.isoformat()
+            self._enter_sleep_state(
+                embodied,
+                meta,
+                local,
+                current_activity="睡觉中",
+                physical_feel="入睡中",
+            )
             self.store.save_kv("pending_life_intention", "", at=local)
         else:
             was_asleep = bool(embodied.asleep)
@@ -1295,13 +1336,13 @@ class WorldEngine:
             and not recent_user_chat_active
         )
         if ((2 <= local.hour < 6) and embodied.awake_hours >= 20.0) or deep_night_settle:
-            embodied.asleep = True
-            embodied.energy_level = 0.05
-            embodied.activity_absorption = 1.0
-            embodied.current_activity = "睡觉中"
-            embodied.physical_friction = "正在睡觉，没看手机"
-            embodied.physical_feel = "实在熬不住睡着了"
-            meta["sleep_started_at"] = local.isoformat()
+            self._enter_sleep_state(
+                embodied,
+                meta,
+                local,
+                current_activity="睡觉中",
+                physical_feel="实在熬不住睡着了",
+            )
             return False, None
         if embodied.awake_hours >= 15.5 or ((0 <= local.hour < 6) and embodied.awake_hours >= 13.0):
             if "困" not in embodied.physical_feel and "累" not in embodied.physical_feel:
@@ -1822,16 +1863,6 @@ class WorldEngine:
             "undercurrents": clean_unders,
         }
         self.store.save_kv("macro_life_horizon", updated, at=local)
-
-        # Piggyback macro undercurrents into LivingNotebook (preserving distinct active threads, max 4)
-        if clean_unders:
-            nb = self.store.load_notebook()
-            merged = list(nb.undercurrents)
-            for u in clean_unders:
-                if not any(u == old or u[:10] in old or old[:10] in u for old in merged):
-                    merged.append(u)
-            nb.undercurrents = merged[-4:]
-            self.store.save_notebook(nb, at=local)
         return updated
 
     async def tick(self, *, now: datetime) -> WorldEvent | None:
@@ -1985,10 +2016,8 @@ class WorldEngine:
                     setattr(embodied, clearable, emb_upd[clearable].strip())
             if isinstance(emb_upd.get("asleep"), bool):
                 if emb_upd["asleep"] and not embodied.asleep:
-                    embodied.asleep = True
-                    embodied.energy_level = 0.05
-                    embodied.activity_absorption = 1.0
-                    meta["sleep_started_at"] = local.isoformat()
+                    sleep_act = str(emb_upd.get("current_activity") or "").strip() or None
+                    self._enter_sleep_state(embodied, meta, local, current_activity=sleep_act)
                 elif not emb_upd["asleep"] and embodied.asleep:
                     embodied.asleep = False
                     embodied.activity_absorption = 0.20

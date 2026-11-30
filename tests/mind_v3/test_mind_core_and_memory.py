@@ -1998,7 +1998,8 @@ async def test_entropy_observer_exemptions_day0_horizon_and_solitary_reflection(
     we = WorldEngine(cfg, store, llm=horizon_llm, bootstrap_day0_horizon=True)
     h = await we.advance_macro_horizon(now=now)
     assert len(h.get("life_arcs") or []) == 1
-    assert any("书店" in u for u in store.load_notebook().undercurrents)
+    assert any("书店" in str(a.get("arc") or "") for a in (h.get("life_arcs") or []))
+    assert store.load_notebook().undercurrents == []
 
     # 3. Pure solitary reflection: ZERO QQ output even if model emits <说>, dynamic state cooldown & 24h cap
     class _FakePlainSolitaryLLM:

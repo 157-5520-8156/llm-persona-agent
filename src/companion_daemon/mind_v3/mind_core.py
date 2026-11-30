@@ -34,6 +34,7 @@ from .memory_river import (
     _soft_hazy_clip,
     extract_prospective_datetime,
     infer_active_affect_dims,
+    update_matching_concrete_anchors,
 )
 from .models import (
     SHANGHAI_TZ,
@@ -456,10 +457,12 @@ def _is_near_duplicate_thought(a: str, b: str) -> bool:
 
 
 _PROMPT_META_TAG_RE = re.compile(r"^(?:-\s*)?(?:\[[^\]]{1,36}\]\s*|(?:【[^】]{1,24}】|（[^）]{1,24}）)\s*)+")
+_PROMPT_TRAILING_META_RE = re.compile(r"(?:\s*（私下[^）]{1,24}）)+$")
 
 
 def _strip_prompt_line_tags(line: str) -> str:
-    return _PROMPT_META_TAG_RE.sub("", (line or "").strip()).strip()
+    s = _PROMPT_META_TAG_RE.sub("", (line or "").strip()).strip()
+    return _PROMPT_TRAILING_META_RE.sub("", s).strip()
 
 
 def _line_covered_by_existing(candidate: str, existing_bodies: list[tuple[str, set[str]]]) -> bool:
@@ -1812,7 +1815,18 @@ class MindCore:
         cues: list[str] = []
         recent_all = self.store.recent_messages(limit=24)
         own_msgs = [m for m in recent_all if m.speaker == "self"]
-        if any(m.modality == "sticker" and not m.recalled for m in own_msgs[-4:]):
+        ref_now = (
+            to_shanghai(now)
+            if now is not None
+            else (to_shanghai(recent_all[-1].at) if recent_all else self._clock.now())
+        ) or self._clock.now()
+        if any(
+            m.modality == "sticker"
+            and not m.recalled
+            and (m_at := to_shanghai(m.at)) is not None
+            and 0.0 <= (ref_now - m_at).total_seconds() <= 1800.0
+            for m in own_msgs[-4:]
+        ):
             cues.append("刚才已经发过表情包了")
         try:
             from companion_daemon.world_v2.character_interior.fuzzy_trace_hygiene import (
@@ -3065,6 +3079,14 @@ class MindCore:
             corr_new = _opt_str(corr_obj.get("new_text")) or corr_new
         if corr_old and corr_new:
             self.memory.correct_fact(corr_old, corr_new, now=now_cst)
+            updated_anchors, anchors_changed = update_matching_concrete_anchors(
+                self.notebook.concrete_anchors,
+                corr_old,
+                corr_new,
+                now_cst=now_cst,
+            )
+            if anchors_changed:
+                self.notebook.concrete_anchors = updated_anchors
 
         # Concrete anchors: bounded dated entries in notebook + persisted to episodic MemoryRiver!
         raw_anchors = upd.get("new_concrete_anchor")
