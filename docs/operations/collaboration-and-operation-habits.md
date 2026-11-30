@@ -96,3 +96,12 @@
    - **信息架构**：拒绝“像 Excel 表格一样平铺直叙或重叠挤压”；有上下级/父子从属关系的数据必须按层级结构展示；高价值实时状态突出展示，低价值/调试元数据折叠或紧凑收纳；做好响应式自适应，不随历史数据增长无限撑爆页面。
 2. **媒体与贴纸（Media & Stickers）**：
    - 生活照生成强调真实日常感（避免过度精致摆拍的塑料感），猫猫表情包/贴纸与角色当下的情绪、吐槽和对话语境自然结合。
+
+---
+
+## 5. 迭代节奏与会话交接
+
+1. **区分“观察”与“发现”**：单次运行或单个切片里的瑕疵只记入观察清单不修，满足跨样本复现或确定性复现条件后再按根因分诊（见 [`girl-agent-iteration-discipline`](../../.agents/skills/girl-agent-iteration-discipline/SKILL.md) §1）。
+2. **盲审达标才算赢**：成对盲审按单侧符号检验达到显著门槛才可宣称胜出，达不到一律视为未检出差异并保留更简单版本（见 [`girl-agent-iteration-discipline`](../../.agents/skills/girl-agent-iteration-discipline/SKILL.md) §2）。
+3. **触发熔断即停手讨论**：连续反复“修一冒一”、同一阈值调参超过 2 次、用提示词补丁抵消上一个补丁或连续两次实验无新证据时，立即停手对齐（见 [`girl-agent-iteration-discipline`](../../.agents/skills/girl-agent-iteration-discipline/SKILL.md) §4）。
+4. **按阶段开会话并写交接文档**：单一会话只负责一个阶段或主题，阶段收尾或会话过长时落盘 `docs/handoffs/YYYY-MM-DD-<主题>.md` 后开新会话，开工前跑漂移自检（见 [`girl-agent-docs-and-session-hygiene`](../../.agents/skills/girl-agent-docs-and-session-hygiene/SKILL.md) §4–§5）。
