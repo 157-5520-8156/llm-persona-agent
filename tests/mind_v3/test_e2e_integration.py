@@ -928,10 +928,10 @@ async def test_wave2_biographical_clock_macro_horizon_consolidation_and_bedtime_
         assert len(horizon["life_arcs"]) == 1
         rendered = rt.world.render_present_world(t_jan)
         assert "寒假" in rendered
-        assert "近期跨周/跨月人生主线与已落定节点" in rendered
-        assert "2027-01 考完大三上期末考试" in rendered
+        assert "近期跨周/跨月人生主线与已落定节点" not in rendered
+        assert "2027-01 考完大三上期末考试" in rt.mind.effective_system_prompt
 
-        # 4. Weekly/monthly consolidation distills durable portrait + writes consolidated_portrait to MemoryRiver
+        # 4. Weekly/monthly consolidation distills durable portrait ONLY into notebook (no consolidated_portrait dup)
         for i in range(6):
             rt.store.add_message(
                 ChatMessage(
@@ -946,8 +946,8 @@ async def test_wave2_biographical_clock_macro_horizon_consolidation_and_bedtime_
         assert consolidated is True
         assert any("不吃香菜" in p for p in rt.mind.notebook.stable_portrait)
         assert any("半夜不睡" in x for x in rt.mind.notebook.idioculture)
-        assert any(
-            m.kind == "consolidated_portrait" and "不吃香菜" in m.text
+        assert not any(
+            m.kind == "consolidated_portrait"
             for m in rt.store.all_active_memories()
         )
     finally:

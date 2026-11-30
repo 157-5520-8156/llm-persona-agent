@@ -2172,7 +2172,6 @@ class WorldEngine:
         compact_inbound: bool = False,
         query_hint: str = "",
         phasic_jolt: bool = False,
-        include_macro_horizon: bool | None = None,
     ) -> str:
         """Render pure CST objective world reality for Mind Core.
 
@@ -2220,7 +2219,6 @@ class WorldEngine:
             status_clause = f"清醒，已醒约 {_format_awake_hours(live_awake_hours)} 小时"
 
         bio = compute_biographical_stage(local)
-        horizon = self.load_macro_horizon()
         # Atomic staleness quarantine: when an awake embodied snapshot is >=75m old, suppress ALL five
         # transient scene fields (location, current_activity, co_presence, physical_feel, physical_friction)
         # together so no model ever acts out a 2-hour-old canteen crowd or library desk as happening right now.
@@ -2278,22 +2276,8 @@ class WorldEngine:
             f"天气与身边环境：{env_line}",
             appearance_row,
         ]
-        show_macro_horizon = (not compact_inbound) if include_macro_horizon is None else bool(include_macro_horizon)
-        if horizon.get("current_base_note") and show_macro_horizon:
-            lines.append(f"近期生活据点：{horizon['current_base_note']}")
         if e.physical_friction and not is_stale_scene:
             lines.append(f"当下现实限制：{e.physical_friction}")
-        if show_macro_horizon:
-            life_arcs = horizon.get("life_arcs") if isinstance(horizon.get("life_arcs"), list) else []
-            milestones = horizon.get("settled_milestones") if isinstance(horizon.get("settled_milestones"), list) else []
-            if life_arcs or milestones:
-                lines.append("\n近期跨周/跨月人生主线与已落定节点：")
-                for arc in life_arcs[:3]:
-                    if isinstance(arc, dict) and arc.get("arc"):
-                        nxt = f"（下一步：{arc['next_inflection']}）" if arc.get("next_inflection") else ""
-                        lines.append(f"- 【{arc['arc']}】{arc.get('stage', '')}{nxt}")
-                for ms in milestones[-4:]:
-                    lines.append(f"- [已落定] {ms}")
 
         cues = self.special_date_cues(local)
         if cues:

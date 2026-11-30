@@ -1364,9 +1364,9 @@ async def test_track_b_direction_a_context_hygiene_anti_echo_and_tier1_promotion
         assert mind.evolving_chronicle_block == ""  # Day 0-6: no evolving_chronicle yet!
         sys_prompt = mind.effective_system_prompt
         assert "嘉兴老街书店秋冬流水" in sys_prompt and "秋季校园征文已顺利提交" in sys_prompt
-        # Standalone render_present_world defaults: compact_inbound=True omits, compact_inbound=False includes
+        # W3 removed from render_present_world regardless of compact_inbound (single landing spot in Tier-1!)
         assert "近期跨周/跨月人生主线" not in we.render_present_world(t0, compact_inbound=True)
-        assert "嘉兴老街书店秋冬流水" in we.render_present_world(t0, compact_inbound=False)
+        assert "嘉兴老街书店秋冬流水" not in we.render_present_world(t0, compact_inbound=False)
 
         # OpenRouter dual-breakpoint preserves immutable Tier-0 static_prefix even on Day 0-6!
         or_payload = build_openrouter_payload(
@@ -2637,13 +2637,14 @@ async def test_track_b_wave3_terminal_recency_direction_b_and_silence_gap_guards
             EmbodiedState(location="老家卧室", current_activity="看书", asleep=False, updated_at=t_winter)
         )
 
-        # 2) Tier-1 carries `current_base_note` even with empty arcs; `wb_compact` omits duplicate & keeps life_stage
+        # 2) Tier-1 carries `current_base_note` even with empty arcs; render_present_world omits W3 in both modes
         assert jiaxing_base in rt.mind.effective_system_prompt
-        wb_compact = rt.world.render_present_world(t_winter, compact_inbound=True, include_macro_horizon=False)
+        wb_compact = rt.world.render_present_world(t_winter, compact_inbound=True)
         assert "当前人生阶段：" in wb_compact and "嘉兴" in wb_compact
         assert "近期生活据点：" not in wb_compact
         wb_full = rt.world.render_present_world(t_winter, compact_inbound=False)
-        assert f"近期生活据点：{jiaxing_base}" in wb_full
+        assert "近期生活据点：" not in wb_full
+        assert "近期跨周/跨月人生主线" not in wb_full
 
         # 1) Inbound native-history preserves embodied agency `【此刻唤醒情境】` after `【对方刚刚发来的新消息】`
         #    (Arm 4 ablation proved removing `【此刻唤醒情境】` activates RLHF counselor sprawl on `hy4`!)
@@ -3608,5 +3609,81 @@ async def test_commit1_track_a_invariants_bigrams_tags_sticker_correct_fact_and_
         assert "宿舍" in e3.location and "食堂" not in e3.location
         assert e3.co_presence == ""
         assert e3.physical_friction == "正在睡觉，没看手机"
+    finally:
+        await rt.aclose()
+
+
+@pytest.mark.asyncio
+async def test_commit2_tier1_convergence_and_native_history_copresence_comeback(tmp_path: Path) -> None:
+    """Locks Commit 2 Track A single-point Tier-1 convergence & native_history_mode context bridge:
+    1) `native_history_mode=True` surfaces active `shared_copresence` (respecting 30m TTL) and pending
+       `come_back` wakes even though `qq_feed_block` is skipped;
+    2) Fired `come_back` wakeup preserves its `query_hint` memo inside `【此刻唤醒情境】`;
+    3) Non-native mode (`native_history_mode=False`) reads `qq_feed_block` once without double-printing.
+    """
+    from companion_daemon.mind_v3.models import ScheduledWake
+
+    cfg = _make_config(tmp_path)
+    llm = _StubPlainLLM()
+    rt = MindV3Runtime(config=cfg, llm=llm, reply_target_factory=_FakeReplyTarget, pacing_enabled=False)
+    try:
+        t0 = _cst(2026, 11, 28, 20, 0)
+        rt.qq.set_shared_copresence("B站视频 BV1xx411c7mD", at=t0 - timedelta(minutes=10))
+        rt.store.schedule_wake(
+            ScheduledWake(
+                wake_id="cb-commit2-1",
+                kind="come_back",
+                due_at=t0 + timedelta(minutes=25),
+                note="写完这节提纲回来问他展看咋样",
+            )
+        )
+
+        p_native = await rt.mind._build_sensory_prompt(
+            now_cst=t0,
+            wakeup_kind="inbound_qq",
+            world_block="当前时间：2026-11-28 20:00",
+            qq_feed_block="",
+            query_hint="这个视频剪辑有点意思",
+            native_history_mode=True,
+            latest_burst_block="【对方刚刚发来的新消息】\n[20:00] 这个视频剪辑有点意思",
+        )
+        assert "当前共同看着的内容：B站视频 BV1xx411c7mD" in p_native
+        assert "此前记着待会儿补聊的念头：20:25（写完这节提纲回来问他展看咋样）" in p_native
+
+        # Non-native mode receives qq_feed_block cleanly without duplicate extra block
+        feed_txt = rt.qq.render_sensory_feed(t0, is_inbound=False)
+        p_feed = await rt.mind._build_sensory_prompt(
+            now_cst=t0,
+            wakeup_kind="living_checkin",
+            world_block="当前时间：2026-11-28 20:00",
+            qq_feed_block=feed_txt,
+            query_hint="",
+            native_history_mode=False,
+        )
+        assert p_feed.count("当前共同看着的内容：B站视频 BV1xx411c7mD") == 1
+        assert p_feed.count("写完这节提纲回来问他展看咋样") == 1
+
+        # Fired `come_back` wakeup preserves its memo note in `【此刻唤醒情境】` even after wake marked fired
+        rt.store.mark_wake_status("cb-commit2-1", "fired")
+        p_cb = await rt.mind._build_sensory_prompt(
+            now_cst=t0 + timedelta(minutes=25),
+            wakeup_kind="come_back",
+            world_block="当前时间：2026-11-28 20:25",
+            qq_feed_block="",
+            query_hint="写完这节提纲回来问他展看咋样",
+            native_history_mode=True,
+        )
+        assert "写完这节提纲回来问他展看咋样" in p_cb
+
+        # Reverse boundary: expired (>30m) shared_copresence naturally disappears on native_history_mode=True too
+        p_expired = await rt.mind._build_sensory_prompt(
+            now_cst=t0 + timedelta(minutes=35),
+            wakeup_kind="inbound_qq",
+            world_block="当前时间：2026-11-28 20:35",
+            qq_feed_block="",
+            query_hint="睡前随便聊聊",
+            native_history_mode=True,
+        )
+        assert "当前共同看着的内容" not in p_expired
     finally:
         await rt.aclose()

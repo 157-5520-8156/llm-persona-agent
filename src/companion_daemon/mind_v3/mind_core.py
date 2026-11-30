@@ -2552,11 +2552,6 @@ class MindCore:
             hours=48.0,
             limit=5 if is_inbound else 12,
         )
-        recent_chapters = (
-            self.memory.recent_chapters(now_cst, limit=6)
-            if hasattr(self.memory, "recent_chapters")
-            else []
-        )
 
         # Cross-section semantic dedup pool (prevents paying 3x-4x uncached tokens for the same event
         # already printed verbatim in notebook.concrete_anchors or world_block!).
@@ -2573,15 +2568,6 @@ class MindCore:
                 "临近日程与记挂：\n"
                 + "\n".join(f"- {c}" for c in prospective)
             )
-        if recent_chapters:
-            mem_lines.append(
-                "走过的阶段章节记忆（跨月时间纵深，含生活与关系里真正留下印记的转折，类似处境重演或触景时自然浮现）：\n"
-                + "\n".join(f"- {ch}" for ch in recent_chapters)
-            )
-            for ch in recent_chapters:
-                cs = _strip_prompt_line_tags(ch)
-                if len(cs) >= 8:
-                    covered_pool.append((cs, _thought_bigrams(cs)))
         if recent_facts:
             uniq_facts: list[str] = []
             for f in recent_facts:
@@ -2762,8 +2748,10 @@ class MindCore:
                 f"手机亮了一下，弹出{cp}刚发来的 QQ 消息（见上方最新消息）。"
             )
         elif "come_back" in wk:
+            cb_note = f"此前记下的补聊备忘：{query_hint.strip()}\n" if (query_hint or "").strip() else ""
             sections.append(
                 "【此刻唤醒情境】\n"
+                f"{cb_note}"
                 f"我之前记着待会儿回来找{cp}补聊的时间差不多到了。看眼此刻的处境、手头状态和聊天窗口，"
                 f"想聊就自然{speak_cue}，不发就{silent_cue}。"
             )
@@ -2865,6 +2853,28 @@ class MindCore:
                 f"不发就{silent_cue}，绝不要错把对身边人说的话发进 QQ。"
                 f"{proactive_compass}"
             )
+
+        if native_history_mode:
+            native_extra_lines: list[str] = []
+            copresence = (
+                self.store.active_shared_copresence(now_cst)
+                if hasattr(self.store, "active_shared_copresence")
+                else ""
+            )
+            if copresence:
+                native_extra_lines.append(f"当前共同看着的内容：{copresence}")
+            if hasattr(self.store, "pending_wakes"):
+                pending_cb = [
+                    w for w in self.store.pending_wakes() if getattr(w, "kind", "") == "come_back"
+                ]
+                if pending_cb:
+                    cb_parts = [
+                        f"{w.due_at.astimezone(SHANGHAI_TZ).strftime('%H:%M')}（{w.note}）"
+                        for w in pending_cb[:3]
+                    ]
+                    native_extra_lines.append("此前记着待会儿补聊的念头：" + "；".join(cb_parts))
+            if native_extra_lines and sections:
+                sections[-1] = sections[-1] + "\n" + "\n".join(native_extra_lines)
 
         return "\n\n".join(sections)
 
@@ -4029,7 +4039,6 @@ class MindCore:
                         embed=True,
                     )
 
-        old_portrait = set(self.notebook.stable_portrait)
         new_portrait = [
             s[:64]
             for s in (str(x).strip() for x in (raw_out.get("stable_portrait") or []))
@@ -4037,15 +4046,6 @@ class MindCore:
         ][:MAX_STABLE_PORTRAIT]
         if new_portrait and (user_new_count > 0 or force):
             self.notebook.stable_portrait = new_portrait
-            for item in new_portrait:
-                if item not in old_portrait:
-                    await self.memory.add_episodic(
-                        kind="consolidated_portrait",
-                        text=item,
-                        occurred_at=now_cst,
-                        known_by={"self", "user"},
-                        embed=True,
-                    )
 
         new_idio = [
             s[:110]

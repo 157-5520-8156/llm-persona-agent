@@ -259,17 +259,7 @@ class QQChannelPlugin:
         self.store.save_kv("shared_copresence", {"text": clean, "at": ts.isoformat()}, at=ts)
 
     def active_shared_copresence(self, now: datetime, *, ttl_minutes: float = 30.0) -> str:
-        raw = self.store.load_kv("shared_copresence", "")
-        if isinstance(raw, dict):
-            text = str(raw.get("text") or "").strip()
-            ts = to_shanghai(raw.get("at"))
-            if not text:
-                return ""
-            if ts is not None and (now.astimezone(SHANGHAI_TZ) - ts).total_seconds() > ttl_minutes * 60.0:
-                self.store.save_kv("shared_copresence", "", at=now)
-                return ""
-            return text
-        return str(raw or "").strip()
+        return self.store.active_shared_copresence(now, ttl_minutes=ttl_minutes)
 
     def _build_reply_target(self) -> Any:
         uid = int(self.config.target_user_id) if self.config.target_user_id.isdigit() else None

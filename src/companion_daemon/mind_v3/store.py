@@ -928,3 +928,17 @@ class MindV3Store:
             return json.loads(row["value_json"])
         except Exception:
             return default
+
+    def active_shared_copresence(self, now: datetime, *, ttl_minutes: float = 30.0) -> str:
+        """Return active shared co-viewing context within TTL, expiring stale entries on read."""
+        raw = self.load_kv("shared_copresence", "")
+        if isinstance(raw, dict):
+            text = str(raw.get("text") or "").strip()
+            ts = to_shanghai(raw.get("at"))
+            if not text:
+                return ""
+            if ts is not None and (now.astimezone(SHANGHAI_TZ) - ts).total_seconds() > ttl_minutes * 60.0:
+                self.save_kv("shared_copresence", "", at=now)
+                return ""
+            return text
+        return str(raw or "").strip()

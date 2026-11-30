@@ -1629,7 +1629,10 @@ async def test_cross_month_life_chapter_archival_fading_and_recall() -> None:
         assert "[过往阶段章节·06月20日]" in rendered[1]
         assert ch_jun in rendered[1]
 
-        # Sensory prompt & bookkeeper in July both receive the cross-month chapters
+        # Casual filler sensory prompt (after recent normal chat so 40d silence resonance doesn't fire)
+        # does NOT dump permanent `recent_chapters` wall; topical query still surfaces `life_chapter`
+        # via `spontaneous_recall`, and bookkeeper still sees chapters!
+        store.add_message(ChatMessage(id=None, speaker="user", text="刚吃完晚饭", at=t_jul - timedelta(hours=2)))
         sensory = await mind._build_sensory_prompt(
             now_cst=t_jul,
             wakeup_kind="inbound_qq",
@@ -1637,9 +1640,19 @@ async def test_cross_month_life_chapter_archival_fading_and_recall() -> None:
             qq_feed_block="刚收到对方消息：嗯 刚看到",
             query_hint="嗯 刚看到",
         )
-        assert "走过的阶段章节记忆" in sensory
-        assert ch_may in sensory
-        assert ch_jun in sensory
+        assert "走过的阶段章节记忆" not in sensory
+        assert ch_may not in sensory
+        assert ch_jun not in sensory
+
+        sensory_topical = await mind._build_sensory_prompt(
+            now_cst=t_jul,
+            wakeup_kind="inbound_qq",
+            world_block="傍晚，在寝室。",
+            qq_feed_block="刚收到对方消息：上次冷落又认真认错那阵子心里是不是泛起过警惕",
+            query_hint="上次冷落又认真认错那阵子心里是不是泛起过警惕",
+        )
+        assert "[过往阶段章节·" in sensory_topical
+        assert "泛起挥不去的警惕" in sensory_topical
 
         await mind.bookkeep_turns(
             turns=[
