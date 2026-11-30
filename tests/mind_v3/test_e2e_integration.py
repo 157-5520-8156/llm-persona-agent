@@ -715,7 +715,7 @@ async def test_wave1_organic_triggers_replace_hourly_polling_with_zero_noise_and
         kind1 = await rt.run_organic_triggers(now=t0 + timedelta(minutes=5))
         assert kind1 == "spontaneous_resonance"
         assert fake_llm.calls[-1]["purpose"] == "mind_v3_spontaneous_resonance"
-        assert "触发你的瞬间" in fake_llm.calls[-1]["user_prompt"]
+        assert "触动我的瞬间" in fake_llm.calls[-1]["user_prompt"]
         # Re-running immediately with same feed -> deduped (0 extra calls!)
         assert await rt.run_organic_triggers(now=t0 + timedelta(minutes=10)) is None
         assert len(fake_llm.calls) == 1

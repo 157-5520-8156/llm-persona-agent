@@ -2279,7 +2279,7 @@ async def test_unified_psychology_spillover_counterpart_threads_and_sleep_homeos
     )
     assert len(mind.notebook.counterpart_threads) == 1
     rendered_nb = render_notebook(mind.notebook, counterpart_name="对方", now_cst=now)
-    assert "印象里聊天对象近期正经历或随口提过还没落地的处境" in rendered_nb
+    assert "我记着他近期正经历或随口提过还没落地的事" in rendered_nb
     assert "赶一个麻烦的项目节点" in rendered_nb
 
     spark_cp = river.detect_organic_resonance(

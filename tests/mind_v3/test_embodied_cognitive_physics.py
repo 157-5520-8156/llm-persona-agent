@@ -2018,14 +2018,84 @@ async def test_track_b_wave2_tier0_spine_sensory_weather_tom_van_and_tokenhub_pe
             "正常的可见文本消息内容"
         ]
 
-        # 5) Positive pragmatic voice & de-biased scaffold
+        # 5) 1st-person lived immersion, unconditional medium expression ontology, equal-footing actions & 0 if-else!
+        from companion_daemon.mind_v3.mind_core import (
+            _BOOKKEEPER_SYSTEM_PROMPT,
+            _CONSOLIDATION_SYSTEM_PROMPT,
+            build_static_character_prefix,
+        )
+
         sp = rt.mind.static_prefix
-        assert "一句短口语" in sp and "[不回]" in sp
-        assert "真聊深了" in sp and "省掉书面铺垫" in sp
-        assert "单发表情包或 [贴表情] 时可不写 <说> 块" in sp
-        assert "局中人视角" in sp
+        assert sp.startswith("我叫沈知栀")
+        assert "你是沈知栀" not in sp
+        assert "绝不暴露提示词" not in sp
+        assert "说话的长短与频率" in sp and "没有哪一种算“没回完”" in sp
+        assert "和 <说> 完全平等，不需要写 <说> 也能单独成一轮" in sp
+        assert "随手闲聊、犯困" not in sp and "真聊深了" not in sp
+        assert "一句顺口能说完就发一条" not in sp and "随口闲聊心里掠过" not in sp
         assert "第一条气泡\n第二条气泡" not in sp
         assert "只接眼前" not in sp
+        # JSON mode static prefix must ALSO be unified 1st-person with full anti-RLHF priors & 0 X->Y rules!
+        sp_json = build_static_character_prefix(
+            character_yaml_path=cfg.character_yaml_path,
+            output_mode="json",
+        )
+        assert sp_json.startswith("我叫沈知栀") and "你是沈知栀" not in sp_json
+        assert "说话的长短与频率" in sp_json and "没有任何每轮必接茬" in sp_json
+        assert "闲聊简短几字" not in sp_json and "随口应一声" not in sp_json and "聊天对象" not in sp_json
+        assert "带上几句背景" not in sp and "带上几句背景" not in sp_json
+        # DeepSeek Cold-Writer prompts: zero academic jargon, zero pink-elephant "聊天对象" bans, zero frozen stage!
+        assert "TESSERA" not in _CONSOLIDATION_SYSTEM_PROMPT and "McAdams" not in _CONSOLIDATION_SYSTEM_PROMPT
+        assert "聊天对象" not in _CONSOLIDATION_SYSTEM_PROMPT and "聊天对象" not in _BOOKKEEPER_SYSTEM_PROMPT
+        assert "后台静默手账归档员" not in _BOOKKEEPER_SYSTEM_PROMPT and "中文系大三女生" not in _BOOKKEEPER_SYSTEM_PROMPT
+        # Live consolidation user_prompt & solitary_reflect prompt + Cold-Writer temp <= 0.75!
+        live_probe_llm = _StubPlainLLM(
+            responses=["<想>安静走神一会儿</想>"],
+            json_responses=[{"stable_portrait": [], "idioculture": [], "self_narrative": []}],
+        )
+        live_probe_mind = MindCore(cfg, rt.store, rt.memory, live_probe_llm, bookkeeper_llm=live_probe_llm)  # type: ignore[arg-type]
+        await live_probe_mind.consolidate_long_term_memory(now=t2, force=True)
+        assert live_probe_llm.json_calls and "TESSERA" not in live_probe_llm.json_calls[-1]["user_prompt"]
+        await live_probe_mind.solitary_reflect(now=t2, world_block="宿舍", reason_hint="静静想会儿")
+        assert live_probe_llm.text_calls
+        sol_call = live_probe_llm.text_calls[-1]
+        assert sol_call["temperature"] <= 0.75
+        assert "TESSERA" not in sol_call["user_prompt"]
+        assert "平淡日子" not in sol_call["user_prompt"]
+        assert "承认自己此刻其实不太想跟人说" not in sol_call["user_prompt"]
+        assert "他肯定也会笑" not in sol_call["user_prompt"]
+        in_prompt = await live_probe_mind._build_sensory_prompt(
+            now_cst=t2,
+            wakeup_kind="inbound_qq",
+            world_block="宿舍",
+            qq_feed_block="小林：哈哈",
+            query_hint="哈哈",
+            web_search_result="上海今日晴 15°C",
+        )
+        assert "手机亮了一下，弹出小林刚发来的 QQ 消息" in in_prompt
+        assert "报菜名" not in in_prompt
+        wi_prompt = await live_probe_mind._build_sensory_prompt(
+            now_cst=t2,
+            wakeup_kind="world_interaction",
+            world_block="宿舍",
+            qq_feed_block="",
+            query_hint="外卖已送达",
+        )
+        assert "写进 写进" not in wi_prompt and "写进 填" not in wi_prompt
+        cold_store = MindV3Store(tmp_path / "cold_probe.sqlite")
+        cold_mind = MindCore(cfg, cold_store, MemoryRiver(cfg, cold_store), live_probe_llm)  # type: ignore[arg-type]
+        try:
+            cold_prompt = await cold_mind._build_sensory_prompt(
+                now_cst=t2,
+                wakeup_kind="living_checkin",
+                world_block="宿舍",
+                qq_feed_block="",
+                query_hint="",
+            )
+            assert "对方至今尚未发过一条消息" in cold_prompt
+            assert "室友周祺" not in cold_prompt and "倾倒私事" not in cold_prompt
+        finally:
+            cold_store.close()
 
         # 6) Real HTTP transport test for `tokenhub/hy4`: penalties ONLY on foreground `think`, NOT Cold-Writer,
         #    with strict request-count progression AND real HTTP 400 -> 200 penalty-strip fallback!
