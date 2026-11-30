@@ -914,4 +914,34 @@ async def test_world_single_thread_monotony_break_and_feed_fresh_slang_intake() 
     store.close()
 
 
+def test_embodied_proposal_filters_string_null_literals() -> None:
+    assert (
+        EmbodiedTransitionProposal.from_dict(
+            {
+                "location_kind": "null",
+                "location": "None",
+                "activity": "null",
+                "sleep_transition": "null",
+                "co_presence": "null",
+                "physical_friction": "None",
+            }
+        )
+        is None
+    )
+    prop = EmbodiedTransitionProposal.from_dict(
+        {
+            "location_kind": "null",
+            "location": "书桌边",
+            "co_presence": "",
+            "physical_friction": "",
+        }
+    )
+    assert prop is not None
+    assert prop.location_kind is None
+    assert prop.location == "书桌边"
+    assert prop.co_presence == ""
+    assert prop.physical_friction == ""
+
+
+
 

@@ -113,22 +113,29 @@ class EmbodiedTransitionProposal:
         if not isinstance(data, dict):
             return None
 
-        raw_kind = data.get("location_kind")
+        def _clean_opt_str(val: Any) -> str | None:
+            if not isinstance(val, str):
+                return None
+            s = val.strip()
+            if not s or s.lower() in {"null", "none"}:
+                return None
+            return s
+
+        raw_kind = _clean_opt_str(data.get("location_kind"))
         loc_kind = (
             normalize_location_kind(raw_kind, default="public_venue")
-            if raw_kind is not None and str(raw_kind).strip()
+            if raw_kind is not None
             else None
         )
-        raw_loc = data.get("location")
-        loc = raw_loc.strip() if isinstance(raw_loc, str) and raw_loc.strip() else None
+        loc = _clean_opt_str(data.get("location"))
 
         raw_act = data.get("activity") if "activity" in data else data.get("current_activity")
-        act = raw_act.strip() if isinstance(raw_act, str) and raw_act.strip() else None
+        act = _clean_opt_str(raw_act)
 
         sleep_trans: str | None = None
-        raw_st = data.get("sleep_transition")
-        if isinstance(raw_st, str) and raw_st.strip().lower() in {"enter", "wake"}:
-            sleep_trans = raw_st.strip().lower()
+        raw_st = _clean_opt_str(data.get("sleep_transition"))
+        if raw_st is not None and raw_st.lower() in {"enter", "wake"}:
+            sleep_trans = raw_st.lower()
         elif isinstance(data.get("asleep"), bool):
             if data["asleep"]:
                 sleep_trans = "enter"
@@ -145,26 +152,18 @@ class EmbodiedTransitionProposal:
             except (TypeError, ValueError):
                 pass
 
-        co_p = (
-            data["co_presence"].strip()
-            if "co_presence" in data and isinstance(data["co_presence"], str)
-            else None
-        )
-        phys_f = (
-            data["physical_friction"].strip()
-            if "physical_friction" in data and isinstance(data["physical_friction"], str)
-            else None
-        )
-        phys_feel = (
-            data["physical_feel"].strip()
-            if isinstance(data.get("physical_feel"), str) and data["physical_feel"].strip()
-            else None
-        )
-        app = (
-            data["appearance"].strip()
-            if isinstance(data.get("appearance"), str) and data["appearance"].strip()
-            else None
-        )
+        def _clean_clearable_str(key: str) -> str | None:
+            if key not in data or not isinstance(data[key], str):
+                return None
+            s = data[key].strip()
+            if s.lower() in {"null", "none"}:
+                return None
+            return s
+
+        co_p = _clean_clearable_str("co_presence")
+        phys_f = _clean_clearable_str("physical_friction")
+        phys_feel = _clean_opt_str(data.get("physical_feel"))
+        app = _clean_opt_str(data.get("appearance"))
 
         if all(
             v is None
