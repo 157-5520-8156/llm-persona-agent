@@ -409,14 +409,27 @@ class MindV3Store:
                 (event_id,),
             )
 
-    def open_causal_events(self, limit: int = 4) -> list[WorldEvent]:
+    def open_causal_events(
+        self,
+        limit: int = 4,
+        *,
+        since: datetime | None = None,
+    ) -> list[WorldEvent]:
         """Unresolved causal life arcs that must NEVER be evicted by ambient dorm noise."""
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT * FROM world_events WHERE causal_weight='causal' AND TRIM(unknown_boundary) != '' "
-                "ORDER BY occurred_at DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
+            if since is not None:
+                since_cst = to_shanghai(since) or since
+                rows = self._conn.execute(
+                    "SELECT * FROM world_events WHERE causal_weight='causal' AND TRIM(unknown_boundary) != '' "
+                    "AND occurred_at >= ? ORDER BY occurred_at DESC LIMIT ?",
+                    (since_cst.isoformat(), limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM world_events WHERE causal_weight='causal' AND TRIM(unknown_boundary) != '' "
+                    "ORDER BY occurred_at DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
         return [
             WorldEvent(
                 event_id=str(r["event_id"]),
@@ -502,13 +515,45 @@ class MindV3Store:
             ).fetchall()
         return [self._row_to_mem(r) for r in reversed(rows)]
 
-    def prospective_memories(self) -> list[EpisodicMemory]:
+    def prospective_memories(
+        self,
+        *,
+        window_start: datetime | None = None,
+        window_end: datetime | None = None,
+    ) -> list[EpisodicMemory]:
+        clauses = ["superseded_by IS NULL", "prospective_at IS NOT NULL"]
+        params: list[Any] = []
+        ws = to_shanghai(window_start) if window_start is not None else None
+        we = to_shanghai(window_end) if window_end is not None else None
+        if ws is not None and we is not None:
+            clauses.append("prospective_at BETWEEN ? AND ?")
+            params.extend([ws.isoformat(), we.isoformat()])
+        elif ws is not None:
+            clauses.append("prospective_at >= ?")
+            params.append(ws.isoformat())
+        elif we is not None:
+            clauses.append("prospective_at <= ?")
+            params.append(we.isoformat())
+        sql = (
+            "SELECT * FROM episodic_memories WHERE "
+            + " AND ".join(clauses)
+            + " ORDER BY prospective_at ASC"
+        )
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT * FROM episodic_memories WHERE superseded_by IS NULL AND prospective_at IS NOT NULL "
-                "ORDER BY prospective_at ASC"
-            ).fetchall()
+            rows = self._conn.execute(sql, params).fetchall()
         return [self._row_to_mem(r) for r in rows]
+
+    def clear_prospective_at(self, mem_id: str) -> bool:
+        """Clear `prospective_at` once a scheduled event completes early while keeping the memory text intact."""
+        clean_id = str(mem_id or "").strip()
+        if not clean_id:
+            return False
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE episodic_memories SET prospective_at=NULL WHERE mem_id=? AND prospective_at IS NOT NULL",
+                (clean_id,),
+            )
+            return cur.rowcount > 0
 
     def supersede_memory(self, old_mem_id: str, new_mem_id: str) -> None:
         with self._lock:

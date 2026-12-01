@@ -31,6 +31,8 @@ from .memory_river import (
     _prehistory_content_bigrams,
     _soft_hazy_clip,
     asymmetric_content_covered,
+    filter_unresolved_by_cues,
+    matches_resolution_cue,
     strip_prompt_line_tags,
 )
 from .models import (
@@ -707,6 +709,7 @@ class WorldEngine:
         llm: Any | None = None,
         feeds: ExternalFeedsClient | None = None,
         *,
+        memory: Any | None = None,
         world_step_interval_minutes: float = 90.0,
         texture_seed_probability: float = 0.65,
         bootstrap_day0_horizon: bool | None = None,
@@ -716,6 +719,7 @@ class WorldEngine:
         self.store = store
         self.llm = llm
         self.feeds = feeds
+        self.memory = memory
         self._clock: Clock = resolve_clock(clock)
         self._world_step_interval_minutes = max(1.0, float(world_step_interval_minutes))
         self._texture_seed_probability = max(0.0, min(1.0, float(texture_seed_probability)))
@@ -729,8 +733,20 @@ class WorldEngine:
         self.last_semantic_takeaway: dict[str, str] | None = None
         self.last_resolved_lingering_indices: list[int] = []
         self.last_resolved_lingering_map: dict[int, str] = {}
+        self.last_resolved_cues: list[str] = []
         self._last_prompted_lingering_map: dict[int, str] = {}
         self._seed_core_npcs_if_empty()
+
+    @staticmethod
+    def _open_causal_since(local: datetime) -> datetime:
+        return local - timedelta(days=21)
+
+    def _active_open_causal_events(self, local: datetime, *, limit: int) -> list[WorldEvent]:
+        cutoff = self._open_causal_since(local)
+        try:
+            return self.store.open_causal_events(limit=limit, since=cutoff)
+        except TypeError:
+            return self.store.open_causal_events(limit=limit)
 
     def _seed_core_npcs_if_empty(self) -> None:
         if self.store.all_npcs():
@@ -1029,6 +1045,11 @@ class WorldEngine:
             return e
 
         ref_at = stale_reference_at if stale_reference_at is not None else e.updated_at
+        ref_elapsed_h = (
+            (local - ref_at.astimezone(SHANGHAI_TZ)).total_seconds() / 3600.0
+            if ref_at is not None
+            else 0.0
+        )
         if embodied is None and ref_at is not None and local > ref_at:
             e.activity_absorption = effective_activity_absorption(e, local)
             v_dec, a_dec = decay_core_affect(
@@ -1040,7 +1061,7 @@ class WorldEngine:
             e.core_affect_valence = v_dec
             e.core_affect_arousal = a_dec
             e.affect_updated_at = local
-            elapsed_h = max(0.0, (local - ref_at.astimezone(SHANGHAI_TZ)).total_seconds() / 3600.0)
+            elapsed_h = max(0.0, ref_elapsed_h)
             e.awake_hours = round(min(24.0, e.awake_hours + elapsed_h), 2)
             e.energy_level = compute_borbely_energy(
                 awake_hours=e.awake_hours,
@@ -1052,7 +1073,7 @@ class WorldEngine:
 
         prev_kind = e.location_kind
         prev_loc = (e.location or "").strip()
-        prev_stale = ref_at is not None and (local - ref_at.astimezone(SHANGHAI_TZ)).total_seconds() >= 3600.0
+        prev_stale = ref_at is not None and ref_elapsed_h >= 1.0
         prop_loc = prop.location.strip() if isinstance(prop.location, str) and prop.location.strip() else ""
         if prop.location_kind is not None and str(prop.location_kind).strip():
             new_kind = normalize_location_kind(prop.location_kind, default=prev_kind)
@@ -1142,10 +1163,7 @@ class WorldEngine:
         if not needle:
             return
         leads = self.get_user_leads()
-        remaining = [
-            ld for ld in leads
-            if ld != needle and needle not in ld and ld not in needle
-        ]
+        remaining = [ld for ld in leads if not matches_resolution_cue(ld, needle)]
         if len(remaining) != len(leads):
             self.store.save_kv("world_leads", remaining, at=to_shanghai(at) or self._clock.now())
 
@@ -1215,7 +1233,7 @@ class WorldEngine:
         remaining = [
             item
             for item in checks
-            if not any(n == item or n in item or item in n for n in needles)
+            if not any(matches_resolution_cue(item, n) for n in needles)
         ]
         if len(remaining) != len(checks):
             self.store.save_kv("pending_world_checks", remaining, at=to_shanghai(at) or self._clock.now())
@@ -1573,7 +1591,7 @@ class WorldEngine:
             []
             if monotony_pause
             else _select_active_open_arcs(
-                self.store.open_causal_events(limit=12),
+                self._active_open_causal_events(local, limit=12),
                 now=local,
                 limit=3,
                 max_age_days=5.0,
@@ -1838,8 +1856,7 @@ class WorldEngine:
             resolve_note = str(entry.get("resolve_note") or "").strip()
             if resolve_note:
                 target.open_notes = [
-                    n for n in target.open_notes
-                    if n != resolve_note and resolve_note not in n
+                    n for n in target.open_notes if not matches_resolution_cue(n, resolve_note)
                 ]
             add_note = str(entry.get("add_note") or entry.get("open_note") or "").strip()
             if add_note and add_note not in target.open_notes:
@@ -1883,13 +1900,20 @@ class WorldEngine:
         local = to_shanghai(now) or self._clock.now()
         bio = compute_biographical_stage(local)
         existing = self.load_macro_horizon()
-        if self.llm is None:
-            return existing
         if not force and not self._should_advance_macro_horizon(local, bio):
             return existing
 
+        # Auto-archive overdue open causal boundaries so ancient unresolved arcs never jump back as active
+        active_cutoff = self._open_causal_since(local)
+        for old_arc in self.store.open_causal_events(limit=200):
+            if old_arc.occurred_at.astimezone(SHANGHAI_TZ) < active_cutoff:
+                self.store.resolve_world_event_boundary(old_arc.event_id)
+
+        if self.llm is None:
+            return existing
+
         recent_evs = self.store.recent_world_events(limit=8)
-        open_arcs = self.store.open_causal_events(limit=4)
+        open_arcs = self._active_open_causal_events(local, limit=4)
         ev_lines = "\n".join(
             f"- [{e.occurred_at.astimezone(SHANGHAI_TZ).strftime('%Y-%m-%d')}] {e.summary}"
             for e in recent_evs
@@ -2008,6 +2032,7 @@ class WorldEngine:
         self.last_semantic_takeaway = None
         self.last_resolved_lingering_indices = []
         self.last_resolved_lingering_map = {}
+        self.last_resolved_cues = []
         self._last_prompted_lingering_map = {}
         embodied = self.load_embodied()
         meta = self._load_meta()
@@ -2181,19 +2206,59 @@ class WorldEngine:
         embodied.updated_at = local
         self.save_embodied(embodied)
 
+        resolved_cues: list[str] = []
+        embed_fn = getattr(self.memory, "embed_text", None) if self.memory is not None else None
+
         # Apply dynamic NPC updates (zero >=3 occurrence gate!)
         if "npc_updates" in payload:
-            self._apply_npc_updates(payload.get("npc_updates"), local=local)
+            raw_npc_upd = payload.get("npc_updates")
+            self._apply_npc_updates(raw_npc_upd, local=local)
+            upd_list = [raw_npc_upd] if isinstance(raw_npc_upd, dict) else (
+                raw_npc_upd if isinstance(raw_npc_upd, list) else []
+            )
+            for entry in upd_list:
+                if not isinstance(entry, dict):
+                    continue
+                r_note = str(entry.get("resolve_note") or "").strip()
+                if not r_note:
+                    continue
+                resolved_cues.append(r_note)
+                if embed_fn is not None:
+                    npc_id = str(entry.get("npc_id") or "").strip()
+                    npc_name = str(entry.get("name") or "").strip()
+                    for npc in self.store.all_npcs():
+                        if (npc_id and npc.npc_id == npc_id) or (npc_name and npc.name == npc_name):
+                            kept_notes = await filter_unresolved_by_cues(
+                                npc.open_notes, [r_note], embed_fn=embed_fn
+                            )
+                            if len(kept_notes) != len(npc.open_notes):
+                                npc.open_notes = kept_notes
+                                npc.last_updated_at = local
+                                self.store.upsert_npc(npc)
 
         # Consume picked-up user world lead if any
         consumed_lead = payload.get("consumed_user_lead")
         if isinstance(consumed_lead, str) and consumed_lead.strip():
-            self._consume_user_lead(consumed_lead, at=local)
+            clean_lead = consumed_lead.strip()
+            self._consume_user_lead(clean_lead, at=local)
+            if embed_fn is not None:
+                leads_now = self.get_user_leads()
+                kept_leads = await filter_unresolved_by_cues(leads_now, [clean_lead], embed_fn=embed_fn)
+                if len(kept_leads) != len(leads_now):
+                    self.store.save_kv("world_leads", kept_leads, at=local)
+            resolved_cues.append(clean_lead)
 
         # Resolve fulfilled pending speech reconciliation checks & settled causal fate arcs
         resolved_checks = payload.get("resolved_pending_checks")
         if isinstance(resolved_checks, list):
-            self._resolve_pending_checks([str(x) for x in resolved_checks], at=local)
+            check_needles = [str(x).strip() for x in resolved_checks if str(x).strip()]
+            self._resolve_pending_checks(check_needles, at=local)
+            if embed_fn is not None and check_needles:
+                checks_now = self.get_pending_world_checks()
+                kept_checks = await filter_unresolved_by_cues(checks_now, check_needles, embed_fn=embed_fn)
+                if len(kept_checks) != len(checks_now):
+                    self.store.save_kv("pending_world_checks", kept_checks, at=local)
+            resolved_cues.extend(check_needles)
         # Auto-expire stale pending_world_checks after 3 untouched world ticks to prevent black-hole loops
         remaining_checks = self.get_pending_world_checks()
         if remaining_checks:
@@ -2208,9 +2273,36 @@ class WorldEngine:
 
         resolved_ev_ids = payload.get("resolved_event_ids")
         if isinstance(resolved_ev_ids, list):
+            open_summary_by_id = {
+                ev.event_id: ev.summary for ev in self.store.open_causal_events(limit=50)
+            }
             for eid in resolved_ev_ids:
-                if str(eid or "").strip():
-                    self.store.resolve_world_event_boundary(str(eid).strip())
+                clean_eid = str(eid or "").strip()
+                if clean_eid:
+                    if clean_eid in open_summary_by_id:
+                        resolved_cues.append(open_summary_by_id[clean_eid])
+                    self.store.resolve_world_event_boundary(clean_eid)
+
+        raw_prosp_cues = payload.get("resolved_prospective_cues")
+        if isinstance(raw_prosp_cues, list):
+            resolved_cues.extend(str(x).strip() for x in raw_prosp_cues if str(x).strip())
+
+        if resolved_cues:
+            self.last_resolved_cues = list(dict.fromkeys(resolved_cues))
+            if self.memory is not None and hasattr(self.memory, "complete_matching_prospective"):
+                cue_embs: dict[str, list[float] | None] = {}
+                if embed_fn is not None:
+                    for c_txt in self.last_resolved_cues:
+                        try:
+                            cue_embs[c_txt] = await embed_fn(c_txt)
+                        except Exception:
+                            cue_embs[c_txt] = None
+                try:
+                    self.memory.complete_matching_prospective(
+                        self.last_resolved_cues, now=local, cue_embeddings=cue_embs
+                    )
+                except TypeError:
+                    self.memory.complete_matching_prospective(self.last_resolved_cues, now=local)
 
         raw_res_lingering = payload.get("resolved_lingering_indices")
         if isinstance(raw_res_lingering, list):
@@ -2669,7 +2761,7 @@ class WorldEngine:
         older_open_arcs = [
             arc
             for arc in _select_active_open_arcs(
-                self.store.open_causal_events(limit=10),
+                self._active_open_causal_events(local, limit=10),
                 now=local,
                 limit=1 if compact_inbound else 3,
                 max_age_days=5.0,

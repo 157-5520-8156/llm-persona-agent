@@ -2579,8 +2579,202 @@ async def test_foreground_sampling_defaults_and_env_overrides(
     assert "presence_penalty" not in captured[2]
 
 
+@pytest.mark.asyncio
+async def test_a1_consolidation_empty_clear_anchor_exit_semantic_retire_and_prospective_completion() -> None:
+    """Commit A1 boundaries: empty-list clears, concrete_anchors exit, semantic retirement,
+    SQL prospective windowing, and early prospective completion without deleting episodic text."""
+    from companion_daemon.mind_v3.models import EpisodicMemory, MindAction, WorldEvent
 
+    cfg = _make_config()
+    store = MindV3Store(":memory:")
+    river = MemoryRiver(cfg, store)
+    try:
+        t0 = _cst(2026, 11, 20, 10, 0)
+        t_due = _cst(2026, 11, 20, 15, 0)
 
+        # 1. Seed semantic_repertoire + idioculture + notebook items + prospective schedule
+        await river.add_semantic_repertoire(
+            takeaway="以前总觉得群聊秒回才是懂事礼貌",
+            occurred_at=t0 - timedelta(days=5),
+            origin_hint="大一时班群习惯",
+            embed=False,
+        )
+        await river.add_semantic_repertoire(
+            takeaway="下雨天窝在图书馆三楼翻旧诗集特别定心",
+            occurred_at=t0 - timedelta(days=3),
+            origin_hint="秋雨午后",
+            embed=False,
+        )
+        store.add_memory(
+            EpisodicMemory(
+                mem_id="mem:prosp-signup",
+                kind="episodic_chat",
+                text="今天下午三点交文学社秋季征文报名表",
+                occurred_at=t0,
+                known_by={"self", "user"},
+                prospective_at=t_due,
+            )
+        )
+        store.add_memory(
+            EpisodicMemory(
+                mem_id="mem:prosp-far",
+                kind="episodic_world",
+                text="五天后下午四点交高数作业",
+                occurred_at=t0,
+                known_by={"self"},
+                prospective_at=t0 + timedelta(days=5, hours=6),
+            )
+        )
+        store.add_memory(
+            EpisodicMemory(
+                mem_id="mem:prosp-past",
+                kind="episodic_world",
+                text="两天前拿体检报告",
+                occurred_at=t0 - timedelta(days=3),
+                known_by={"self"},
+                prospective_at=t0 - timedelta(days=2),
+            )
+        )
 
+        # SQL prospective window only returns items within [window_start, window_end]
+        in_win = store.prospective_memories(
+            window_start=t0 - timedelta(hours=6),
+            window_end=t0 + timedelta(hours=48),
+        )
+        assert [m.mem_id for m in in_win] == ["mem:prosp-signup"]
+
+        # Countdown fires before early completion
+        cues_before = river.prospective_countdown_cues(t0 + timedelta(hours=1))
+        assert any("报名表" in c for c in cues_before)
+
+        llm = FakeLLMClient(
+            [
+                # Call 1 (user_new_count == 0, solo trigger): MUST NOT wipe stable_portrait/idioculture/counterpart_threads
+                {
+                    "evolving_chronicle": None,
+                    "drop_semantic_keywords": ["群聊秒回才是懂事礼貌"],
+                    "semantic_repertoire_updates": [],
+                    "stable_portrait": [],
+                    "idioculture": [],
+                    "self_narrative": [],
+                    "keep_lingering_thoughts": None,
+                    "keep_undercurrents": [],
+                    "keep_counterpart_threads": [],
+                    "dominant_tide": None,
+                    "relational_feel": None,
+                    "chapter_memory": None,
+                },
+                # Call 2 (with new user messages): [] clears stable_portrait, idioculture (supersedes DB!), keep_lingering_thoughts
+                {
+                    "evolving_chronicle": None,
+                    "semantic_repertoire_updates": [],
+                    "stable_portrait": [],
+                    "idioculture": [],
+                    "self_narrative": None,
+                    "keep_lingering_thoughts": [],
+                    "keep_undercurrents": None,
+                    "keep_counterpart_threads": [],
+                    "dominant_tide": None,
+                    "relational_feel": None,
+                    "chapter_memory": None,
+                },
+            ]
+        )
+        mind = MindCore(cfg, store, river, llm)  # type: ignore[arg-type]
+        mind.notebook.stable_portrait = ["老印象：说话总绕弯子"]
+        mind.notebook.idioculture = ["半夜不睡书店暗号"]
+        mind.notebook.self_narrative = ["旧的自我总结"]
+        mind.notebook.lingering_thoughts = ["昨晚没问清的那句"]
+        mind.notebook.undercurrents = ["过时的旧担忧"]
+        mind.notebook.counterpart_threads = ["他正在赶组会PPT"]
+        mind.notebook.concrete_anchors = [
+            "[11-20] 今天下午三点交文学社秋季征文报名表",
+            "[11-20] 下周二跟周祺去借古籍影印本",
+            "[11-20] 帮食堂窗口阿姨顺手带个回执单",
+        ]
+        await river.sync_idioculture_memories(mind.notebook.idioculture, now=t0, supersede_removed=True)
+        store.save_notebook(mind.notebook, at=t0)
+
+        # 2. Anchor exit (`resolved_anchor_keyword` str + list) clears concrete_anchors AND early-completes prospective!
+        await mind._apply_notebook_update(
+            MindAction(
+                messages=[],
+                notebook_update={"resolved_anchor_keyword": "文学社秋季征文报名表"},
+            ),
+            now_cst=t0 + timedelta(minutes=20),
+            wakeup_kind="inbound_qq",
+        )
+        assert all("报名表" not in a for a in mind.notebook.concrete_anchors)
+        assert any("古籍影印本" in a for a in mind.notebook.concrete_anchors)
+        # Prospective countdown stopped, YET underlying episodic memory text stays active in MemoryRiver!
+        assert not river.prospective_countdown_cues(t0 + timedelta(hours=1))
+        active_mems = store.all_active_memories(limit=50)
+        signup_mem = [m for m in active_mems if m.mem_id == "mem:prosp-signup"]
+        assert len(signup_mem) == 1
+        assert signup_mem[0].prospective_at is None
+        assert "报名表" in signup_mem[0].text
+
+        # List form of resolved_anchor_keyword + non-matching guard
+        await mind._apply_notebook_update(
+            MindAction(
+                messages=[],
+                notebook_update={"resolved_anchor_keyword": ["回执单"]},
+            ),
+            now_cst=t0 + timedelta(minutes=25),
+            wakeup_kind="inbound_qq",
+        )
+        assert mind.notebook.concrete_anchors == ["[11-20] 下周二跟周祺去借古籍影印本"]
+
+        # 3. Call 1: 7d solo consolidation (0 user msgs, >=5 solo experiences) retires semantic_repertoire
+        #    + clears [] self_narrative & keep_undercurrents, while respecting solo protection on
+        #    stable_portrait / idioculture / counterpart_threads / keep_lingering_thoughts!
+        t_solo = t0 + timedelta(days=8)
+        for idx in range(5):
+            store.add_world_event(
+                WorldEvent(
+                    event_id=f"we:solo-a1-{idx}",
+                    occurred_at=t0 + timedelta(days=idx),
+                    causal_weight="causal" if idx == 0 else "ambient",
+                    summary=f"独处整理书架发现去年夹在诗集里的老明信片与日常#{idx}",
+                )
+            )
+        ran1 = await mind.consolidate_long_term_memory(now=t_solo, force=False)
+        assert ran1 is True
+        assert mind.notebook.self_narrative == []
+        assert mind.notebook.undercurrents == []
+        assert mind.notebook.stable_portrait == ["老印象：说话总绕弯子"]
+        assert mind.notebook.idioculture == ["半夜不睡书店暗号"]
+        assert mind.notebook.counterpart_threads == ["他正在赶组会PPT"]
+        assert mind.notebook.lingering_thoughts == ["昨晚没问清的那句"]
+        sem_active = store.all_active_memories_by_kind(("semantic_repertoire",), limit=20)
+        assert len(sem_active) == 1
+        assert "旧诗集" in sem_active[0].text
+        with store._lock:
+            retired_row = store._conn.execute(
+                "SELECT superseded_by FROM episodic_memories WHERE text LIKE '%群聊秒回%'"
+            ).fetchone()
+        assert retired_row is not None
+        assert retired_row["superseded_by"] == f"retired:{t_solo.strftime('%Y%m%d')}"
+
+        # 4. Call 2: chat consolidation with >=3 user msgs & >=6 total msgs clears
+        #    stable_portrait/idioculture/lingering/counterpart via [], AND marks old idioculture
+        #    rows in episodic_memories superseded! None preserves self_narrative!
+        t_chat = t_solo + timedelta(days=8)
+        for i, txt in enumerate(["最近在忙什么", "周末去散步呀", "那我周六来找你"]):
+            day_dt = t_solo + timedelta(days=i + 1)
+            store.add_message(ChatMessage(id=None, speaker="user", text=txt, at=day_dt))
+            store.add_message(ChatMessage(id=None, speaker="self", text="好呀到时候一起去", at=day_dt + timedelta(minutes=2)))
+        mind.notebook.self_narrative = ["还想留着的想法"]
+        store.save_notebook(mind.notebook, at=t_chat - timedelta(hours=1))
+        ran2 = await mind.consolidate_long_term_memory(now=t_chat, force=False)
+        assert ran2 is True
+        assert mind.notebook.stable_portrait == []
+        assert mind.notebook.idioculture == []
+        assert mind.notebook.lingering_thoughts == []
+        assert mind.notebook.counterpart_threads == []
+        assert mind.notebook.self_narrative == ["还想留着的想法"]  # None preserved!
+        assert store.all_active_memories_by_kind(("idioculture",), limit=20) == []
+    finally:
+        store.close()
 
 

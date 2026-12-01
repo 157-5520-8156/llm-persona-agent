@@ -158,6 +158,140 @@ def strip_prompt_line_tags(line: str) -> str:
     return _PROMPT_TRAILING_META_RE.sub("", s).strip()
 
 
+_CJK_NOISE_RE = re.compile(r"[的了着过吧呢嘛呀啊哦嗯哈就都也还又在把被让给和与跟\s，。！？?!；;、]")
+_GENERIC_TEMPORAL_BIGRAMS = frozenset(
+    {
+        "今天", "明天", "后天", "昨天", "上午", "下午", "中午", "早上", "晚上",
+        "傍晚", "凌晨", "大概", "小时", "一起", "待会", "会儿", "原定", "时间",
+        "开始", "还没", "安排", "左右", "时候", "记挂",
+    }
+)
+_TEMPORAL_COMPOUND_BOUNDARY_RE = re.compile(
+    r"(今天|明天|昨天|前天|后天)(?=(?:早上|早晨|上午|中午|下午|傍晚|晚上|夜里|凌晨))"
+)
+_THOUGHT_LEX_MIN = 0.32
+_THOUGHT_DUP_LEX_MIN = 0.42
+_UNDERCURRENT_LEX_MIN = 0.28
+_THOUGHT_BGE_WITH_BIGRAM_MIN = 0.74
+_THOUGHT_BGE_STRONG_MIN = 0.80
+_UNDERCURRENT_BGE_MIN = 0.72
+
+
+def thought_bigrams(text: str) -> set[str]:
+    clean = _CJK_NOISE_RE.sub("", text or "")
+    if len(clean) < 2:
+        return {clean} if clean else set()
+    return {clean[i : i + 2] for i in range(len(clean) - 1)}
+
+
+def bigram_overlap_ratio(ba: set[str], bb: set[str]) -> tuple[int, float]:
+    if not ba or not bb:
+        return 0, 0.0
+    shared = len(ba & bb)
+    return shared, shared / max(1, min(len(ba), len(bb)))
+
+
+def is_near_duplicate_thought(a: str, b: str) -> bool:
+    if a == b or a in b or b in a:
+        return True
+    _, overlap = bigram_overlap_ratio(thought_bigrams(a), thought_bigrams(b))
+    return overlap >= _THOUGHT_DUP_LEX_MIN
+
+
+def resolution_cue_bigrams(text: str) -> set[str]:
+    segmented = _TEMPORAL_COMPOUND_BOUNDARY_RE.sub(r"\1 ", text or "")
+    out: set[str] = set()
+    for part in segmented.split():
+        out.update(thought_bigrams(part))
+    return out
+
+
+def matches_resolution_cue(
+    target: str,
+    cue: str,
+    *,
+    target_emb: list[float] | None = None,
+    cue_emb: list[float] | None = None,
+    min_lex: float | None = None,
+) -> bool:
+    """Match resolved cues via substring, bigram paraphrase overlap, or BGE cosine."""
+    tgt = (target or "").strip()
+    kw = (cue or "").strip()
+    if not tgt or not kw:
+        return False
+    clean_tgt = strip_prompt_line_tags(tgt) or tgt
+    clean_kw = strip_prompt_line_tags(kw) or kw
+    if clean_kw in tgt or clean_kw in clean_tgt or (len(clean_tgt) >= 4 and clean_tgt in clean_kw):
+        return True
+    t_bi = resolution_cue_bigrams(clean_tgt)
+    k_bi = resolution_cue_bigrams(clean_kw)
+    shared_set = (t_bi & k_bi) if (t_bi and k_bi) else set()
+    shared = len(shared_set)
+    non_generic_shared = any(bg not in _GENERIC_TEMPORAL_BIGRAMS for bg in shared_set)
+    lex_floor = _UNDERCURRENT_LEX_MIN if min_lex is None else min_lex
+    if shared >= 2 and non_generic_shared:
+        overlap = shared / max(1, min(len(t_bi), len(k_bi)))
+        if overlap >= lex_floor:
+            return True
+    if (
+        non_generic_shared
+        and target_emb is not None
+        and cue_emb is not None
+        and len(target_emb) == len(cue_emb)
+        and _cosine(target_emb, cue_emb) >= _THOUGHT_BGE_WITH_BIGRAM_MIN
+    ):
+        return True
+    return False
+
+
+async def filter_unresolved_by_cues(
+    items: list[str],
+    cues: list[str],
+    *,
+    embed_fn: Any | None = None,
+) -> list[str]:
+    """Drop items matched by resolution cues (substring, bigram paraphrase, or lazy BGE)."""
+    clean_cues = [str(c or "").strip() for c in (cues or ()) if str(c or "").strip()]
+    if not items or not clean_cues:
+        return list(items)
+    kept_sync = [
+        item for item in items if not any(matches_resolution_cue(item, cue) for cue in clean_cues)
+    ]
+    if not kept_sync or embed_fn is None:
+        return kept_sync
+    cue_embs: dict[str, list[float] | None] = {}
+    for cue in clean_cues:
+        if len(cue) < 2:
+            cue_embs[cue] = None
+            continue
+        try:
+            cue_embs[cue] = await embed_fn(cue)
+        except Exception:
+            cue_embs[cue] = None
+    if not any(cue_embs.values()):
+        return kept_sync
+    item_embs: dict[str, list[float] | None] = {}
+    kept_final: list[str] = []
+    for item in kept_sync:
+        if item not in item_embs:
+            try:
+                item_embs[item] = await embed_fn(strip_prompt_line_tags(item) or item)
+            except Exception:
+                item_embs[item] = None
+        t_emb = item_embs[item]
+        if any(
+            matches_resolution_cue(item, cue, target_emb=t_emb, cue_emb=cue_embs.get(cue))
+            for cue in clean_cues
+        ):
+            continue
+        kept_final.append(item)
+    return kept_final
+
+
+def _prospective_query_bounds(now_cst: datetime) -> tuple[datetime, datetime]:
+    return now_cst - timedelta(hours=6), now_cst + timedelta(hours=48)
+
+
 def asymmetric_content_covered(
     candidate: str,
     ref_bi: set[str],
@@ -1519,13 +1653,18 @@ class MemoryRiver:
         atomic-clock readouts and treating ALL memories (shared AND private) equally.
         """
         now_cst = to_shanghai(now) or self._clock.now()
+        win_start, win_end = _prospective_query_bounds(now_cst)
+        try:
+            prosp_rows = self.store.prospective_memories(window_start=win_start, window_end=win_end)
+        except TypeError:
+            prosp_rows = self.store.prospective_memories()
         cues: list[str] = []
-        for rec in self.store.prospective_memories():
+        for rec in prosp_rows:
             target = to_shanghai(rec.prospective_at)
             if target is None:
                 continue
             delta_sec = (target - now_cst).total_seconds()
-            if delta_sec < -6.0 * 3600.0 or delta_sec > 48.0 * 3600.0:
+            if target < win_start or target > win_end:
                 continue
 
             day_diff = (target.date() - now_cst.date()).days
@@ -1628,9 +1767,14 @@ class MemoryRiver:
         """
         now_cst = to_shanghai(now) or self._clock.now()
         low_energy = float(energy_level) < 0.35
+        win_start, win_end = _prospective_query_bounds(now_cst)
+        try:
+            prosp_rows = self.store.prospective_memories(window_start=win_start, window_end=win_end)
+        except TypeError:
+            prosp_rows = self.store.prospective_memories()
         out: list[dict[str, Any]] = []
         seen_slots: list[tuple[bool, datetime, set[str]]] = []
-        for rec in self.store.prospective_memories():
+        for rec in prosp_rows:
             target = to_shanghai(rec.prospective_at)
             if target is None:
                 continue
@@ -1950,17 +2094,99 @@ class MemoryRiver:
             self.store.save_notebook(nb, at=now_cst)
         return new_mem
 
+    def retire_semantic_repertoire(
+        self,
+        keywords: list[str] | tuple[str, ...],
+        *,
+        now: datetime,
+        cue_embeddings: dict[str, list[float] | None] | None = None,
+    ) -> int:
+        """Retire outdated/superseded `semantic_repertoire` entries matched by cue keywords."""
+        cues = [str(k or "").strip() for k in (keywords or ()) if str(k or "").strip()]
+        if not cues:
+            return 0
+        now_cst = to_shanghai(now) or self._clock.now()
+        if hasattr(self.store, "all_active_memories_by_kind"):
+            active_sems = self.store.all_active_memories_by_kind(("semantic_repertoire",), limit=500)
+        else:
+            active_sems = [
+                r for r in self.store.all_active_memories(limit=500) if r.kind == "semantic_repertoire"
+            ]
+        marker = f"retired:{now_cst.strftime('%Y%m%d')}"
+        retired = 0
+        for rec in active_sems:
+            body = _split_semantic_repertoire(rec.text)[0]
+            if any(
+                matches_resolution_cue(
+                    body,
+                    cue,
+                    target_emb=rec.embedding,
+                    cue_emb=(cue_embeddings or {}).get(cue),
+                )
+                or matches_resolution_cue(rec.text, cue)
+                for cue in cues
+            ):
+                self.store.supersede_memory(rec.mem_id, marker)
+                retired += 1
+        return retired
+
+    def complete_matching_prospective(
+        self,
+        cues: list[str] | tuple[str, ...],
+        *,
+        now: datetime,
+        cue_embeddings: dict[str, list[float] | None] | None = None,
+    ) -> int:
+        """Clear `prospective_at` on fulfilled/completed future schedules without deleting memory text."""
+        clean_cues = [str(c or "").strip() for c in (cues or ()) if str(c or "").strip()]
+        if not clean_cues:
+            return 0
+        _ = to_shanghai(now) or self._clock.now()
+        cleared = 0
+        for rec in self.store.prospective_memories():
+            if any(
+                matches_resolution_cue(
+                    rec.text,
+                    cue,
+                    target_emb=rec.embedding,
+                    cue_emb=(cue_embeddings or {}).get(cue),
+                    min_lex=_THOUGHT_DUP_LEX_MIN if len(cue) >= 12 else None,
+                )
+                for cue in clean_cues
+            ):
+                if hasattr(self.store, "clear_prospective_at"):
+                    if self.store.clear_prospective_at(rec.mem_id):
+                        cleared += 1
+                else:
+                    rec.prospective_at = None
+                    self.store.add_memory(rec)
+                    cleared += 1
+        return cleared
+
 
 __all__ = [
     "MemoryRiver",
+    "_CJK_NOISE_RE",
+    "_GENERIC_TEMPORAL_BIGRAMS",
     "_PROMPT_META_TAG_RE",
     "_PROMPT_TRAILING_META_RE",
+    "_THOUGHT_BGE_STRONG_MIN",
+    "_THOUGHT_BGE_WITH_BIGRAM_MIN",
+    "_THOUGHT_LEX_MIN",
+    "_UNDERCURRENT_BGE_MIN",
+    "_UNDERCURRENT_LEX_MIN",
     "_prehistory_content_bigrams",
     "asymmetric_content_covered",
+    "bigram_overlap_ratio",
     "extract_prospective_datetime",
+    "filter_unresolved_by_cues",
     "has_private_projection_marker",
     "infer_active_affect_dims",
+    "is_near_duplicate_thought",
+    "matches_resolution_cue",
+    "resolution_cue_bigrams",
     "semantic_content_covered",
     "strip_prompt_line_tags",
+    "thought_bigrams",
     "update_matching_concrete_anchors",
 ]

@@ -1349,4 +1349,165 @@ def test_commit2_visible_window_world_event_and_embodied_dedup() -> None:
         store.close()
 
 
+@pytest.mark.asyncio
+async def test_a1_world_engine_paraphrase_resolutions_open_causal_cutoff_and_prospective_completion() -> None:
+    """Commit A1 boundaries:
+    1) `_consume_user_lead`, `_resolve_pending_checks`, and NPC `resolve_note` use shared
+       `matches_resolution_cue` (bigram paraphrase + async BGE fallback) instead of exact substrings.
+    2) `open_causal_events(since=...)` ignores >21d zombie open arcs; `advance_macro_horizon` auto-closes
+       them while retaining historical `world_events` rows in DB.
+    3) `WorldEngine.tick` completes matching future `prospective_memories` on event/check resolution.
+    """
+    from dataclasses import replace
+    from companion_daemon.mind_v3.config import REPO_ROOT
+    from companion_daemon.mind_v3.memory_river import MemoryRiver
+    from companion_daemon.mind_v3.models import EpisodicMemory
+
+    cfg = replace(
+        _make_config(),
+        character_yaml_path=REPO_ROOT / "configs" / "character.yaml",
+        bge_base_url="",
+    )
+    store = MindV3Store(":memory:")
+    river = MemoryRiver(cfg, store)
+
+    async def _fake_embed(text: str) -> list[float]:
+        # Distinct orthogonal embeddings per semantic topic (shares entity "周祺" for包裹/快递 paraphrase)
+        if "周祺" in text and ("快递" in text or "包裹" in text):
+            return [1.0, 0.0, 0.0, 0.0]
+        if "文学社" in text or "征文" in text:
+            return [0.0, 1.0, 0.0, 0.0]
+        if "桂花糕" in text:
+            return [0.0, 0.0, 1.0, 0.0]
+        if "课表" in text:
+            return [0.0, 0.0, 0.0, 1.0]
+        return [0.0, 0.0, 0.5, 0.5]
+
+    river.embed_text = _fake_embed  # type: ignore[method-assign]
+
+    try:
+        t0 = datetime(2026, 12, 25, 14, 0, tzinfo=SHANGHAI_TZ)
+        llm = _StubLLM(
+            [
+                {
+                    "event": {
+                        "causal_weight": "causal",
+                        "summary": "顺路去东门驿站帮周祺取完包裹并放到她宿舍楼下。",
+                        "unknown_boundary": "",
+                        "involved_npcs": ["周祺"],
+                    },
+                    "npc_updates": [
+                        {
+                            "name": "周祺",
+                            "recent_state": "刚收完驿站包裹",
+                            "resolve_note": "取完周祺快递",
+                        }
+                    ],
+                    "consumed_user_lead": "取完周祺快递",
+                    "resolved_pending_checks": ["查完周祺还书时间", "带完嘉兴老街点心"],
+                    "resolved_event_ids": ["we:fresh-signup"],
+                    "embodied": {"activity": "回宿舍途中", "energy_delta": -0.05},
+                }
+            ]
+        )
+        we = WorldEngine(cfg, store, llm=llm, memory=river, bootstrap_day0_horizon=False)  # type: ignore[arg-type]
+
+        # Seed: 1 >21d zombie causal arc + 1 fresh causal arc + prospective schedule + leads + checks + NPC note
+        zombie_ev = WorldEvent(
+            event_id="we:zombie-25d",
+            occurred_at=t0 - timedelta(days=25),
+            causal_weight="causal",
+            summary="二十五天前学生会旧海报印刷排版拖延待确认",
+            unknown_boundary="还没拿到印刷厂报价",
+        )
+        fresh_ev = WorldEvent(
+            event_id="we:fresh-signup",
+            occurred_at=t0 - timedelta(days=1),
+            causal_weight="causal",
+            summary="提交文学社征文稿件",
+            unknown_boundary="等着周四下午确认收录",
+        )
+        store.add_world_event(zombie_ev)
+        store.add_world_event(fresh_ev)
+        store.add_memory(
+            EpisodicMemory(
+                mem_id="mem:we-prosp",
+                kind="episodic_world",
+                text="提交文学社征文稿件给社团负责同学",
+                occurred_at=t0 - timedelta(days=1),
+                known_by={"self"},
+                prospective_at=t0 + timedelta(hours=3),
+            )
+        )
+
+        # >21d zombie excluded by `since=` and `_active_open_causal_events`
+        recent_open = store.open_causal_events(limit=10, since=t0 - timedelta(days=21))
+        assert [e.event_id for e in recent_open] == ["we:fresh-signup"]
+
+        # Seed paraphrased lead/checks/NPC notes
+        we.record_user_lead("帮周祺留意包裹", at=t0)  # entity + BGE paraphrase only!
+        we.record_user_lead("帮周祺取快递", at=t0)    # bigram paraphrase!
+        we.record_user_lead("林远带了桂花糕", at=t0)  # unrelated: MUST stay!
+
+        store.save_kv(
+            "pending_world_checks",
+            [
+                "查好周祺图书馆还书时间",
+                "帮忙带回嘉兴老街点心",
+                "核对下周四课表调停通知",
+            ],
+            at=t0,
+        )
+        zq = [n for n in store.all_npcs() if n.name == "周祺"][0]
+        zq.open_notes = ["帮周祺留意包裹", "帮周祺取快递", "周五一起去旧书店"]
+        store.upsert_npc(zq)
+
+        # Direct unit check of offline bigram paraphrase before async tick:
+        we._consume_user_lead("林远带完桂花糕礼盒", at=t0)
+        assert "林远带了桂花糕" not in we.get_user_leads()
+        we.record_user_lead("林远带了桂花糕", at=t0)
+
+        # Keep macro horizon fresh so `tick()` goes straight to `world_engine_step`
+        bio_t0 = compute_biographical_stage(t0)
+        store.save_kv(
+            "macro_life_horizon",
+            {"last_updated_at": (t0 - timedelta(hours=12)).isoformat(), "last_stage": bio_t0["life_stage"]},
+            at=t0,
+        )
+
+        await we.tick(now=t0)
+
+        # Paraphrased lead, pending checks, and NPC notes all resolved; unrelated entries untouched!
+        assert we.get_user_leads() == ["林远带了桂花糕"]
+        assert we.get_pending_world_checks() == ["核对下周四课表调停通知"]
+        zq_after = [n for n in store.all_npcs() if n.name == "周祺"][0]
+        assert zq_after.open_notes == ["周五一起去旧书店"]
+
+        # Resolved WorldEvent completed matching prospective schedule while keeping episodic text!
+        assert not river.prospective_countdown_cues(t0)
+        mem_rows = [m for m in store.all_active_memories(limit=50) if m.mem_id == "mem:we-prosp"]
+        assert len(mem_rows) == 1 and mem_rows[0].prospective_at is None
+
+        # advance_macro_horizon (even with llm=None!) auto-closes >21d open causal arc without deleting event!
+        we_no_llm = WorldEngine(cfg, store, llm=None, memory=river, bootstrap_day0_horizon=False)
+        await we_no_llm.advance_macro_horizon(now=t0, force=True)
+        assert store.open_causal_events(limit=20) == []
+        assert any(e.event_id == "we:zombie-25d" for e in store.recent_world_events(limit=20))
+
+        # WorldEngine(memory=None) still records NPC resolve_note into `last_resolved_cues`
+        we_no_mem = WorldEngine(
+            cfg,
+            store,
+            llm=_StubLLM([{"npc_updates": [{"name": "周祺", "resolve_note": "取完书店快递"}]}]),  # type: ignore[arg-type]
+            memory=None,
+            clock=FakeClock(t0 + timedelta(hours=3)),
+            bootstrap_day0_horizon=False,
+        )
+        await we_no_mem.tick(now=t0 + timedelta(hours=3))
+        assert "取完书店快递" in we_no_mem.last_resolved_cues
+    finally:
+        store.close()
+
+
+
 

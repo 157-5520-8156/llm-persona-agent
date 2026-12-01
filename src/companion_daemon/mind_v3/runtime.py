@@ -158,6 +158,7 @@ class MindV3Runtime:
                 self.store,
                 llm=self.background_llm,
                 feeds=self.feeds,
+                memory=self.memory,
                 clock=self._clock,
             )
         self.world = world
@@ -680,7 +681,12 @@ class MindV3Runtime:
                 else []
             )
             nb_live = self.store.load_notebook()
-            open_arc_sums = [e.summary for e in self.store.open_causal_events(limit=6)]
+            open_arcs = (
+                self.world._active_open_causal_events(turn_now, limit=6)
+                if hasattr(self.world, "_active_open_causal_events")
+                else self.store.open_causal_events(limit=6)
+            )
+            open_arc_sums = [e.summary for e in open_arcs]
             recent_chain_msgs = self.store.recent_messages(limit=24)
             visible_chain_msgs = [
                 m
@@ -1131,6 +1137,14 @@ class MindV3Runtime:
                 )
             except Exception as exc:
                 logger.warning("Failed resolving world-completed lingering thoughts: %s", exc)
+        raw_res_cues = list(getattr(self.world, "last_resolved_cues", []) or [])
+        if hasattr(self.world, "last_resolved_cues"):
+            self.world.last_resolved_cues = []
+        if raw_res_cues and getattr(self.world, "memory", None) is None and hasattr(self.memory, "complete_matching_prospective"):
+            try:
+                self.memory.complete_matching_prospective(raw_res_cues, now=turn_now)
+            except Exception as exc:
+                logger.warning("Failed clearing world-resolved prospective cues: %s", exc)
         raw_world_sem = getattr(self.world, "last_semantic_takeaway", None)
         pending_world_sem: dict[str, Any] | None = (
             dict(raw_world_sem)

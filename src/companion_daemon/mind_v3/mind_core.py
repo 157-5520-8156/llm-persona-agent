@@ -28,17 +28,29 @@ from .entropy_observer import observe_message_entropy
 from .living_lexicon import record_living_lexicon_entry, sample_volatile_voice_soil
 from .llm_client import UnifiedLLMClient
 from .memory_river import (
+    _GENERIC_TEMPORAL_BIGRAMS,
     _LOW_INFO_RE,
+    _THOUGHT_BGE_STRONG_MIN,
+    _THOUGHT_BGE_WITH_BIGRAM_MIN,
+    _THOUGHT_LEX_MIN,
+    _UNDERCURRENT_BGE_MIN,
+    _UNDERCURRENT_LEX_MIN,
     MemoryRiver,
     _cosine,
     _prehistory_content_bigrams,
     _soft_hazy_clip,
     asymmetric_content_covered,
+    bigram_overlap_ratio,
     extract_prospective_datetime,
+    filter_unresolved_by_cues,
     has_private_projection_marker,
     infer_active_affect_dims,
+    is_near_duplicate_thought,
+    matches_resolution_cue,
+    resolution_cue_bigrams,
     semantic_content_covered,
     strip_prompt_line_tags,
+    thought_bigrams,
     update_matching_concrete_anchors,
 )
 from .models import (
@@ -242,7 +254,6 @@ _CONSOLIDATION_SYSTEM_PROMPT = """这是我（沈知栀）隔一阵回头翻看�
 }"""
 
 _LEADING_STAMP_RE = re.compile(r"^(?:\[\d{2}-\d{2}\s+\d{2}:\d{2}(?:·[^\]]{1,12})?\]\s*)+")
-_CJK_NOISE_RE = re.compile(r"[的了着过吧呢嘛呀啊哦嗯哈就都也还又在把被让给和与跟\s，。！？?!；;、]")
 _SPEAK_BLOCK_RE = re.compile(r"<[说說]>\s*(.*?)\s*</[说說]>", re.S)
 _THINK_BLOCK_RE = re.compile(r"<(?:想|thought)>\s*(.*?)\s*</(?:想|thought)>", re.S | re.I)
 _THINK_UNCLOSED_RE = re.compile(r"<(?:想|thought)>\s*(.*?)\s*(?=<[说說]>|\[|【|</[说說]>|$)", re.S | re.I)
@@ -361,13 +372,11 @@ _BOOKKEEPER_SYSTEM_PROMPT = """这是我（沈知栀）脑海里的随手生活�
 _ACUTE_TENSION_AFFECT_DIMS = frozenset(
     {"hurt", "sadness", "loneliness", "anger", "resentment", "anxiety"}
 )
-_GENERIC_TEMPORAL_BIGRAMS = frozenset(
-    {
-        "今天", "明天", "后天", "昨天", "上午", "下午", "中午", "早上", "晚上",
-        "傍晚", "凌晨", "大概", "小时", "一起", "待会", "会儿", "原定", "时间",
-        "开始", "还没", "安排", "左右", "时候", "记挂",
-    }
-)
+_thought_bigrams = thought_bigrams
+_bigram_overlap_ratio = bigram_overlap_ratio
+_is_near_duplicate_thought = is_near_duplicate_thought
+_resolution_cue_bigrams = resolution_cue_bigrams
+_matches_resolution_cue = matches_resolution_cue
 
 
 def compute_stimulus_salience(
@@ -437,81 +446,6 @@ def compute_stimulus_salience(
         return True, "substantive_depth"
 
     return False, "routine"
-
-
-def _thought_bigrams(text: str) -> set[str]:
-    clean = _CJK_NOISE_RE.sub("", text or "")
-    if len(clean) < 2:
-        return {clean} if clean else set()
-    return {clean[i : i + 2] for i in range(len(clean) - 1)}
-
-
-_THOUGHT_LEX_MIN = 0.32
-_UNDERCURRENT_LEX_MIN = 0.28
-_THOUGHT_BGE_WITH_BIGRAM_MIN = 0.74
-_THOUGHT_BGE_STRONG_MIN = 0.80
-_UNDERCURRENT_BGE_MIN = 0.72
-
-
-def _bigram_overlap_ratio(ba: set[str], bb: set[str]) -> tuple[int, float]:
-    if not ba or not bb:
-        return 0, 0.0
-    shared = len(ba & bb)
-    return shared, shared / max(1, min(len(ba), len(bb)))
-
-
-def _is_near_duplicate_thought(a: str, b: str) -> bool:
-    if a == b or a in b or b in a:
-        return True
-    _, overlap = _bigram_overlap_ratio(_thought_bigrams(a), _thought_bigrams(b))
-    return overlap >= 0.42
-
-
-_TEMPORAL_COMPOUND_BOUNDARY_RE = re.compile(
-    r"(今天|明天|昨天|前天|后天)(?=(?:早上|早晨|上午|中午|下午|傍晚|晚上|夜里|凌晨))"
-)
-
-
-def _resolution_cue_bigrams(text: str) -> set[str]:
-    segmented = _TEMPORAL_COMPOUND_BOUNDARY_RE.sub(r"\1 ", text or "")
-    out: set[str] = set()
-    for part in segmented.split():
-        out.update(_thought_bigrams(part))
-    return out
-
-
-def _matches_resolution_cue(
-    target: str,
-    cue: str,
-    *,
-    target_emb: list[float] | None = None,
-    cue_emb: list[float] | None = None,
-) -> bool:
-    """Match resolved thought/undercurrent cues via substring, bigram paraphrase overlap, or BGE cosine."""
-    tgt = (target or "").strip()
-    kw = (cue or "").strip()
-    if not tgt or not kw:
-        return False
-    if kw in tgt:
-        return True
-    t_bi = _resolution_cue_bigrams(tgt)
-    k_bi = _resolution_cue_bigrams(kw)
-    shared_set = (t_bi & k_bi) if (t_bi and k_bi) else set()
-    shared = len(shared_set)
-    non_generic_shared = any(bg not in _GENERIC_TEMPORAL_BIGRAMS for bg in shared_set)
-    if shared >= 2 and non_generic_shared:
-        overlap = shared / max(1, min(len(t_bi), len(k_bi)))
-        if overlap >= _UNDERCURRENT_LEX_MIN:
-            return True
-    if (
-        non_generic_shared
-        and target_emb is not None
-        and cue_emb is not None
-        and len(target_emb) == len(cue_emb)
-        and _cosine(target_emb, cue_emb) >= _THOUGHT_BGE_WITH_BIGRAM_MIN
-    ):
-        return True
-    return False
 
 
 _strip_prompt_line_tags = strip_prompt_line_tags
@@ -845,6 +779,30 @@ def _opt_bool(val: Any) -> bool:
     if isinstance(val, str):
         return val.strip().lower() in {"1", "true", "yes"}
     return bool(val)
+
+
+def _parse_cue_list(raw_val: Any) -> list[str]:
+    if isinstance(raw_val, list):
+        return [k for x in raw_val if (k := _opt_str(x)) is not None]
+    single = _opt_str(raw_val)
+    return [single] if single else []
+
+
+def _clean_str_list(
+    raw_val: Any,
+    *,
+    max_len: int,
+    max_chars: int,
+    keep_tail: bool = False,
+) -> list[str] | None:
+    if raw_val is None or not isinstance(raw_val, list):
+        return None
+    cleaned = [
+        _soft_hazy_clip(s, max_chars=max_chars) if len(s) > max_chars else s
+        for s in (str(x).strip() for x in raw_val)
+        if s
+    ]
+    return cleaned[-max_len:] if keep_tail else cleaned[:max_len]
 
 
 def parse_mind_action(raw: dict[str, Any]) -> MindAction:
@@ -1740,26 +1698,38 @@ class MindCore:
                 leading_clean_segment,
             )
 
-            # Segment recent own turns (reset on user reply or >3m gap) so multi-bubble turns
-            # never dilute statistical detection of a locked-in first-bubble opener.
+            # Segment recent own turns once (reset on user reply or >3m gap) for both opener
+            # lock-in detection and adjacent-turn verbatim/near-duplicate awareness.
             turn_openers: list[str] = []
             own_texts: list[str] = []
+            self_turn_bubbles: list[list[str]] = []
+            cur_bucket: list[str] = []
             cur_turn_recorded = False
             last_self_at: datetime | None = None
             for m in recent_all:
                 if m.speaker != "self":
+                    if cur_bucket:
+                        self_turn_bubbles.append(cur_bucket)
+                        cur_bucket = []
                     last_self_at = None
                     cur_turn_recorded = False
                     continue
                 if last_self_at is None or (m.at - last_self_at).total_seconds() > 180.0:
+                    if cur_bucket:
+                        self_turn_bubbles.append(cur_bucket)
+                        cur_bucket = []
                     cur_turn_recorded = False
                 last_self_at = m.at
-                if m.modality == "text" and not m.recalled and m.text.strip():
+                if m.modality == "text" and not m.recalled and (m.text or "").strip():
                     txt = m.text.strip()
                     own_texts.append(txt)
+                    if len(txt) >= 10:
+                        cur_bucket.append(txt)
                     if not cur_turn_recorded and len(leading_clean_segment(txt)) >= 1:
                         turn_openers.append(txt)
                         cur_turn_recorded = True
+            if cur_bucket:
+                self_turn_bubbles.append(cur_bucket)
 
             if turn_openers or own_texts:
                 lockin = detect_opener_and_phrase_lockin(turn_openers, own_texts)
@@ -1769,29 +1739,6 @@ class MindCore:
                         f"「{lockin.locked_opener}……」起头，已经有点卡在重复起手里了"
                     )
 
-            # Adjacent-turn verbatim/near-duplicate content check
-            # (breaks Transformer Induction Head lock-in purely via neutral self-observation — ZERO SOP rules!).
-            self_turn_bubbles: list[list[str]] = []
-            cur_bucket: list[str] = []
-            prev_self_t: datetime | None = None
-            for m in recent_all:
-                if m.speaker != "self":
-                    if cur_bucket:
-                        self_turn_bubbles.append(cur_bucket)
-                        cur_bucket = []
-                    prev_self_t = None
-                    continue
-                if prev_self_t is not None and (m.at - prev_self_t).total_seconds() > 180.0:
-                    if cur_bucket:
-                        self_turn_bubbles.append(cur_bucket)
-                        cur_bucket = []
-                prev_self_t = m.at
-                if m.modality == "text" and not m.recalled and (m.text or "").strip():
-                    clean_t = m.text.strip()
-                    if len(clean_t) >= 10:
-                        cur_bucket.append(clean_t)
-            if cur_bucket:
-                self_turn_bubbles.append(cur_bucket)
             if len(self_turn_bubbles) >= 2:
                 last_b = self_turn_bubbles[-1]
                 prev_b = self_turn_bubbles[-2]
@@ -1910,11 +1857,14 @@ class MindCore:
         if len(turns) < 6:
             return None
 
+        turns[0]["is_session_start"] = True
         sessions: list[list[dict[str, Any]]] = [[turns[0]]]
         for t in turns[1:]:
             if (t["start_at"] - sessions[-1][-1]["end_at"]).total_seconds() >= 14400.0:
+                t["is_session_start"] = True
                 sessions.append([t])
             else:
+                t["is_session_start"] = False
                 sessions[-1].append(t)
         if len(sessions) < 3:
             return None
@@ -1936,7 +1886,7 @@ class MindCore:
             if prev_t["speaker"] == "self" and cur_t["speaker"] == "self" and wait_h >= 6.0:
                 unanswered_followups += 1
             elif prev_t["speaker"] == "self" and cur_t["speaker"] == "user":
-                prev_init = i == 1 or (prev_t["start_at"] - turns[i - 2]["end_at"]).total_seconds() >= 14400.0
+                prev_init = bool(prev_t["is_session_start"])
                 if (wait_h >= 12.0 and not cur_t["has_media"] and cur_t["chars"] <= 12) or (prev_init and wait_h >= 16.0):
                     cold_times.append(cur_t["start_at"])
 
@@ -2714,41 +2664,31 @@ class MindCore:
 
     async def _filter_unresolved_by_cues(self, items: list[str], cues: list[str]) -> list[str]:
         """Drop notebook entries matched by resolution cues (substring, bigram paraphrase, or lazy BGE)."""
-        if not items or not cues:
-            return list(items)
-        kept_sync: list[str] = [
-            item for item in items if not any(_matches_resolution_cue(item, cue) for cue in cues)
-        ]
-        if not kept_sync or not hasattr(self.memory, "embed_text"):
-            return kept_sync
-        cue_embs: dict[str, list[float] | None] = {}
-        item_embs: dict[str, list[float] | None] = {}
+        embed_fn = getattr(self.memory, "embed_text", None)
+        return await filter_unresolved_by_cues(items, cues, embed_fn=embed_fn)
+
+    async def _embed_cue_map(self, cues: list[str]) -> dict[str, list[float] | None]:
+        out: dict[str, list[float] | None] = {}
+        embed_fn = getattr(self.memory, "embed_text", None)
+        if not cues or embed_fn is None:
+            return out
         for cue in cues:
             if len(cue.strip()) < 2:
-                cue_embs[cue] = None
                 continue
             try:
-                cue_embs[cue] = await self.memory.embed_text(cue)
+                out[cue] = await embed_fn(cue)
             except Exception:
-                cue_embs[cue] = None
-        if not any(cue_embs.values()):
-            return kept_sync
-        kept_final: list[str] = []
-        for item in kept_sync:
-            try:
-                t_emb = item_embs.get(item)
-                if item not in item_embs:
-                    t_emb = await self.memory.embed_text(item)
-                    item_embs[item] = t_emb
-            except Exception:
-                t_emb = None
-            if any(
-                _matches_resolution_cue(item, cue, target_emb=t_emb, cue_emb=cue_embs.get(cue))
-                for cue in cues
-            ):
-                continue
-            kept_final.append(item)
-        return kept_final
+                out[cue] = None
+        return out
+
+    async def _complete_prospective_cues(self, cues: list[str], *, now_cst: datetime) -> None:
+        if not cues or not hasattr(self.memory, "complete_matching_prospective"):
+            return
+        cue_embs = await self._embed_cue_map(cues)
+        try:
+            self.memory.complete_matching_prospective(cues, now=now_cst, cue_embeddings=cue_embs)
+        except TypeError:
+            self.memory.complete_matching_prospective(cues, now=now_cst)
 
     def resolve_lingering_by_indices(
         self,
@@ -2786,11 +2726,19 @@ class MindCore:
                 to_drop_idx.add(idx)
         if not to_drop_idx and not to_drop_texts:
             return 0
-        kept = [txt for idx, txt in enumerate(cur) if idx not in to_drop_idx and txt not in to_drop_texts]
-        removed = len(cur) - len(kept)
+        kept: list[str] = []
+        removed_texts: list[str] = []
+        for idx, txt in enumerate(cur):
+            if idx in to_drop_idx or txt in to_drop_texts:
+                removed_texts.append(txt)
+            else:
+                kept.append(txt)
+        removed = len(removed_texts)
         if removed > 0:
             self.notebook.lingering_thoughts = kept
             self.store.save_notebook(self.notebook, at=now_cst)
+            if hasattr(self.memory, "complete_matching_prospective"):
+                self.memory.complete_matching_prospective(removed_texts, now=now_cst)
         return removed
 
     def _upsert_concrete_anchor(self, clean_body: str, dated_entry: str) -> bool:
@@ -2845,14 +2793,7 @@ class MindCore:
                     self.store.save_kv("dominant_tide_updated_at", now_cst.isoformat(), at=now_cst)
 
         # Resolve cleared thoughts before adding any new ones (accept string OR list of cues)
-        raw_res_kw = upd.get("resolved_thought_keyword")
-        res_kws: list[str] = []
-        if isinstance(raw_res_kw, list):
-            res_kws = [k for x in raw_res_kw if (k := _opt_str(x)) is not None]
-        else:
-            single_rk = _opt_str(raw_res_kw)
-            if single_rk:
-                res_kws = [single_rk]
+        res_kws = _parse_cue_list(upd.get("resolved_thought_keyword"))
         if res_kws:
             self.notebook.lingering_thoughts = await self._filter_unresolved_by_cues(
                 self.notebook.lingering_thoughts, res_kws
@@ -2894,11 +2835,11 @@ class MindCore:
                 self.notebook.lingering_thoughts = kept_thoughts[-MAX_LINGERING_THOUGHTS:]
 
         # Symmetric live counterpart situation threads (zero-SOP memory background)
-        resolved_cp_kw = _opt_str(upd.get("resolved_counterpart_keyword"))
-        if resolved_cp_kw:
-            self.notebook.counterpart_threads = [
-                c for c in self.notebook.counterpart_threads if resolved_cp_kw not in c
-            ]
+        res_cp_kws = _parse_cue_list(upd.get("resolved_counterpart_keyword"))
+        if res_cp_kws:
+            self.notebook.counterpart_threads = await self._filter_unresolved_by_cues(
+                self.notebook.counterpart_threads, res_cp_kws
+            )
 
         new_cp_thread = _opt_str(upd.get("update_counterpart_thread"))
         if new_cp_thread:
@@ -2939,14 +2880,7 @@ class MindCore:
             self.notebook.self_narrative = self.notebook.self_narrative[-MAX_SELF_NARRATIVE:]
 
         # Resolve settled undercurrents before adding/updating active ones (accept string OR list)
-        raw_res_u = upd.get("resolved_undercurrent_keyword")
-        res_u_kws: list[str] = []
-        if isinstance(raw_res_u, list):
-            res_u_kws = [k for x in raw_res_u if (k := _opt_str(x)) is not None]
-        else:
-            single_ru = _opt_str(raw_res_u)
-            if single_ru:
-                res_u_kws = [single_ru]
+        res_u_kws = _parse_cue_list(upd.get("resolved_undercurrent_keyword"))
         if res_u_kws:
             self.notebook.undercurrents = await self._filter_unresolved_by_cues(
                 self.notebook.undercurrents, res_u_kws
@@ -3030,6 +2964,18 @@ class MindCore:
             )
             if anchors_changed:
                 self.notebook.concrete_anchors = updated_anchors
+
+        # Resolve completed/outdated concrete anchors from active notebook view (episodic_memories stay intact!)
+        res_anchor_kws = _parse_cue_list(upd.get("resolved_anchor_keyword"))
+        if res_anchor_kws:
+            self.notebook.concrete_anchors = await self._filter_unresolved_by_cues(
+                self.notebook.concrete_anchors, res_anchor_kws
+            )
+
+        # Fulfill matching future prospective schedules early (retaining memory text!)
+        prosp_clear_cues = [*res_kws, *res_anchor_kws, *res_cp_kws]
+        if prosp_clear_cues:
+            await self._complete_prospective_cues(prosp_clear_cues, now_cst=now_cst)
 
         # Concrete anchors: bounded dated entries in notebook + persisted to episodic MemoryRiver!
         raw_anchors = upd.get("new_concrete_anchor")
@@ -3966,7 +3912,17 @@ class MindCore:
                 self.store.save_kv(EVOLVING_CHRONICLE_KV_KEY, merged_ec, at=now_cst)
                 self.evolving_chronicle_block = new_block
 
-        # TTT Semantic Repertoire schema updates from consolidation (fail-closed Shared Reality ToM)
+        # TTT Semantic Repertoire retirement & schema updates from consolidation
+        drop_sem_kws = _parse_cue_list(raw_out.get("drop_semantic_keywords"))
+        if drop_sem_kws and hasattr(self.memory, "retire_semantic_repertoire"):
+            drop_embs = await self._embed_cue_map(drop_sem_kws)
+            try:
+                self.memory.retire_semantic_repertoire(
+                    drop_sem_kws, now=now_cst, cue_embeddings=drop_embs
+                )
+            except TypeError:
+                self.memory.retire_semantic_repertoire(drop_sem_kws, now=now_cst)
+
         self_new_count = sum(1 for m in new_msgs if m.speaker == "self")
         raw_sem_list = raw_out.get("semantic_repertoire_updates")
         if isinstance(raw_sem_list, list) and hasattr(self.memory, "add_semantic_repertoire"):
@@ -3992,20 +3948,16 @@ class MindCore:
                         embed=True,
                     )
 
-        new_portrait = [
-            s[:64]
-            for s in (str(x).strip() for x in (raw_out.get("stable_portrait") or []))
-            if s
-        ][:MAX_STABLE_PORTRAIT]
-        if new_portrait and (user_new_count > 0 or force):
+        new_portrait = _clean_str_list(
+            raw_out.get("stable_portrait"), max_len=MAX_STABLE_PORTRAIT, max_chars=64
+        )
+        if new_portrait is not None and (user_new_count > 0 or force):
             self.notebook.stable_portrait = new_portrait
 
-        new_idio = [
-            s[:110]
-            for s in (str(x).strip() for x in (raw_out.get("idioculture") or []))
-            if s
-        ][:MAX_IDIOCULTURE]
-        if new_idio and (user_new_count > 0 or force):
+        new_idio = _clean_str_list(
+            raw_out.get("idioculture"), max_len=MAX_IDIOCULTURE, max_chars=110
+        )
+        if new_idio is not None and (user_new_count > 0 or force):
             self.notebook.idioculture = new_idio
             if hasattr(self.memory, "sync_idioculture_memories"):
                 await self.memory.sync_idioculture_memories(
@@ -4014,38 +3966,28 @@ class MindCore:
                     supersede_removed=True,
                 )
 
-        new_self = [
-            s[:120]
-            for s in (str(x).strip() for x in (raw_out.get("self_narrative") or []))
-            if s
-        ][:MAX_SELF_NARRATIVE]
-        if new_self:
+        new_self = _clean_str_list(
+            raw_out.get("self_narrative"), max_len=MAX_SELF_NARRATIVE, max_chars=120
+        )
+        if new_self is not None:
             self.notebook.self_narrative = new_self
 
-        if isinstance(raw_out.get("keep_lingering_thoughts"), list):
-            kept = [
-                s[:100]
-                for s in (str(x).strip() for x in raw_out["keep_lingering_thoughts"])
-                if s
-            ][:MAX_LINGERING_THOUGHTS]
-            if user_new_count > 0 or force or kept:
-                self.notebook.lingering_thoughts = kept
+        kept_lingering = _clean_str_list(
+            raw_out.get("keep_lingering_thoughts"), max_len=MAX_LINGERING_THOUGHTS, max_chars=100
+        )
+        if kept_lingering is not None and (user_new_count > 0 or force or kept_lingering):
+            self.notebook.lingering_thoughts = kept_lingering
 
-        if isinstance(raw_out.get("keep_undercurrents"), list):
-            kept_u = [
-                s[:180]
-                for s in (str(x).strip() for x in raw_out["keep_undercurrents"])
-                if s
-            ][:MAX_UNDERCURRENTS]
-            if kept_u:
-                self.notebook.undercurrents = kept_u
+        kept_u = _clean_str_list(
+            raw_out.get("keep_undercurrents"), max_len=MAX_UNDERCURRENTS, max_chars=180
+        )
+        if kept_u is not None:
+            self.notebook.undercurrents = kept_u
 
-        if isinstance(raw_out.get("keep_counterpart_threads"), list) and (user_new_count > 0 or force):
-            kept_cp = [
-                s[:92]
-                for s in (str(x).strip() for x in raw_out["keep_counterpart_threads"])
-                if s
-            ][:MAX_COUNTERPART_THREADS]
+        kept_cp = _clean_str_list(
+            raw_out.get("keep_counterpart_threads"), max_len=MAX_COUNTERPART_THREADS, max_chars=92
+        )
+        if kept_cp is not None and (user_new_count > 0 or force):
             self.notebook.counterpart_threads = kept_cp
 
         if "dominant_tide" in raw_out and isinstance(raw_out.get("dominant_tide"), str):
