@@ -712,6 +712,8 @@ async def test_ephemeral_life_texture_pulse_anti_collapse_and_daily_outfit_once_
     # 1. Static system prompt stays clean (ZERO concrete pink-elephant domain seeds!)
     assert "拆快递" not in _WORLD_AUTHOR_SYSTEM_PROMPT
     assert "试穿刚到的喜欢衣物" not in _WORLD_AUTHOR_SYSTEM_PROMPT
+    assert '"personal_thread_updates"' in _WORLD_AUTHOR_SYSTEM_PROMPT
+    assert '"event": null' in _WORLD_AUTHOR_SYSTEM_PROMPT
 
     # 2. Time-window & non-repetition guard across 6 consecutive picks + blank-canvas open probability
     seen: list[str] = []

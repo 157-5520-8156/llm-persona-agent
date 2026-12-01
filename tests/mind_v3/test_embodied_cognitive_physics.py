@@ -2084,6 +2084,16 @@ async def test_track_b_wave2_tier0_spine_sensory_weather_tom_van_and_tokenhub_pe
         assert "只要本批互动里我的当下情绪" in _BOOKKEEPER_SYSTEM_PROMPT
         assert "无论出现在哪一句" in _BOOKKEEPER_SYSTEM_PROMPT and "仍待去做或正在途中" in _BOOKKEEPER_SYSTEM_PROMPT
         assert "只看他的原话" in _BOOKKEEPER_SYSTEM_PROMPT and "本批【对方原话】" not in _BOOKKEEPER_SYSTEM_PROMPT
+        # Wave 4 B1 schema alignment invariants across bookkeeper, consolidation, and neutral tag mechanics
+        for bk_key in ('"resolved_anchor_keyword"', '"add_relational_knot"', '"resolved_knot_keyword"'):
+            assert bk_key in _BOOKKEEPER_SYSTEM_PROMPT
+        for cons_key in ('"drop_semantic_keywords"', '"keep_relational_knots"'):
+            assert cons_key in _CONSOLIDATION_SYSTEM_PROMPT
+        assert "以下 7 个列表字段" in _CONSOLIDATION_SYSTEM_PROMPT
+        assert "平时不用" not in sp and "闲聊时" not in sp
+        assert "延迟补发定时器" in sp and "延迟唤醒定时器" in sp
+        assert "她自己的" not in _BOOKKEEPER_SYSTEM_PROMPT
+        assert "21 岁" not in _BOOKKEEPER_SYSTEM_PROMPT and "21 岁" not in _CONSOLIDATION_SYSTEM_PROMPT
         # Live bookkeeper, consolidation (BOTH allow_tier1_update=False & ALL rendered sections), confirm_silence & solitary_reflect!
         from companion_daemon.mind_v3.mind_core import EVOLVING_CHRONICLE_KV_KEY
 
