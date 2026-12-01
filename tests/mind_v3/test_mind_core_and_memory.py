@@ -33,7 +33,7 @@ from companion_daemon.mind_v3.mind_core import (
     parse_mind_action,
     parse_plain_tag_action,
 )
-from companion_daemon.mind_v3.models import SHANGHAI_TZ, CallTelemetry, ChatMessage
+from companion_daemon.mind_v3.models import SHANGHAI_TZ, CallTelemetry, ChatMessage, MindAction
 from companion_daemon.mind_v3.store import MindV3Store
 
 
@@ -3441,6 +3441,28 @@ async def test_track_a_wave4_r3_cot_inline_speak_solitary_inner_tags_and_episodi
         )
         assert ep_pre.text == "明天去嘉兴老街看书店"
 
+        # Evergreen/non-episodic kinds remain un-stamped & `sync_idioculture_memories` stays idempotent
+        for non_ep_kind, sample_txt in (
+            ("idioculture", "今晚月亮真圆"),
+            ("life_chapter", "2026年11月：今天起把作息调回十一点半前睡"),
+            ("semantic_repertoire", "明天会更好这种话听听就算"),
+        ):
+            non_ep = await river.add_episodic(
+                kind=non_ep_kind,
+                text=sample_txt,
+                occurred_at=d1_night,
+                known_by={"self"},
+                embed=False,
+            )
+            assert non_ep.text == sample_txt
+        # Clear `idioculture` row above, then sync `今晚月亮真圆` 3x -> strictly 1 active row!
+        for row in store.all_active_memories_by_kind(("idioculture",), limit=20):
+            store.supersede_memory(row.mem_id, "test:clear")
+        for _ in range(3):
+            await river.sync_idioculture_memories(["今晚月亮真圆"], now=d1_night, supersede_removed=True)
+        synced_idio = store.all_active_memories_by_kind(("idioculture",), limit=20)
+        assert [m.text for m in synced_idio] == ["今晚月亮真圆"]
+
         # `correct_fact` and `archive_sunk_working_memory` anchor relative dates too
         corrected = river.correct_fact(
             "比赛报名表",
@@ -3449,6 +3471,36 @@ async def test_track_a_wave4_r3_cot_inline_speak_solitary_inner_tags_and_episodi
         )
         assert "后天（11-28）" in corrected.text
         assert corrected.prospective_at == _cst(2026, 11, 28, 10, 0)
+
+        # `MindCore._apply_notebook_update` keeps `mind.notebook.concrete_anchors`, SQLite notebook,
+        # and `MemoryRiver` aligned on anchored `correct_fact` text!
+        await mind._apply_notebook_update(
+            MindAction(
+                messages=["行，那明早弄"],
+                notebook_update={"new_concrete_anchor": "明天下午核对展览文案"},
+            ),
+            now_cst=d1_night,
+            wakeup_kind="inbound_qq",
+        )
+        await mind._apply_notebook_update(
+            MindAction(
+                messages=["改期了"],
+                notebook_update={
+                    "correct_fact": {
+                        "old_keyword": "展览文案",
+                        "new_text": "改约大后天上午十点核对展览文案",
+                    }
+                },
+            ),
+            now_cst=d1_night,
+            wakeup_kind="inbound_qq",
+        )
+        assert any("大后天（11-29）" in a for a in mind.notebook.concrete_anchors)
+        assert any("大后天（11-29）" in a for a in store.load_notebook().concrete_anchors)
+        assert any(
+            m.text == "改约大后天（11-29）上午十点核对展览文案"
+            for m in store.all_active_memories(limit=50)
+        )
 
         archived, created = river.archive_sunk_working_memory(
             "明天去图书馆还那本史料笔记",

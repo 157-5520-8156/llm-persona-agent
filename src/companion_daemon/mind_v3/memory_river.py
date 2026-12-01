@@ -122,6 +122,25 @@ def anchor_relative_dates(
 
     return _REL_DATE_ANCHOR_RE.sub(_repl, s)
 
+
+_NON_ANCHORED_MEMORY_KINDS = frozenset(
+    {"prehistory", "idioculture", "semantic_repertoire", "life_chapter"}
+)
+
+
+def _anchor_if_episodic(
+    text: str,
+    *,
+    kind: str,
+    ref_now: datetime | None,
+    clock: Clock | None = None,
+) -> str:
+    """Anchor relative calendar words on event-level writes while leaving evergreen/prehistory schemas intact."""
+    s = (text or "").strip()
+    if not s or (kind or "").strip() in _NON_ANCHORED_MEMORY_KINDS:
+        return s
+    return anchor_relative_dates(s, ref_now, clock=clock)
+
 # Legacy v2 tool-call instruction embedded in autobiographical_traces._HEADER (strip in v3)
 _LEGACY_V2_ATLAS_SENTENCE = (
     '仅在 my_stance 暗想而未说出口的往事切勿写入 world_claims；'
@@ -1082,9 +1101,7 @@ class MemoryRiver:
         """Persist any episodic memory / fact / self-detail with zero predicate whitelist."""
         clean_kind = (kind or "episodic_chat").strip()
         occ_cst = to_shanghai(occurred_at) or self._clock.now()
-        clean_text = (text or "").strip()
-        if clean_text and clean_kind != "prehistory":
-            clean_text = anchor_relative_dates(clean_text, occ_cst, clock=self._clock)
+        clean_text = _anchor_if_episodic(text, kind=clean_kind, ref_now=occ_cst, clock=self._clock)
         prosp_cst = to_shanghai(prospective_at) if prospective_at is not None else None
         emb = await self.embed_text(clean_text) if (embed and clean_text) else None
         mem = EpisodicMemory(
@@ -2116,8 +2133,7 @@ class MemoryRiver:
             else (set(matched_olds[-1].known_by) if matched_olds else {"self", "user"})
         )
         prospective_dt = extract_prospective_datetime(clean_new, now_cst)
-        if clean_new and inherited_kind != "prehistory":
-            clean_new = anchor_relative_dates(clean_new, now_cst, clock=self._clock)
+        clean_new = _anchor_if_episodic(clean_new, kind=inherited_kind, ref_now=now_cst, clock=self._clock)
 
         new_mem = EpisodicMemory(
             mem_id=f"mem:{uuid.uuid4().hex[:12]}",
@@ -2286,8 +2302,7 @@ class MemoryRiver:
             return None, False
         occ_cst = to_shanghai(occurred_at) or self._clock.now()
         clean_kind = (kind or ("episodic_chat" if "user" in (known_by or set()) else "episodic_world")).strip()
-        if clean and clean_kind != "prehistory":
-            clean = anchor_relative_dates(clean, occ_cst, clock=self._clock)
+        clean = _anchor_if_episodic(clean, kind=clean_kind, ref_now=occ_cst, clock=self._clock)
         final_kb = set(known_by) if known_by else {"self"}
         search_scope = None if "user" in final_kb else {"self"}
         existing = self.find_matching_active_memory(clean, known_by=search_scope)

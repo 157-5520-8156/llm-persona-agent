@@ -3328,12 +3328,20 @@ class MindCore:
             corr_old = _opt_str(corr_obj.get("old_keyword")) or corr_old
             corr_new = _opt_str(corr_obj.get("new_text")) or corr_new
         if corr_old and corr_new:
-            self.memory.correct_fact(corr_old, corr_new, now=now_cst)
+            corr_mem = self.memory.correct_fact(corr_old, corr_new, now=now_cst)
+            corr_anchor_text = (getattr(corr_mem, "text", None) or "").strip() or _anchor_relative_dates(
+                corr_new, now_cst
+            )
             updated_anchors, anchors_changed = update_matching_concrete_anchors(
                 self.notebook.concrete_anchors,
                 corr_old,
-                corr_new,
+                corr_anchor_text,
                 now_cst=now_cst,
+                is_private=(
+                    "user" not in corr_mem.known_by
+                    if corr_mem is not None and hasattr(corr_mem, "known_by")
+                    else False
+                ),
             )
             if anchors_changed:
                 self.notebook.concrete_anchors = updated_anchors
