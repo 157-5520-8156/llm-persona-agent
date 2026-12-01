@@ -2091,7 +2091,8 @@ async def test_track_b_wave2_tier0_spine_sensory_weather_tom_van_and_tokenhub_pe
             assert cons_key in _CONSOLIDATION_SYSTEM_PROMPT
         assert "以下 7 个列表字段" in _CONSOLIDATION_SYSTEM_PROMPT
         assert "平时不用" not in sp and "闲聊时" not in sp
-        assert "延迟补发定时器" in sp and "延迟唤醒定时器" in sp
+        assert "一行一条气泡" in sp and "紧接着补发的一句" in sp
+        assert "延迟补发定时器" not in sp and "每换一次行就等于" not in sp
         assert "她自己的" not in _BOOKKEEPER_SYSTEM_PROMPT
         assert "21 岁" not in _BOOKKEEPER_SYSTEM_PROMPT and "21 岁" not in _CONSOLIDATION_SYSTEM_PROMPT
         # Live bookkeeper, consolidation (BOTH allow_tier1_update=False & ALL rendered sections), confirm_silence & solitary_reflect!
