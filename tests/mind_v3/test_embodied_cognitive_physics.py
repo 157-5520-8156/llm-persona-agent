@@ -2755,7 +2755,7 @@ async def test_track_b_wave3_terminal_recency_direction_b_and_silence_gap_guards
             query_hint="停在原地打转也不算完全没动把不适合的方向排掉了",
         )
         assert "[之前聊着聊着一起想明白的看法/梗] 停在原地打转" not in p_dedup_shared
-        assert "刚才聊起转行试错时" in p_dedup_shared
+        assert "刚才聊起转行试错时" not in p_dedup_shared
 
         p_consolidated_fresh = await rt.mind._build_sensory_prompt(
             now_cst=t0,
@@ -4571,18 +4571,24 @@ async def test_commit2_consolidation_guard_cross_day_resolution_somatic_and_sema
             core_affect_arousal=0.14,
         )
 
-        # 6) semantic_repertoire: origin_hint indexed at write+search & cross-topic abstract dense recall
+        # 6) semantic_repertoire: origin_hint indexed at write+search & calibrated dense/content gate
         vec_q = [1.0, 0.0, 0.0, 0.0]
-        vec_sem_mid = [0.42, _math.sqrt(1.0 - 0.42**2), 0.0, 0.0]  # cos = 0.42 w/ vec_q, 0 shared bigrams!
-        vec_neg = [0.22, 0.0, _math.sqrt(1.0 - 0.22**2), 0.0]  # cos = 0.22 w/ vec_q (and 0.09 w/ mid) -> rejected!
+        vec_sem_direct = [0.60, _math.sqrt(1.0 - 0.60**2), 0.0, 0.0]  # cos = 0.60 >= 0.58, 0 shared bigrams -> recalled!
+        vec_sem_cross = [0.52, 0.0, _math.sqrt(1.0 - 0.52**2), 0.0]   # cos = 0.52 >= 0.50 w/ >=1 content bigram -> recalled!
+        vec_noise_bg = [0.48, 0.0, 0.0, _math.sqrt(1.0 - 0.48**2)]    # cos = 0.48 BGE background noise, 0 overlap -> rejected!
+        vec_neg = [0.22, 0.0, -_math.sqrt(1.0 - 0.22**2), 0.0]        # cos = 0.22 -> rejected!
         seen_embed_inputs: list[str] = []
 
         async def _fake_embed_sem(text: str) -> list[float]:
             seen_embed_inputs.append(text)
             if "划痕" in text or "铅笔批注" in text:
-                return vec_sem_mid
-            if "最容易被哪种不起眼的细节戳中" in text or "《一一》" in text:
+                return vec_sem_direct
+            if "老店木门" in text:
+                return vec_sem_cross
+            if "最容易被哪种不起眼的细节戳中" in text or "《一一》" in text or "木门" in text or "今晚加班好累" in text:
                 return vec_q
+            if "熟食摊" in text:
+                return vec_noise_bg
             return vec_neg
 
         rt.memory.embed_text = _fake_embed_sem  # type: ignore[method-assign]
@@ -4590,6 +4596,13 @@ async def test_commit2_consolidation_guard_cross_day_resolution_somatic_and_sema
             takeaway="旧木桌划痕与旧书铅笔批注总比崭新东西更容易留住时间感",
             occurred_at=t_world - timedelta(days=3),
             origin_hint="重看《一一》随想",
+            known_by={"self"},
+            embed=True,
+        )
+        await rt.memory.add_semantic_repertoire(
+            takeaway="巷口老店木门褪色后反而更有老城味道",
+            occurred_at=t_world - timedelta(days=3),
+            origin_hint="路过巷口",
             known_by={"self"},
             embed=True,
         )
@@ -4611,6 +4624,26 @@ async def test_commit2_consolidation_guard_cross_day_resolution_somatic_and_sema
         assert any("旧木桌划痕与旧书铅笔批注" in r and "模糊印象：重看《一一》随想" in r for r in recalled_cross)
         assert all("打折熟食摊" not in r for r in recalled_cross)
 
+        # Cross-topic content-word intersection (`木门` >= 1 content bigram) admits cos=0.52 >= 0.50!
+        recalled_content = await rt.memory.spontaneous_recall(
+            "刚才路过看到那扇木门掉漆了",
+            now=t_world,
+            top_k_prehistory=0,
+            top_k_episodic=0,
+            top_k_semantic=2,
+        )
+        assert any("老店木门" in r for r in recalled_content)
+
+        # Reverse boundary: casual chat at BGE background noise cos=0.48 with 0 content overlap MUST NOT recall!
+        recalled_noise = await rt.memory.spontaneous_recall(
+            "今晚加班好累想早点回去休息",
+            now=t_world,
+            top_k_prehistory=0,
+            top_k_episodic=0,
+            top_k_semantic=2,
+        )
+        assert all("打折熟食摊" not in r for r in recalled_noise)
+
         # Also verify offline lexical matching hits `origin_hint` (`《一一》`) without BGE!
         async def _no_embed(_: str) -> list[float] | None:
             return None
@@ -4624,5 +4657,291 @@ async def test_commit2_consolidation_guard_cross_day_resolution_somatic_and_sema
             top_k_semantic=2,
         )
         assert any("旧木桌划痕与旧书铅笔批注" in r for r in recalled_origin_lex)
+    finally:
+        await rt.aclose()
+
+
+@pytest.mark.asyncio
+async def test_commit1_semantic_gate_clause_dedup_and_idioculture_river(tmp_path: Path) -> None:
+    """Locks Commit 1 Track A invariants:
+    1) `semantic_repertoire` & `idioculture` BGE relevance gate rejects 0.48-0.56 background noise
+       with 0 content overlap, while admitting `dense >= 0.58`, `dense >= 0.50` + >=1 content bigram,
+       `lex >= 0.25 and dense >= 0.45`, and offline `lex >= 0.16`;
+    2) Visible-chat `exclude_texts` excludes discussed `semantic_repertoire` / `idioculture` BEFORE
+       `top_k_semantic` (freeing slots for other memories, `recall_k_sem == 2`) without hiding
+       undiscussed `{"self"}` private memories, and recovers cleanly once scrolled out;
+    3) 60-110 char condensed `semantic_repertoire` with 12/35 or 9/22 content bigram / clause overlap
+       is caught by `semantic_content_covered`, while a short filler never masks a longer secret;
+    4) `render_notebook()` omits `idioculture` by default (`include_idioculture=True` keeps it for
+       bookkeeper), while `idioculture` syncs to `episodic_memories` (`kind='idioculture'`), lazily
+       backfills legacy notebook rows, surfaces `[我们之间的老梗/默契]` on topic, supersedes on
+       consolidation removal, and skips `recent_memories_lines` / `_lookup_raw_grounding_facts`.
+    """
+    import math as _math
+    from companion_daemon.mind_v3.clock import FakeClock
+    from companion_daemon.mind_v3.memory_river import (
+        _prehistory_content_bigrams,
+        asymmetric_content_covered,
+        semantic_content_covered,
+    )
+    from companion_daemon.mind_v3.mind_core import render_notebook
+
+    cfg = _make_config(tmp_path)
+    t0 = _cst(2026, 12, 1, 15, 0)
+    clock = FakeClock(t0)
+    llm = _StubPlainLLM()
+    rt = MindV3Runtime(config=cfg, llm=llm, reply_target_factory=_FakeReplyTarget, pacing_enabled=False, clock=clock)
+    try:
+        # 1) Gate calibration: reject 0.48 & 0.55 BGE noise, admit >=0.58, >=0.50+content, lex>=0.25+dense>=0.45
+        def _uvec(cx: float, axis: int = 1, dims: int = 10) -> list[float]:
+            v = [0.0] * dims
+            v[0] = cx
+            if axis > 0:
+                v[axis] = _math.sqrt(max(0.0, 1.0 - cx * cx))
+            return v
+
+        async def _gate_embed(text: str) -> list[float]:
+            if "咖啡店排队" in text:
+                return _uvec(0.48, 1)
+            if "旧电影片尾字幕" in text:
+                return _uvec(0.55, 2)
+            if "顺手留电话" in text:
+                return _uvec(0.52, 3)
+            if "开一家半夜不睡书店" in text:
+                return _uvec(0.46, 4)
+            if "煤气罐" in text:
+                return _uvec(0.40, 5)
+            return _uvec(1.0, 0)
+
+        rt.memory.embed_text = _gate_embed  # type: ignore[method-assign]
+        await rt.memory.add_semantic_repertoire(
+            takeaway="周末去新开的咖啡店排队半小时才拿到冰美式，店里放的爵士乐太吵",
+            occurred_at=t0 - timedelta(days=2),
+            known_by={"self"},
+            embed=True,
+        )
+        await rt.memory.add_semantic_repertoire(
+            takeaway="每次看老文艺片都要把旧电影片尾字幕慢慢听完才肯起身离场",
+            occurred_at=t0 - timedelta(days=2),
+            known_by={"self"},
+            embed=True,
+        )
+        await rt.memory.add_semantic_repertoire(
+            takeaway="雨天借伞给陌生同学时顺手留电话其实挺考验分寸",
+            occurred_at=t0 - timedelta(days=2),
+            known_by={"self"},
+            embed=True,
+        )
+        rt.mind.notebook.idioculture = [
+            "以后毕业一起在巷口开一家半夜不睡书店咖啡馆",
+            "学校西门那只胖得像煤气罐的路边三花猫是咱俩的暗号",
+        ]
+        rt.store.save_notebook(rt.mind.notebook, at=t0)
+
+        # Default render_notebook() MUST NOT broadcast idioculture; bookkeeper flag keeps it
+        assert "我们之间的默契/老梗" not in render_notebook(rt.mind.notebook, now_cst=t0)
+        assert "半夜不睡书店咖啡馆" not in render_notebook(rt.mind.notebook, now_cst=t0)
+        assert "半夜不睡书店咖啡馆" in render_notebook(rt.mind.notebook, now_cst=t0, include_idioculture=True)
+
+        # Casual unrelated query at 0.48 & 0.55 BGE background noise -> ZERO hits!
+        casual_hits = await rt.memory.spontaneous_recall(
+            "今天实验课提前下课了，晚上打算去食堂吃热面",
+            now=t0,
+            top_k_prehistory=0,
+            top_k_episodic=0,
+            top_k_semantic=4,
+        )
+        assert casual_hits == []
+        # Lazy backfill happened once on notebook.idioculture -> indexed in episodic_memories!
+        idio_rows = rt.store.all_active_memories_by_kind(("idioculture",), limit=20)
+        assert len(idio_rows) == 2
+        assert all(r.known_by == {"self", "user"} for r in idio_rows)
+        # Skipped in recent_memories_lines and WorldEngine._lookup_raw_grounding_facts!
+        assert all("半夜不睡书店" not in x for x in rt.memory.recent_memories_lines(t0))
+        assert rt.world._lookup_raw_grounding_facts(["半夜不睡书店", "三花猫"]) == []
+
+        # >= 0.50 + >=1 content bigram ("借伞") -> recalled!
+        umbrella_hits = await rt.memory.spontaneous_recall(
+            "下雨没带伞只能找同学借伞",
+            now=t0,
+            top_k_prehistory=0,
+            top_k_episodic=0,
+            top_k_semantic=2,
+        )
+        assert any("雨天借伞" in h for h in umbrella_hits)
+
+        # Strong lex>=0.25 + dense=0.46 (>=0.45) -> idioculture recalled cleanly with full text!
+        idio_hits = await rt.memory.spontaneous_recall(
+            "以后毕业还想开半夜不睡书店咖啡馆吗",
+            now=t0,
+            top_k_prehistory=0,
+            top_k_episodic=0,
+            top_k_semantic=2,
+        )
+        assert any(h.startswith("[我们之间的老梗/默契]") and "半夜不睡书店咖啡馆" in h for h in idio_hits)
+        # dense=0.40 (<0.45) with lex>=0.25 -> rejected when BGE is active!
+        low_dense_idio = await rt.memory.spontaneous_recall(
+            "今天路边三花猫蹲在花坛上",
+            now=t0,
+            top_k_prehistory=0,
+            top_k_episodic=0,
+            top_k_semantic=2,
+        )
+        assert all("煤气罐" not in h for h in low_dense_idio)
+
+        # Offline fallback (embed_text -> None): lex >= 0.16 admits genuine lexical match
+        async def _offline_embed(_t: str) -> list[float] | None:
+            return None
+
+        rt.memory.embed_text = _offline_embed  # type: ignore[method-assign]
+        offline_idio = await rt.memory.spontaneous_recall(
+            "今天看到路边三花猫蹲在花坛上",
+            now=t0,
+            top_k_prehistory=0,
+            top_k_episodic=0,
+            top_k_semantic=2,
+        )
+        assert any("煤气罐" in h for h in offline_idio)
+
+        # 2) Clause-aware coverage on 60-110 char semantic_repertoire (e.g. ~11/31 bigrams)
+        long_sem = (
+            "总觉得很多长辈嘴上嫌年轻人太折腾安分不下来，"
+            "其实只是怕自己半辈子守着的稳妥规矩在别人手里失灵，"
+            "倒未必真把前程看得多透彻"
+        )
+        long_bi = _prehistory_content_bigrams(long_sem)
+        spoken_clause = "很多长辈总嘴上嫌年轻人太折腾，觉得安分不下来才省心"
+        spoken_bi = _prehistory_content_bigrams(spoken_clause)
+        shared_n = len(long_bi & spoken_bi)
+        assert 9 <= shared_n < len(long_bi) * 0.50
+        assert asymmetric_content_covered(long_sem, spoken_bi, (spoken_clause,)) is False
+        assert semantic_content_covered(long_sem, spoken_bi, (spoken_clause,)) is True
+        # Reverse privacy boundary: short remark NEVER masks a long private secret!
+        secret_anchor = "刚才去老街书店买纸发现抽屉里压着外婆病历单和三十万欠条一直没敢跟人讲"
+        short_cover = "刚才去老街书店买纸"
+        assert semantic_content_covered(secret_anchor, _prehistory_content_bigrams(short_cover), (short_cover,)) is False
+
+        # 3) Visible window excludes spoken idioculture/semantic BEFORE top_k_semantic (freeing slot!)
+        #    and recovers immediately once scrolled past native_history_anchor_id; recall_k_sem == 2.
+        async def _all_high_embed(t: str) -> list[float]:
+            if "安分不下来" in t:
+                return _uvec(0.66, 6)
+            if "真正合拍的朋友" in t:
+                return _uvec(0.64, 7)
+            if "热汤面" in t and "长辈" not in t:
+                return _uvec(0.62, 8)
+            if "全麦吐司" in t:
+                return _uvec(0.61, 9)
+            return _uvec(1.0, 0)
+
+        rt.memory.embed_text = _all_high_embed  # type: ignore[method-assign]
+        # Re-add two shared semantic entries on same high vector + 1 idioculture
+        await rt.memory.add_semantic_repertoire(
+            takeaway=long_sem,
+            occurred_at=t0 - timedelta(days=1),
+            known_by={"self", "user"},
+            embed=True,
+        )
+        await rt.memory.add_semantic_repertoire(
+            takeaway="真正合拍的朋友哪怕隔半个月不联系再开口也不会生分",
+            occurred_at=t0 - timedelta(days=1),
+            known_by={"self", "user"},
+            embed=True,
+        )
+        await rt.memory.add_semantic_repertoire(
+            takeaway="私下觉得冬天还是得靠一碗热汤面才算活过来",
+            occurred_at=t0 - timedelta(days=1),
+            known_by={"self"},
+            embed=True,
+        )
+        rt.store.add_message(ChatMessage(id=None, speaker="user", text="怎么突然聊到长辈和老梗了", at=t0 - timedelta(minutes=10)))
+        rt.store.add_message(ChatMessage(id=None, speaker="self", text=spoken_clause, at=t0 - timedelta(minutes=8)))
+        rt.store.add_message(
+            ChatMessage(
+                id=None,
+                speaker="self",
+                text="毕业后真想开一家半夜不睡书店咖啡馆",
+                at=t0 - timedelta(minutes=7),
+            )
+        )
+        # Untrue/un-tagged user message echoing private `热汤面` MUST NOT suppress `{"self"}` memory!
+        rt.store.add_message(
+            ChatMessage(
+                id=None,
+                speaker="user",
+                text="私下觉得冬天还是得靠一碗热汤面才算活过来",
+                at=t0 - timedelta(minutes=5),
+            )
+        )
+        seen_top_k_sem: list[int] = []
+        orig_sr = rt.memory.spontaneous_recall
+
+        async def _spy_sr(query: str, *, now: datetime, **kw: Any) -> list[str]:
+            seen_top_k_sem.append(int(kw.get("top_k_semantic", -1)))
+            return await orig_sr(query, now=now, **kw)
+
+        rt.memory.spontaneous_recall = _spy_sr  # type: ignore[method-assign]
+        p_vis = await rt.mind._build_sensory_prompt(
+            now_cst=t0,
+            wakeup_kind="inbound_qq",
+            world_block="",
+            qq_feed_block="",
+            query_hint="长辈嫌年轻人折腾 半夜不睡书店咖啡馆 冬天热汤面",
+        )
+        assert seen_top_k_sem[-1] == 2
+        assert "安分不下来" not in p_vis
+        assert "半夜不睡书店咖啡馆" not in p_vis
+        # Freed semantic slot lets `热汤面` (protected private) and/or `真正合拍的朋友` surface!
+        assert "热汤面" in p_vis
+
+        # Scroll past native_history_anchor_id -> discussed idioculture & long_sem recover!
+        for k in range(42):
+            rt.store.add_message(
+                ChatMessage(
+                    id=None,
+                    speaker="user" if k % 2 == 0 else "self",
+                    text=f"聊点明天课表安排第{k}句",
+                    at=t0 - timedelta(minutes=4) + timedelta(seconds=k * 4),
+                )
+            )
+        rt.mind._build_native_chat_history(now_cst=t0, is_inbound=True)
+        p_scrolled = await rt.mind._build_sensory_prompt(
+            now_cst=t0,
+            wakeup_kind="inbound_qq",
+            world_block="",
+            qq_feed_block="",
+            query_hint="突然想起毕业开半夜不睡书店咖啡馆那事",
+        )
+        assert "[我们之间的老梗/默契]" in p_scrolled and "半夜不睡书店咖啡馆" in p_scrolled
+
+        # 4) _apply_notebook_update add_idioculture & consolidation removal supersede episodic_memories
+        await rt.mind._apply_notebook_update(
+            MindAction(notebook_update={"add_idioculture": "每次下雨就点全麦吐司当夜宵暗号"}),
+            now_cst=t0 + timedelta(minutes=1),
+            wakeup_kind="inbound_qq",
+        )
+        assert any("全麦吐司" in m.text for m in rt.store.all_active_memories_by_kind(("idioculture",), limit=20))
+
+        # Consolidation drops "半夜不睡书店咖啡馆" -> superseded in episodic_memories!
+        class _ConsolIdioLLM(_StubPlainLLM):
+            async def complete_json(self, **kwargs: Any) -> tuple[dict[str, Any], CallTelemetry]:
+                return {
+                    "idioculture": ["每次下雨就点全麦吐司当夜宵暗号"],
+                }, CallTelemetry(
+                    recorded_at=t0,
+                    provider="test",
+                    model="test",
+                    purpose=str(kwargs.get("purpose") or ""),
+                    latency_ms=1,
+                    prompt_tokens=10,
+                    cache_hit_tokens=0,
+                    completion_tokens=10,
+                    cost_cny=0.0,
+                )
+
+        rt.mind.bookkeeper_llm = _ConsolIdioLLM()  # type: ignore[assignment]
+        assert await rt.mind.consolidate_long_term_memory(now=t0 + timedelta(days=1), force=True) is True
+        active_idio_after = [m.text for m in rt.store.all_active_memories_by_kind(("idioculture",), limit=20)]
+        assert active_idio_after == ["每次下雨就点全麦吐司当夜宵暗号"]
     finally:
         await rt.aclose()

@@ -193,6 +193,99 @@ def asymmetric_content_covered(
     return shared >= min_shared and (shared / len(cand_bi)) >= min_ratio
 
 
+def semantic_content_covered(
+    candidate: str,
+    ref_bi: set[str],
+    ref_clean_texts: list[str] | tuple[str, ...] = (),
+) -> bool:
+    """Clause-aware asymmetric coverage check for condensed `semantic_repertoire`/`idioculture` views.
+
+    Uses ONLY candidate/clause bigram counts as denominator (NEVER `min()`), catching 60-110
+    char views discussed via paraphrased clauses without letting short remarks mask longer secrets.
+    """
+    if asymmetric_content_covered(candidate, ref_bi, ref_clean_texts):
+        return True
+    if not ref_bi:
+        return False
+    clean = strip_prompt_line_tags(candidate)
+    cand_bi = _prehistory_content_bigrams(clean)
+    if not cand_bi:
+        return False
+    shared = len(cand_bi & ref_bi)
+    if shared >= 9 and (shared * 4) >= len(cand_bi):
+        return True
+    for clause in _CLAUSE_SPLIT_RE.split(clean):
+        cl_clean = clause.strip()
+        if len(cl_clean) < 8:
+            continue
+        if asymmetric_content_covered(cl_clean, ref_bi, ref_clean_texts):
+            return True
+    return False
+
+
+_CAL_DENSE_ONLY_FLOOR = 0.58
+_CAL_LOW_BW_DENSE_ONLY_FLOOR = 0.68
+_CAL_FUSED_FLOOR = 0.52
+_CAL_LOW_BW_FUSED_FLOOR = 0.60
+_CAL_LEX_DENSE_FLOOR = 0.50
+_CAL_LOW_BW_LEX_DENSE_FLOOR = 0.60
+_CAL_CONTENT_LEX_FLOOR = 0.35
+_CAL_LOW_BW_CONTENT_LEX_FLOOR = 0.45
+_CAL_SHORT_LEX_FLOOR = 0.33
+_CAL_SHORT_DENSE_FLOOR = 0.54
+_CAL_EPISODIC_BASE_FLOOR = 0.36
+_CAL_STRONG_LEX_FLOOR = 0.25
+_CAL_SEMANTIC_STRONG_LEX_DENSE_FLOOR = 0.45
+_CAL_OFFLINE_LEX_FLOOR = 0.16
+_CAL_LOW_BW_OFFLINE_LEX_FLOOR = 0.30
+
+
+def _passes_calibrated_relevance_gate(
+    *,
+    kind: str,
+    has_dense: bool,
+    dense: float,
+    lex: float,
+    base_rel: float,
+    content_ov: int = 0,
+    content_lex: float = 0.0,
+    q_cbi_len: int = 0,
+    low_bandwidth: bool = False,
+) -> bool:
+    """Unified relevance gate aligned across prehistory and runtime semantic/episodic memories."""
+    if kind == "prehistory":
+        if not has_dense:
+            return lex >= (_CAL_LOW_BW_OFFLINE_LEX_FLOOR if low_bandwidth else _CAL_OFFLINE_LEX_FLOOR)
+        dense_floor = _CAL_LOW_BW_DENSE_ONLY_FLOOR if low_bandwidth else _CAL_DENSE_ONLY_FLOOR
+        fused_floor = _CAL_LOW_BW_FUSED_FLOOR if low_bandwidth else _CAL_FUSED_FLOOR
+        lex_dense_floor = _CAL_LOW_BW_LEX_DENSE_FLOOR if low_bandwidth else _CAL_LEX_DENSE_FLOOR
+        content_lex_floor = _CAL_LOW_BW_CONTENT_LEX_FLOOR if low_bandwidth else _CAL_CONTENT_LEX_FLOOR
+        return (
+            dense >= dense_floor
+            or (base_rel >= fused_floor and dense >= lex_dense_floor and content_ov >= 1)
+            or ((not low_bandwidth) and content_ov >= 2 and dense >= lex_dense_floor)
+            or (content_lex >= content_lex_floor and content_ov >= 3 and dense >= lex_dense_floor)
+            or (
+                (not low_bandwidth)
+                and 1 <= q_cbi_len <= 4
+                and content_ov >= 1
+                and content_lex >= _CAL_SHORT_LEX_FLOOR
+                and dense >= _CAL_SHORT_DENSE_FLOOR
+            )
+        )
+    if kind in {"semantic_repertoire", "idioculture"}:
+        if not has_dense:
+            return lex >= _CAL_OFFLINE_LEX_FLOOR
+        return (
+            dense >= _CAL_DENSE_ONLY_FLOOR
+            or (content_ov >= 1 and dense >= _CAL_LEX_DENSE_FLOOR)
+            or (lex >= _CAL_STRONG_LEX_FLOOR and dense >= _CAL_SEMANTIC_STRONG_LEX_DENSE_FLOOR)
+        )
+    if not has_dense:
+        return lex >= _CAL_OFFLINE_LEX_FLOOR
+    return base_rel >= _CAL_EPISODIC_BASE_FLOOR or lex >= _CAL_STRONG_LEX_FLOOR
+
+
 def update_matching_concrete_anchors(
     anchors: list[str],
     old_keyword: str,
@@ -912,6 +1005,53 @@ class MemoryRiver:
             self.store.supersede_memory(old.mem_id, mem.mem_id)
         return mem
 
+    async def sync_idioculture_memories(
+        self,
+        items: list[str] | tuple[str, ...],
+        *,
+        now: datetime,
+        supersede_removed: bool = False,
+    ) -> None:
+        """Keep `episodic_memories` (`kind='idioculture'`) aligned with `LivingNotebook.idioculture`."""
+        clean_items: list[str] = []
+        seen_txt: set[str] = set()
+        for raw in items or ():
+            s = str(raw or "").strip()
+            if len(s) >= 2 and s not in seen_txt:
+                seen_txt.add(s)
+                clean_items.append(s)
+
+        if hasattr(self.store, "all_active_memories_by_kind"):
+            active_rows = self.store.all_active_memories_by_kind(("idioculture",), limit=200)
+        else:
+            active_rows = [
+                r for r in self.store.all_active_memories(limit=500) if r.kind == "idioculture"
+            ]
+        active_by_text: dict[str, list[EpisodicMemory]] = {}
+        for rec in active_rows:
+            active_by_text.setdefault(rec.text.strip(), []).append(rec)
+
+        now_cst = to_shanghai(now) or self._clock.now()
+        last_kept_id: str | None = None
+        for s in clean_items:
+            if s in active_by_text:
+                last_kept_id = active_by_text[s][-1].mem_id
+                continue
+            mem = await self.add_episodic(
+                kind="idioculture",
+                text=s,
+                occurred_at=now_cst,
+                known_by={"self", "user"},
+                embed=True,
+            )
+            last_kept_id = mem.mem_id
+
+        if supersede_removed:
+            target_id = last_kept_id or "superseded:idioculture"
+            for rec in active_rows:
+                if rec.text.strip() not in seen_txt:
+                    self.store.supersede_memory(rec.mem_id, target_id)
+
     def format_with_fading(
         self,
         rec: EpisodicMemory,
@@ -937,6 +1077,8 @@ class MemoryRiver:
             if origin:
                 return f"{prefix} {body}（模糊印象：{origin}）"
             return f"{prefix} {body}"
+        if rec.kind == "idioculture":
+            return f"[我们之间的老梗/默契] {rec.text}"
         if rec.kind == "prehistory":
             cap = max(80, int(prehistory_max_chars))
             body = _soft_hazy_clip(rec.text, max_chars=cap)
@@ -995,6 +1137,10 @@ class MemoryRiver:
             return []
 
         now_cst = to_shanghai(now) or self._clock.now()
+        if hasattr(self.store, "load_notebook"):
+            nb_idio = getattr(self.store.load_notebook(), "idioculture", None) or ()
+            if nb_idio:
+                await self.sync_idioculture_memories(nb_idio, now=now_cst, supersede_removed=False)
         out: list[str] = []
 
         # 1. 6D CCRT / psychological resonance against 20y causal arcs (narrowed drift if low_bandwidth)
@@ -1030,16 +1176,17 @@ class MemoryRiver:
             pass
 
         q_bi = _cjk_bigrams(q)
+        q_cbi = _prehistory_content_bigrams(q)
         q_emb = await self.embed_text(q)
 
         # 2. Active memories split into two non-competing retrieval slots:
-        #    - Slot A (`sem_scored`): `semantic_repertoire` + `>72h` older memories, ZERO recency boost!
+        #    - Slot A (`sem_scored`): `semantic_repertoire` + `idioculture` + `>72h` older memories, ZERO recency boost!
         #    - Slot B (`epi_scored`): recent/general episodic memories
         episodic_rows = list(self.store.all_active_memories(limit=500))
         seen_mem_ids = {r.mem_id for r in episodic_rows}
         if hasattr(self.store, "all_active_memories_by_kind"):
             for lt_rec in self.store.all_active_memories_by_kind(
-                ("semantic_repertoire", "life_chapter", "consolidated_portrait", "counterpart_fact"),
+                ("semantic_repertoire", "idioculture", "life_chapter", "consolidated_portrait", "counterpart_fact"),
                 limit=400,
             ):
                 if lt_rec.mem_id not in seen_mem_ids:
@@ -1059,10 +1206,16 @@ class MemoryRiver:
         def _is_excluded_by_projected(rec: EpisodicMemory) -> bool:
             if not excluded_refs:
                 return False
-            cand_raw = _split_semantic_repertoire(rec.text)[0] if rec.kind == "semantic_repertoire" else rec.text
+            is_non_event = rec.kind in {"semantic_repertoire", "idioculture"}
+            cand_raw = (
+                _split_semantic_repertoire(rec.text)[0]
+                if rec.kind == "semantic_repertoire"
+                else rec.text
+            )
             rec_is_priv = "user" not in rec.known_by
+            cover_fn = semantic_content_covered if is_non_event else asymmetric_content_covered
             return any(
-                asymmetric_content_covered(cand_raw, ex_cbi, (ex_clean,))
+                cover_fn(cand_raw, ex_cbi, (ex_clean,))
                 for src_is_priv, ex_clean, ex_cbi in excluded_refs
                 if not rec_is_priv or src_is_priv
             )
@@ -1077,6 +1230,7 @@ class MemoryRiver:
             if _is_excluded_by_projected(rec):
                 excluded_ids.add(rec.mem_id)
                 continue
+            is_non_event = rec.kind in {"semantic_repertoire", "idioculture"}
             search_text = (
                 " ".join(p for p in _split_semantic_repertoire(rec.text) if p)
                 if rec.kind == "semantic_repertoire"
@@ -1087,22 +1241,29 @@ class MemoryRiver:
             r_bi = _cjk_bigrams(search_text)
             lex = len(q_bi & r_bi) / max(1, min(len(q_bi), 6)) if (q_bi and r_bi) else 0.0
             base_rel = (0.72 * dense + 0.28 * lex) if has_dense else lex
-            eff_rel = (
-                min(1.0, dense + 0.28 * lex)
-                if (has_dense and rec.kind == "semantic_repertoire")
-                else base_rel
+            content_ov = (
+                len(q_cbi & _prehistory_content_bigrams(search_text))
+                if (has_dense and is_non_event and q_cbi)
+                else 0
             )
             # Gate on genuine relevance so recency alone never drags unrelated memories in.
             # IRON SAFETY INVARIANT: Direct Step-2 episodic/fact/semantic cue matches ALWAYS stay
             # at 100% full sensitivity even when `low_bandwidth=True` (so paraphrased commitments
             # with strong dense cosine NEVER get dropped due to fatigue!); `low_bandwidth` ONLY
             # narrows unprompted tangential 20y drift (Step 1 arcs, Step 2b non-scene drift, Step 3).
-            passes = (eff_rel >= 0.36 or lex >= 0.25) if has_dense else (lex >= 0.16)
+            passes = _passes_calibrated_relevance_gate(
+                kind=rec.kind,
+                has_dense=has_dense,
+                dense=dense,
+                lex=lex,
+                base_rel=base_rel,
+                content_ov=content_ov,
+            )
             if not passes:
                 continue
-            if rec.kind == "semantic_repertoire" or age_h > 72.0:
-                sem_bonus = 0.06 if rec.kind == "semantic_repertoire" else 0.0
-                sem_scored.append((eff_rel + sem_bonus, rec))
+            if is_non_event or age_h > 72.0:
+                sem_bonus = 0.06 if is_non_event else 0.0
+                sem_scored.append((base_rel + sem_bonus, rec))
             else:
                 epi_scored.append((base_rel, rec))
 
@@ -1203,7 +1364,6 @@ class MemoryRiver:
             corpus_has_dense = bool(q_emb) and any(
                 bool(r.embedding) and len(r.embedding) == len(q_emb) for r in self.prehistory
             )
-            q_cbi = _prehistory_content_bigrams(q)
             for rec in self.prehistory:
                 has_dense = bool(q_emb and rec.embedding and len(q_emb) == len(rec.embedding))
                 dense = _cosine(q_emb, rec.embedding) if has_dense else 0.0  # type: ignore[arg-type]
@@ -1223,29 +1383,16 @@ class MemoryRiver:
                     # Evaluate dense cosine directly alongside hybrid score so colloquial-to-prose
                     # deep-talk recall works (BGE-M3 topical matches sit around 0.50-0.58) while
                     # low_bandwidth stays strict and ungrounded lexical noise (<0.50) stays rejected.
-                    dense_only_floor = 0.68 if low_bandwidth else 0.58
-                    fused_floor = 0.60 if low_bandwidth else 0.52
-                    lex_dense_floor = 0.60 if low_bandwidth else 0.50
-                    passes = (
-                        dense >= dense_only_floor
-                        or (score >= fused_floor and dense >= lex_dense_floor and content_ov >= 1)
-                        or (
-                            (not low_bandwidth)
-                            and content_ov >= 2
-                            and dense >= lex_dense_floor
-                        )
-                        or (
-                            content_lex >= (0.45 if low_bandwidth else 0.35)
-                            and content_ov >= 3
-                            and dense >= lex_dense_floor
-                        )
-                        or (
-                            (not low_bandwidth)
-                            and 1 <= len(q_cbi) <= 4
-                            and content_ov >= 1
-                            and content_lex >= 0.33
-                            and dense >= 0.54
-                        )
+                    passes = _passes_calibrated_relevance_gate(
+                        kind="prehistory",
+                        has_dense=True,
+                        dense=dense,
+                        lex=content_lex,
+                        base_rel=score,
+                        content_ov=content_ov,
+                        content_lex=content_lex,
+                        q_cbi_len=len(q_cbi),
+                        low_bandwidth=low_bandwidth,
                     )
                 elif corpus_has_dense:
                     # Mixed corpus (BGE live, this individual prehistory row missing an embedding):
@@ -1267,7 +1414,14 @@ class MemoryRiver:
                     passes = (
                         len(q) >= 8
                         and len(q_bi) >= 4
-                        and score >= (0.30 if low_bandwidth else 0.16)
+                        and _passes_calibrated_relevance_gate(
+                            kind="prehistory",
+                            has_dense=False,
+                            dense=0.0,
+                            lex=score,
+                            base_rel=score,
+                            low_bandwidth=low_bandwidth,
+                        )
                     )
                 if passes:
                     pre_scored.append((score, rec))
@@ -1325,8 +1479,8 @@ class MemoryRiver:
         kept_rev: list[EpisodicMemory] = []
         kept_bis: list[set[str]] = []
         for rec in reversed(items):
-            # Dormant semanticized repertoire stays underwater until cue-activated (never dumped as recent event cards!)
-            if rec.kind == "semantic_repertoire":
+            # Dormant semanticized repertoire & idioculture stay underwater until cue-activated!
+            if rec.kind in {"semantic_repertoire", "idioculture"}:
                 continue
             bi = _cjk_bigrams(rec.text)
             is_dup = False
@@ -1435,7 +1589,7 @@ class MemoryRiver:
 
         active = self.store.all_active_memories(limit=300)
         for rec in reversed(active):
-            if "user" in rec.known_by or rec.kind == "semantic_repertoire":
+            if "user" in rec.known_by or rec.kind in {"semantic_repertoire", "idioculture"}:
                 continue
             r_bi = _cjk_bigrams(rec.text)
             if len(r_bi) < 4:
@@ -1617,6 +1771,8 @@ class MemoryRiver:
                             mem_pool.append(lt_m)
                             seen_pool_ids.add(lt_m.mem_id)
                 for mem in mem_pool:
+                    if mem.kind == "idioculture":
+                        continue
                     mem_body = (
                         _split_semantic_repertoire(mem.text)[0]
                         if mem.kind == "semantic_repertoire"
@@ -1804,6 +1960,7 @@ __all__ = [
     "extract_prospective_datetime",
     "has_private_projection_marker",
     "infer_active_affect_dims",
+    "semantic_content_covered",
     "strip_prompt_line_tags",
     "update_matching_concrete_anchors",
 ]

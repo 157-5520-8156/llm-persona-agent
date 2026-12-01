@@ -1723,7 +1723,7 @@ class WorldEngine:
         except Exception:
             return []
         for rec in records:
-            if getattr(rec, "kind", "") == "semantic_repertoire":
+            if getattr(rec, "kind", "") in {"semantic_repertoire", "idioculture"}:
                 continue
             raw_txt = str(getattr(rec, "text", "") or "").strip()
             if len(raw_txt) < 8:

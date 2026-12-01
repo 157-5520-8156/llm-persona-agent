@@ -37,6 +37,7 @@ from .memory_river import (
     extract_prospective_datetime,
     has_private_projection_marker,
     infer_active_affect_dims,
+    semantic_content_covered,
     strip_prompt_line_tags,
     update_matching_concrete_anchors,
 )
@@ -527,6 +528,7 @@ def _matches_resolution_cue(
 
 _strip_prompt_line_tags = strip_prompt_line_tags
 _asymmetric_content_covered = asymmetric_content_covered
+_semantic_content_covered = semantic_content_covered
 
 
 _QQ_AFFORDANCES_TEMPLATE = """眼前的手机与现实动作（以下 QQ 动作全部仅发给手机另一头的【{counterpart_name}】，不是跟身边面对面的室友/朋友说话，也不是发微信群；各项动作与 messages 完全平等，不发文字时 messages 填 []）：
@@ -618,6 +620,7 @@ def render_notebook(
     recent_qq_texts: list[str] | None = None,
     recent_self_texts: list[str] | None = None,
     extra_covered_texts: list[str] | None = None,
+    include_idioculture: bool = False,
 ) -> str:
     """Render the subjective LivingNotebook with submerged undercurrents, surfaced dominant tide,
     and single-point projection (deduplicating concrete_anchors via strict asymmetric coverage)."""
@@ -710,7 +713,7 @@ def render_notebook(
         lines.append(f"我记着{rel_label}近期正经历或随口提过还没落地的事：")
         for ct in nb.counterpart_threads[-MAX_COUNTERPART_THREADS:]:
             lines.append(f"- {ct}")
-    if nb.idioculture:
+    if include_idioculture and nb.idioculture:
         lines.append("我们之间的默契/老梗：")
         for c in nb.idioculture[-MAX_IDIOCULTURE:]:
             lines.append(f"- {c}")
@@ -2394,7 +2397,7 @@ class MindCore:
         )
         recall_k_pre = 1 if low_bandwidth else (2 if is_substantive_deep_turn else 1)
         recall_k_epi = 3 if is_substantive_deep_turn else 2
-        recall_k_sem = 3 if is_substantive_deep_turn else 2
+        recall_k_sem = 2
         recall_pre_chars = 180 if low_bandwidth else (460 if is_substantive_deep_turn else 220)
         # Only pass silence_gap_hours as an attachment-silence resonance signal when it truly reflects
         # prolonged silence (>=36h) or active emotional tension/asymmetry (prevents ordinary 20h overnight
@@ -2404,9 +2407,50 @@ class MindCore:
             has_acute_tension=has_acute_tension_affect,
             has_asymmetry=bool(texture_cue),
         )
-        # Zero time-window blackout: pass items already rendered elsewhere on this turn so
-        # `spontaneous_recall` skips them BEFORE top-k slicing and recovers them immediately when scrolled off.
-        already_projected = [*world_event_bullets, *self.notebook.concrete_anchors[-10:], *prospective]
+        if self.notebook.idioculture and hasattr(self.memory, "sync_idioculture_memories"):
+            try:
+                await self.memory.sync_idioculture_memories(
+                    self.notebook.idioculture,
+                    now=now_cst,
+                    supersede_removed=False,
+                )
+            except Exception:
+                pass
+        visible_exclude_turns: list[str] = []
+        prev_vis_spk = ""
+        prev_vis_at: datetime | None = None
+        cur_vis_parts: list[str] = []
+        for m in recent_qq_msgs:
+            txt_m = (m.text or "").strip()
+            if not txt_m:
+                continue
+            m_at = to_shanghai(getattr(m, "at", None))
+            if (
+                cur_vis_parts
+                and m.speaker == prev_vis_spk
+                and prev_vis_at is not None
+                and m_at is not None
+                and abs((m_at - prev_vis_at).total_seconds()) <= 180.0
+            ):
+                cur_vis_parts.append(txt_m)
+                prev_vis_at = m_at
+            else:
+                if cur_vis_parts:
+                    visible_exclude_turns.append(" ".join(cur_vis_parts))
+                cur_vis_parts = [txt_m]
+                prev_vis_spk = m.speaker
+                prev_vis_at = m_at
+        if cur_vis_parts:
+            visible_exclude_turns.append(" ".join(cur_vis_parts))
+        # Zero time-window blackout: pass items already rendered elsewhere on this turn (plus visible
+        # aligned chat turns as non-private cues) so `spontaneous_recall` skips them BEFORE top-k
+        # slicing and recovers them immediately when scrolled off (never masking {"self"} secrets!).
+        already_projected = [
+            *world_event_bullets,
+            *self.notebook.concrete_anchors[-10:],
+            *prospective,
+            *(t for t in visible_exclude_turns if not has_private_projection_marker(t)),
+        ]
         try:
             recalled = await self.memory.spontaneous_recall(
                 recall_query,
@@ -2493,11 +2537,13 @@ class MindCore:
                 is_sem_rep = r.startswith(
                     ("[脑海里一直留着的个人看法/梗]", "[之前聊着聊着一起想明白的看法/梗]")
                 )
+                is_sem_or_idio = is_sem_rep or r.startswith("[我们之间的老梗/默契]")
                 is_20y = r.startswith(("[20年过往共鸣", "[过往记忆·"))
                 cand_check = r.split("（模糊印象：", 1)[0] if is_sem_rep else r
+                cov_fn = _semantic_content_covered if is_sem_or_idio else _asymmetric_content_covered
 
                 if any(
-                    _asymmetric_content_covered(cand_check, ref_bi, (ref_txt,))
+                    cov_fn(cand_check, ref_bi, (ref_txt,))
                     for ref_priv, ref_txt, ref_bi in nb_cover_refs
                     if not is_priv_rec or ref_priv
                 ):
@@ -2509,10 +2555,10 @@ class MindCore:
                     ):
                         continue
                 else:
-                    use_vis_all = r.startswith("[之前聊着聊着一起想明白的看法/梗]")
+                    use_vis_all = r.startswith(("[之前聊着聊着一起想明白的看法/梗]", "[我们之间的老梗/默契]"))
                     qq_bi_pool = vis_all_bi if use_vis_all else vis_self_bi
                     qq_txt_pool = vis_all_clean if use_vis_all else vis_self_clean
-                    if _asymmetric_content_covered(cand_check, qq_bi_pool, qq_txt_pool):
+                    if cov_fn(cand_check, qq_bi_pool, qq_txt_pool):
                         if is_sem_rep and "（模糊印象：" in r:
                             orig_part = r.split("（模糊印象：", 1)[1].rstrip("）").strip()
                             if orig_part and not _asymmetric_content_covered(
@@ -2946,6 +2992,12 @@ class MindCore:
             if clipped not in self.notebook.idioculture:
                 self.notebook.idioculture.append(clipped)
             self.notebook.idioculture = self.notebook.idioculture[-MAX_IDIOCULTURE:]
+            if hasattr(self.memory, "sync_idioculture_memories"):
+                await self.memory.sync_idioculture_memories(
+                    self.notebook.idioculture,
+                    now=now_cst,
+                    supersede_removed=True,
+                )
 
         new_self = _opt_str(upd.get("add_self_narrative") or upd.get("self_narrative_add"))
         if new_self:
@@ -3412,7 +3464,7 @@ class MindCore:
                 )
         prompt = (
             f"当前时间：{now_cst.strftime('%Y-%m-%d %H:%M')}\n\n"
-            f"【当前手账状态】\n{render_notebook(self.notebook, counterpart_name=cp, now_cst=now_cst)}"
+            f"【当前手账状态】\n{render_notebook(self.notebook, counterpart_name=cp, now_cst=now_cst, include_idioculture=True)}"
             f"{world_ev_section}"
             f"{chapter_section}"
             f"{sem_bk_section}"
@@ -4023,6 +4075,12 @@ class MindCore:
         ][:MAX_IDIOCULTURE]
         if new_idio and (user_new_count > 0 or force):
             self.notebook.idioculture = new_idio
+            if hasattr(self.memory, "sync_idioculture_memories"):
+                await self.memory.sync_idioculture_memories(
+                    self.notebook.idioculture,
+                    now=now_cst,
+                    supersede_removed=True,
+                )
 
         new_self = [
             s[:120]

@@ -1810,7 +1810,17 @@ async def test_deep_conversation_infrastructure_bandwidth_thread_chain_shared_re
         query_hint="小城老街书店那盏灯这比喻真好",
     )
     assert "[之前聊着聊着一起想明白的看法/梗]" not in sensory_sr_dedup
-    assert "深夜聊起小城实体店时一起捋出来的想法" in sensory_sr_dedup
+    assert "深夜聊起小城实体店时一起捋出来的想法" not in sensory_sr_dedup
+    # Once scrolled/reset past sleep, the shared view + origin immediately recovers!
+    store_sr.save_kv("last_sleep_reset_at", (t_sr + timedelta(minutes=2)).isoformat(), at=t_sr + timedelta(minutes=2))
+    sensory_sr_recovered = await mind_sr._build_sensory_prompt(
+        now_cst=t_sr + timedelta(minutes=3),
+        wakeup_kind="inbound_qq",
+        world_block="",
+        qq_feed_block="",
+        query_hint="小城老街书店那盏灯这比喻真好",
+    )
+    assert "深夜聊起小城实体店时一起捋出来的想法" in sensory_sr_recovered
 
     # 5. Removal of `3泡>=85字` length-choking mirror: 2 consecutive deep 3-bubble turns (no trailing ?)
     #    MUST NOT trigger any length-compression cue!
