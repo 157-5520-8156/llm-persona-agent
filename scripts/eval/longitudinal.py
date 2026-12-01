@@ -697,9 +697,9 @@ async def run_longitudinal(
                                 emb_t.location_kind = "campus_study"
                                 emb_t.current_activity = "正在上专业研讨课并做笔记，手机倒扣静音"
                                 emb_t.activity_absorption = 0.86
+                                emb_t.updated_at = turn_dt - timedelta(minutes=3)
                             else:
                                 emb_t.activity_absorption = 0.15
-                            emb_t.updated_at = turn_dt - timedelta(minutes=3)
                             rt.world.save_embodied(emb_t)
 
                             u_msgs = await _maybe_gen_user(beat)

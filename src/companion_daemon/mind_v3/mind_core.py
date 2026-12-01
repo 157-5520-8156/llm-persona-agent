@@ -49,7 +49,13 @@ from .models import (
     MindAction,
     to_shanghai,
 )
-from .store import MindV3Store
+from .store import (
+    MindV3Store,
+    deferred_sensory_msg_ids as _deferred_sensory_msg_ids,
+    latest_sleep_reset_at,
+    select_native_history_messages,
+    select_visible_chat_messages,
+)
 
 # Anti-snowball notebook retention caps (bounded forever, raw dated anchors + mutable live feelings)
 MAX_CONCRETE_ANCHORS = 14
@@ -350,24 +356,6 @@ _BOOKKEEPER_SYSTEM_PROMPT = """这是我（沈知栀）脑海里的随手生活�
   "semantic_takeaway": "【随手留下的个人看法/梗】若本批互动/经历里碰撞出一个值得长期留在脑子里的幽默角度、书影看法、生活视角或双方一起想明白的新共识（不带具体日期，平实口语不端金句，绝非普通聊天流水账），填 {\"takeaway\": \"不带日期的一句看法或梗(<=110字)\", \"origin_hint\": \"极简自然来源(<=30字，用日常口语和对方称呼/“他”，不带日期前缀，可空)\", \"replaces\": \"若更新或推翻了已有旧看法填旧看法关键词(可空)\", \"shared_with_user\": false}（**仅当该看法确系本批与他在聊天里真说出口并一起想明白的共识时 `shared_with_user` 才填 true；只是 <想> 里的私下领悟或本轮未回复时必填 false**）；绝大多数平淡回合填 null",
   "embodied_proposal": "仅当本批交互中明确发生了现实地点移动、活动切换、同行人变动或入睡/醒来状态切换时，填 {\"location_kind\": \"residence/campus_study/dining/public_venue/transit 或 null\", \"location\": \"具体地点或 null\", \"activity\": \"当下在做什么或 null\", \"sleep_transition\": \"enter/wake 或 null\", \"activity_absorption\": \"0.0~1.0 或 null\", \"co_presence\": \"身边人或空字符串或 null\", \"physical_friction\": \"现实限制或空字符串或 null\"}；无移动或入睡变化务必填 null"
 }"""
-
-
-def _deferred_sensory_msg_ids(store: Any) -> set[int]:
-    """Return message IDs currently sitting unread in the physical phone notification tray."""
-    try:
-        raw = store.load_kv("pending_sensory_inbox")
-    except Exception:
-        return set()
-    if not isinstance(raw, list):
-        return set()
-    out: set[int] = set()
-    for item in raw:
-        if isinstance(item, dict) and item.get("id") is not None:
-            try:
-                out.add(int(item["id"]))
-            except (TypeError, ValueError):
-                continue
-    return out
 
 
 _ACUTE_TENSION_AFFECT_DIMS = frozenset(
@@ -1546,16 +1534,7 @@ class MindCore:
 
     def _latest_sleep_reset_at(self) -> datetime | None:
         """Return the latest physical sleep-wake boundary across kv_state and world_meta."""
-        cands: list[datetime] = []
-        s1 = to_shanghai(self.store.load_kv("last_sleep_reset_at"))
-        if s1 is not None:
-            cands.append(s1)
-        world_meta = self.store.load_kv("world_meta")
-        if isinstance(world_meta, dict):
-            s2 = to_shanghai(world_meta.get("last_woke_up_at"))
-            if s2 is not None:
-                cands.append(s2)
-        return max(cands) if cands else None
+        return latest_sleep_reset_at(self.store)
 
     def record_inner_thought_thread(
         self,
@@ -1987,55 +1966,12 @@ class MindCore:
         persist_anchor: bool = False,
     ) -> tuple[list[Any], set[int]]:
         """Align visible chat window strictly with `native_history_anchor_id`."""
-        deferred_ids = set() if is_inbound else _deferred_sensory_msg_ids(self.store)
-        if hasattr(self.store, "messages_from_id"):
-            anchor_id = int(self.store.load_kv("native_history_anchor_id", 0) or 0)
-            recent = self.store.messages_from_id(anchor_id, limit=49) if anchor_id > 0 else []
-            if anchor_id <= 0 or not recent or len(recent) > 40:
-                # Cold-start existing DB, >40-row epoch rollover, or >48-msg backlog:
-                # ALWAYS snap to the TRUE LIVE TAIL (never head-capped ASC rows 1..48!).
-                tail = self.store.recent_messages(limit=48)
-                first_protected_idx = len(tail)
-                idx = len(tail) - 1
-                while idx >= 0 and tail[idx].speaker == "user":
-                    first_protected_idx = idx
-                    idx -= 1
-                if deferred_ids:
-                    for i, m in enumerate(tail):
-                        if m.id is not None and m.id in deferred_ids:
-                            first_protected_idx = min(first_protected_idx, i)
-                            break
-                slice_start = max(0, min(len(tail) - 20, first_protected_idx))
-                # Never split an adjacent <=3m same-speaker user burst at slice_start
-                while (
-                    slice_start > 0
-                    and tail[slice_start].speaker == "user"
-                    and tail[slice_start - 1].speaker == "user"
-                    and abs((tail[slice_start].at - tail[slice_start - 1].at).total_seconds()) <= 180.0
-                ):
-                    slice_start -= 1
-                # Snap forward to a clean `user` turn boundary when strictly before protected messages
-                if slice_start < first_protected_idx and tail[slice_start].speaker != "user":
-                    cand = slice_start
-                    while cand < first_protected_idx and tail[cand].speaker != "user":
-                        cand += 1
-                    if cand < first_protected_idx:
-                        slice_start = cand
-                recent = tail[slice_start:]
-                if persist_anchor and recent and recent[0].id is not None:
-                    new_anchor = int(recent[0].id)
-                    if new_anchor != anchor_id:
-                        self.store.save_kv("native_history_anchor_id", new_anchor, at=now_cst)
-        else:
-            recent = self.store.recent_messages(limit=24)
-        visible = [
-            m
-            for m in recent
-            if not (m.recalled and not m.seen_before_recall)
-            and (m.text or "").strip()
-            and not (m.id is not None and m.id in deferred_ids)
-        ]
-        return visible, deferred_ids
+        return select_native_history_messages(
+            self.store,
+            now_cst=now_cst,
+            is_inbound=is_inbound,
+            persist_anchor=persist_anchor,
+        )
 
     def _build_native_chat_history(
         self,
@@ -2253,26 +2189,22 @@ class MindCore:
                     and m.text.strip()[:16] not in raw_feed
                 )
             ]
+            sleep_reset = self._latest_sleep_reset_at()
+            recent_qq_msgs = [
+                m
+                for m in aligned_visible
+                if getattr(m, "modality", "text") in {"text", "voice"}
+                and (
+                    (m_at := to_shanghai(getattr(m, "at", None))) is None
+                    or (m_at <= now_cst and (sleep_reset is None or m_at >= sleep_reset))
+                )
+            ]
         else:
-            raw_visible, _ = self._select_native_history_messages(
+            recent_qq_msgs = select_visible_chat_messages(
+                self.store,
                 now_cst=now_cst,
                 is_inbound=is_inbound,
-                persist_anchor=False,
             )
-            # Align strictly with `_build_native_chat_history`: pop leading `self` rows before first `user`,
-            # and exclude pre-sleep bubbles via `sleep_reset` (zero time-window blackout!).
-            first_vis_user = next((i for i, m in enumerate(raw_visible) if m.speaker == "user"), None)
-            aligned_visible = raw_visible[first_vis_user:] if first_vis_user is not None else []
-        sleep_reset = self._latest_sleep_reset_at()
-        recent_qq_msgs = [
-            m
-            for m in aligned_visible
-            if getattr(m, "modality", "text") in {"text", "voice"}
-            and (
-                (m_at := to_shanghai(getattr(m, "at", None))) is None
-                or (m_at <= now_cst and (sleep_reset is None or m_at >= sleep_reset))
-            )
-        ]
         recent_qq_visible = [m.text for m in recent_qq_msgs]
         recent_qq_self_texts = [m.text for m in recent_qq_msgs if m.speaker == "self"]
         # Pass ONLY world-event bullet lines (`- [...]`) for single-point projection of concrete_anchors —

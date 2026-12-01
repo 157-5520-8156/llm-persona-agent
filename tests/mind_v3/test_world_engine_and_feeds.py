@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 import pytest
 
+from companion_daemon.mind_v3.clock import FakeClock
 from companion_daemon.mind_v3.config import MindV3Config
 from companion_daemon.mind_v3.external_feeds import (
     BILIBILI_POPULAR_URL,
@@ -21,6 +22,7 @@ from companion_daemon.mind_v3.external_feeds import (
 )
 from companion_daemon.mind_v3.models import (
     SHANGHAI_TZ,
+    ChatMessage,
     EmbodiedState,
     EmbodiedTransitionProposal,
     WorldEvent,
@@ -1191,5 +1193,160 @@ async def test_sleep_residence_resolution_structured_home_city_and_substring_gua
         assert hz_spr["home_city"] == "shanghai"
     finally:
         store.close()
+
+
+def test_commit2_visible_window_world_event_and_embodied_dedup() -> None:
+    """Commit 2 Track A invariants:
+    1) Ambient dedup aligns with visible post-sleep chat window (>30m inside window stays deduped,
+       probing restores it, and sleep_reset / anchor rollover expires old dedup cleanly);
+    2) Unresolved `causal` (`unknown_boundary != ''`) & un-chatted `causal` keep 100% full summary
+       and `客观未知边界` regardless of `compact_inbound`, `shared_with_user`, or >6h age; ONLY settled
+       (`unknown_boundary == ''`) & `shared_with_user` & visible-covered `causal` avoids re-feeding;
+    3) Under `compact_inbound=True`, already-described non-default `appearance` renders `此刻体感`,
+       and voiced `current_activity` / `physical_friction` keep full facts with `（刚才聊过，现场未变）`.
+    """
+    t0 = datetime(2026, 12, 1, 10, 0, tzinfo=SHANGHAI_TZ)
+    t_now = datetime(2026, 12, 1, 16, 30, tzinfo=SHANGHAI_TZ)
+    store = MindV3Store(":memory:", clock=FakeClock(t0))
+    engine = WorldEngine(_make_config(), store, clock=FakeClock(t0))
+    try:
+        store.save_kv("last_sleep_reset_at", datetime(2026, 12, 1, 8, 0, tzinfo=SHANGHAI_TZ).isoformat(), at=t0)
+        engine.save_embodied(
+            EmbodiedState(
+                location="华东师大闵行校区图书馆四楼",
+                location_kind="campus_study",
+                current_activity="在图书馆四楼靠窗自习准备现代文学读书报告",
+                appearance="穿米白高领毛衣配深灰百褶裙，黑发扎低马尾",
+                physical_feel="午后稍微有点倦但能专注",
+                physical_friction="右手腕前两天搬书扭了一下还有点隐隐酸痛",
+                asleep=False,
+                updated_at=t_now - timedelta(minutes=15),
+            )
+        )
+        # Ambient occurred 3h ago & voiced 2.5h ago (> 1800s!) in same visible window
+        engine.add_event(
+            WorldEvent(
+                event_id="ev-amb-old-in-window",
+                occurred_at=t_now - timedelta(hours=3),
+                causal_weight="ambient",
+                summary="中午在食堂二楼窗口排了十分钟才买到最后两块糖醋小排，端过去差点烫到手",
+            )
+        )
+        # Unresolved >6h causal event EVEN marked shared_with_user=True + discussed in chat: NEVER hidden or truncated!
+        unresolved_long = (
+            "早晨接到妈妈沈岚语音说嘉兴老街书店旁边的临街铺子房东年底涨租三成，"
+            "爸爸搬新书还闪了腰在屋里贴膏药，但电话里两口子硬说没事不让我周末专门跑回去。"
+        )
+        unresolved_bound = "房东涨租到底还有没有商量余地、爸爸腰伤要不要去医院拍片至今还没准信。"
+        engine.add_event(
+            WorldEvent(
+                event_id="ev-causal-open",
+                occurred_at=t_now - timedelta(hours=7),
+                causal_weight="causal",
+                summary=unresolved_long,
+                unknown_boundary=unresolved_bound,
+                shared_with_user=True,
+            )
+        )
+        # Older (>1d) open causal arc MUST also preserve full summary & unknown_boundary under compact_inbound!
+        older_arc_sum = "前天文学社学姐苏汀托人问下个月城市书展志愿排班要不要替她顶半天主展台。"
+        older_arc_bound = "具体是周六上午还是周日下午、能不能和专业选修课错开还没最后拍板。"
+        engine.add_event(
+            WorldEvent(
+                event_id="ev-causal-yesterday-arc",
+                occurred_at=t_now - timedelta(days=1, hours=2),
+                causal_weight="causal",
+                summary=older_arc_sum,
+                unknown_boundary=older_arc_bound,
+                shared_with_user=True,
+            )
+        )
+        # Settled & shared & covered causal event -> skipped under compact_inbound when unprobed!
+        settled_sum = "上午把导师发来的现代文学论文参考书单全部在馆藏系统核对借齐并登记完了。"
+        engine.add_event(
+            WorldEvent(
+                event_id="ev-causal-settled-voiced",
+                occurred_at=t_now - timedelta(hours=4),
+                causal_weight="causal",
+                summary=settled_sum,
+                unknown_boundary="",
+                shared_with_user=True,
+            )
+        )
+        # Visible window messages (> 30m ago, inside same wake epoch!)
+        first_uid = store.add_message(
+            ChatMessage(id=None, speaker="user", text="你今天忙啥呢，穿厚点别冻着", at=t_now - timedelta(hours=2, minutes=40))
+        )
+        store.save_kv("native_history_anchor_id", first_uid, at=t0)
+        store.add_message(
+            ChatMessage(
+                id=None,
+                speaker="self",
+                text=(
+                    "中午在食堂二楼窗口排队买到了最后两块糖醋小排，刚才顺便把导师发来的现代文学论文参考书单"
+                    "全在馆藏系统核对借齐登记完了；妈妈还顺嘴提了老街书店涨租和爸爸闪了腰的事"
+                ),
+                at=t_now - timedelta(hours=2, minutes=30),
+            )
+        )
+        store.add_message(
+            ChatMessage(
+                id=None,
+                speaker="self",
+                text=(
+                    "今天穿了米白高领毛衣配深灰百褶裙，黑发扎低马尾，现在在图书馆四楼靠窗自习准备现代文学读书报告，"
+                    "右手腕前两天搬书扭了一下还有点隐隐酸痛"
+                ),
+                at=t_now - timedelta(minutes=45),
+            )
+        )
+        store.add_message(ChatMessage(id=None, speaker="user", text="那你专心写着，晚上吃啥", at=t_now - timedelta(minutes=2)))
+
+        wb_compact = engine.render_present_world(t_now, compact_inbound=True, query_hint="晚上吃什么")
+        # >30m ambient inside visible window stays suppressed!
+        assert "糖醋小排" not in wb_compact
+        # Settled shared covered causal event avoids consecutive re-feed!
+        assert "馆藏系统核对借齐" not in wb_compact
+        # Unresolved causal events (today >6h + older arc) preserve 100% full summary & unknown_boundary!
+        assert unresolved_long in wb_compact
+        assert f"客观未知边界：{unresolved_bound}" in wb_compact
+        assert older_arc_sum in wb_compact
+        assert f"客观未知边界：{older_arc_bound}" in wb_compact
+        # Embodied: voiced non-default appearance collapses to 此刻体感; location/activity/friction preserved with marker!
+        assert "米白高领毛衣配深灰百褶裙" not in wb_compact
+        assert "此刻体感：午后稍微有点倦但能专注" in wb_compact
+        assert "华东师大闵行校区图书馆四楼" in wb_compact
+        assert "在图书馆四楼靠窗自习准备现代文学读书报告（刚才聊过，现场未变）" in wb_compact
+        assert "右手腕前两天搬书扭了一下还有点隐隐酸痛（刚才聊过，现场未变）" in wb_compact
+
+        # User probes voiced ambient / settled causal / outfit -> all restore cleanly!
+        wb_probe = engine.render_present_world(
+            t_now,
+            compact_inbound=True,
+            query_hint="糖醋小排好吃吗，馆藏系统借齐多少本，米白高领毛衣冷不冷",
+        )
+        assert "糖醋小排" in wb_probe
+        assert "馆藏系统核对借齐" in wb_probe
+        assert "外观与体感：穿米白高领毛衣配深灰百褶裙" in wb_probe
+
+        # Sleep reset boundary lifts pre-sleep voiced dedup cleanly without moving anchor!
+        store.save_kv("last_sleep_reset_at", (t_now - timedelta(minutes=10)).isoformat(), at=t_now)
+        wb_after_sleep = engine.render_present_world(t_now, compact_inbound=True, query_hint="早上好呀")
+        assert "糖醋小排" in wb_after_sleep
+        assert "馆藏系统核对借齐" in wb_after_sleep
+        assert "穿米白高领毛衣配深灰百褶裙" in wb_after_sleep
+
+        # Restore morning sleep_reset, then advance native_history_anchor_id past old chat messages -> dedup lifts naturally!
+        store.save_kv("last_sleep_reset_at", datetime(2026, 12, 1, 8, 0, tzinfo=SHANGHAI_TZ).isoformat(), at=t0)
+        new_u = store.add_message(ChatMessage(id=None, speaker="user", text="下课了没", at=t_now - timedelta(minutes=1)))
+        store.save_kv("native_history_anchor_id", new_u, at=t_now)
+        wb_scrolled = engine.render_present_world(t_now, compact_inbound=True, query_hint="下课了没")
+        assert "糖醋小排" in wb_scrolled
+        assert "馆藏系统核对借齐" in wb_scrolled
+        assert "穿米白高领毛衣配深灰百褶裙" in wb_scrolled
+        assert "（刚才聊过，现场未变）" not in wb_scrolled
+    finally:
+        store.close()
+
 
 

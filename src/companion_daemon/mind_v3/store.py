@@ -942,3 +942,126 @@ class MindV3Store:
                 return ""
             return text
         return str(raw or "").strip()
+
+
+def deferred_sensory_msg_ids(store: Any) -> set[int]:
+    """Return message IDs currently sitting unread in the physical phone notification tray."""
+    try:
+        raw = store.load_kv("pending_sensory_inbox")
+    except Exception:
+        return set()
+    if not isinstance(raw, list):
+        return set()
+    out: set[int] = set()
+    for item in raw:
+        if isinstance(item, dict) and item.get("id") is not None:
+            try:
+                out.add(int(item["id"]))
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+def latest_sleep_reset_at(store: Any) -> datetime | None:
+    """Return the latest physical sleep-wake boundary across kv_state and world_meta."""
+    cands: list[datetime] = []
+    s1 = to_shanghai(store.load_kv("last_sleep_reset_at"))
+    if s1 is not None:
+        cands.append(s1)
+    world_meta = store.load_kv("world_meta")
+    if isinstance(world_meta, dict):
+        s2 = to_shanghai(world_meta.get("last_woke_up_at"))
+        if s2 is not None:
+            cands.append(s2)
+    return max(cands) if cands else None
+
+
+def select_native_history_messages(
+    store: Any,
+    *,
+    now_cst: datetime,
+    is_inbound: bool,
+    persist_anchor: bool = False,
+) -> tuple[list[ChatMessage], set[int]]:
+    """Align visible chat window strictly with `native_history_anchor_id`."""
+    deferred_ids = set() if is_inbound else deferred_sensory_msg_ids(store)
+    if hasattr(store, "messages_from_id"):
+        anchor_id = int(store.load_kv("native_history_anchor_id", 0) or 0)
+        recent = store.messages_from_id(anchor_id, limit=49) if anchor_id > 0 else []
+        if anchor_id <= 0 or not recent or len(recent) > 40:
+            # Cold-start existing DB, >40-row epoch rollover, or >48-msg backlog:
+            # ALWAYS snap to the TRUE LIVE TAIL (never head-capped ASC rows 1..48!).
+            tail = store.recent_messages(limit=48)
+            first_protected_idx = len(tail)
+            idx = len(tail) - 1
+            while idx >= 0 and tail[idx].speaker == "user":
+                first_protected_idx = idx
+                idx -= 1
+            if deferred_ids:
+                for i, m in enumerate(tail):
+                    if m.id is not None and m.id in deferred_ids:
+                        first_protected_idx = min(first_protected_idx, i)
+                        break
+            slice_start = max(0, min(len(tail) - 20, first_protected_idx))
+            # Never split an adjacent <=3m same-speaker user burst at slice_start
+            while (
+                slice_start > 0
+                and tail[slice_start].speaker == "user"
+                and tail[slice_start - 1].speaker == "user"
+                and abs((tail[slice_start].at - tail[slice_start - 1].at).total_seconds()) <= 180.0
+            ):
+                slice_start -= 1
+            # Snap forward to a clean `user` turn boundary when strictly before protected messages
+            if slice_start < first_protected_idx and tail[slice_start].speaker != "user":
+                cand = slice_start
+                while cand < first_protected_idx and tail[cand].speaker != "user":
+                    cand += 1
+                if cand < first_protected_idx:
+                    slice_start = cand
+            recent = tail[slice_start:]
+            if persist_anchor and recent and recent[0].id is not None:
+                new_anchor = int(recent[0].id)
+                if new_anchor != anchor_id:
+                    store.save_kv("native_history_anchor_id", new_anchor, at=now_cst)
+    else:
+        recent = store.recent_messages(limit=24)
+    visible = [
+        m
+        for m in recent
+        if not (m.recalled and not m.seen_before_recall)
+        and (m.text or "").strip()
+        and not (m.id is not None and m.id in deferred_ids)
+    ]
+    return visible, deferred_ids
+
+
+def select_visible_chat_messages(
+    store: Any,
+    *,
+    now_cst: datetime,
+    is_inbound: bool = True,
+    allow_unanchored_self: bool = False,
+) -> list[ChatMessage]:
+    """Return text/voice messages aligned with the visible chat window post-sleep_reset."""
+    raw_visible, _ = select_native_history_messages(
+        store,
+        now_cst=now_cst,
+        is_inbound=is_inbound,
+        persist_anchor=False,
+    )
+    first_vis_user = next((i for i, m in enumerate(raw_visible) if m.speaker == "user"), None)
+    if first_vis_user is not None:
+        aligned = raw_visible[first_vis_user:]
+    elif allow_unanchored_self and not (hasattr(store, "has_user_message") and store.has_user_message()):
+        aligned = raw_visible
+    else:
+        aligned = []
+    sleep_reset = latest_sleep_reset_at(store)
+    out: list[ChatMessage] = []
+    for m in aligned:
+        if getattr(m, "modality", "text") not in {"text", "voice"}:
+            continue
+        m_at = to_shanghai(getattr(m, "at", None))
+        if m_at is None or (m_at <= now_cst and (sleep_reset is None or m_at >= sleep_reset)):
+            out.append(m)
+    return out

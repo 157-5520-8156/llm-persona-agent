@@ -27,7 +27,12 @@ from .config import MindV3Config
 from .external_feeds import ExternalFeedsClient
 from .living_lexicon import record_living_lexicon_entry
 from .llm_client import UnifiedLLMClient
-from .memory_river import _soft_hazy_clip
+from .memory_river import (
+    _prehistory_content_bigrams,
+    _soft_hazy_clip,
+    asymmetric_content_covered,
+    strip_prompt_line_tags,
+)
 from .models import (
     SHANGHAI_TZ,
     EmbodiedState,
@@ -38,11 +43,20 @@ from .models import (
     normalize_location_kind,
     to_shanghai,
 )
-from .store import MindV3Store
+from .store import MindV3Store, select_visible_chat_messages
 
 _LOG = logging.getLogger(__name__)
 
 _WEEKDAYS_ZH = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+_AMBIENT_STOP_BI = frozenset(
+    {
+        "今天", "明天", "昨天", "现在", "刚才", "刚刚", "一下", "一点", "一个", "一些",
+        "觉得", "有点", "然后", "其实", "已经", "还是", "应该", "就是", "不是", "没有",
+        "这么", "那么", "这个", "那个", "所以", "但是", "不过", "虽然", "因为", "如果",
+        "或者", "而且", "可以", "可能", "大概", "感觉", "时候", "东西", "自己", "什么",
+        "怎么", "这样", "那样", "比较", "挺好", "还好", "确实", "真的", "准备", "打算",
+    }
+)
 
 # Core named NPCs seeded once when the store has no NPCs yet — 100% canonical from 20y autobiographical atlas.
 # Parents are NEVER hidden; roommate 周祺 is NEVER mislabeled as "(stranger)".
@@ -2355,7 +2369,92 @@ class WorldEngine:
             "穿干净舒服的日常卫衣",
             "穿干净舒服的日常卫衣，自然黑色中长发松松披着或扎低马尾",
         }
+        def _query_probes_text(text: str) -> bool:
+            q = (query_hint or "").strip()
+            t = (text or "").strip()
+            if len(q) < 2 or len(t) < 2:
+                return False
+            q_cbi = _prehistory_content_bigrams(q)
+            t_cbi = _prehistory_content_bigrams(t)
+            return bool(q_cbi and t_cbi and len(q_cbi & t_cbi) >= 2)
+
+        recent_self_turns: list[tuple[str, set[str], set[str]]] = []
+        visible_self_all_clean: list[str] = []
+        visible_self_all_cbi: set[str] = set()
+        if compact_inbound and (
+            hasattr(self.store, "recent_messages") or hasattr(self.store, "messages_from_id")
+        ):
+            visible_msgs = select_visible_chat_messages(
+                self.store,
+                now_cst=local,
+                is_inbound=True,
+                allow_unanchored_self=True,
+            )
+            cur_turn_at: datetime | None = None
+            cur_parts: list[str] = []
+            cur_stop_bi: set[str] = set()
+            cur_cbi: set[str] = set()
+            for m in visible_msgs:
+                if getattr(m, "speaker", "") != "self":
+                    continue
+                raw_txt = str(getattr(m, "text", "") or "").strip()
+                if not raw_txt:
+                    continue
+                clean_txt = strip_prompt_line_tags(raw_txt)
+                m_chars = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", raw_txt)
+                if len(m_chars) < 2:
+                    continue
+                m_stop_bi = {
+                    m_chars[i : i + 2]
+                    for i in range(len(m_chars) - 1)
+                    if m_chars[i : i + 2] not in _AMBIENT_STOP_BI
+                }
+                m_cbi = _prehistory_content_bigrams(clean_txt)
+                if not m_stop_bi and not m_cbi:
+                    continue
+                if clean_txt:
+                    visible_self_all_clean.append(clean_txt)
+                visible_self_all_cbi.update(m_cbi)
+                m_at = to_shanghai(getattr(m, "at", None))
+                if (
+                    cur_turn_at is not None
+                    and m_at is not None
+                    and abs((m_at - cur_turn_at).total_seconds()) <= 120
+                ):
+                    if clean_txt:
+                        cur_parts.append(clean_txt)
+                    cur_stop_bi.update(m_stop_bi)
+                    cur_cbi.update(m_cbi)
+                else:
+                    if cur_stop_bi or cur_cbi:
+                        recent_self_turns.append((" ".join(cur_parts), cur_stop_bi, cur_cbi))
+                    cur_turn_at = m_at
+                    cur_parts = [clean_txt] if clean_txt else []
+                    cur_stop_bi = set(m_stop_bi)
+                    cur_cbi = set(m_cbi)
+            if cur_stop_bi or cur_cbi:
+                recent_self_turns.append((" ".join(cur_parts), cur_stop_bi, cur_cbi))
+
+        def _embodied_field_voiced(field_text: str) -> bool:
+            if not compact_inbound or not recent_self_turns:
+                return False
+            clean = strip_prompt_line_tags(field_text)
+            if len(clean) < 4 or _query_probes_text(clean):
+                return False
+            cand_bi = _prehistory_content_bigrams(clean)
+            if len(cand_bi) < 2:
+                return False
+            min_sh = min(6, max(2, (len(cand_bi) * 2) // 3))
+            return asymmetric_content_covered(
+                clean,
+                visible_self_all_cbi,
+                visible_self_all_clean,
+                min_shared=min_sh,
+            )
+
         is_default_appearance = (e.appearance or "").strip() in _DEFAULT_APPEARANCE_STRS
+        appearance_voiced = (not is_default_appearance) and _embodied_field_voiced(e.appearance)
+        compact_omit_appearance = compact_inbound and (is_default_appearance or appearance_voiced)
         somatic_suffix = f"；{somatic_note}" if somatic_note else ""
         weather_display = _render_sensory_weather(e.weather) if compact_inbound else e.weather
         if is_stale_scene and e.updated_at is not None:
@@ -2368,7 +2467,7 @@ class WorldEngine:
                 f"请按此刻 {local.strftime('%H:%M')}（{wday}·{daypart}）的真实大学日常自然衔接，切勿把几小时前的旧地点说成正在发生）"
             )
             env_line = weather_display
-            if compact_inbound and is_default_appearance:
+            if compact_omit_appearance:
                 appearance_row = (
                     f"此刻状态：{status_clause}{somatic_suffix}"
                     if somatic_suffix
@@ -2377,11 +2476,13 @@ class WorldEngine:
             else:
                 appearance_row = f"外观与体感：{e.appearance}{somatic_suffix}（{status_clause}）"
         else:
+            act_voiced = bool((e.current_activity or "").strip()) and _embodied_field_voiced(e.current_activity)
+            act_suffix = "（刚才聊过，现场未变）" if act_voiced else ""
             loc_str = (e.location or "").strip()
             loc_act_line = (
-                f"地点与活动：{loc_str}｜{e.current_activity}"
+                f"地点与活动：{loc_str}｜{e.current_activity}{act_suffix}"
                 if loc_str
-                else f"此刻活动：{e.current_activity}"
+                else f"此刻活动：{e.current_activity}{act_suffix}"
             )
             env_line = f"{weather_display}；{e.co_presence}" if e.co_presence else weather_display
             feel_text = (e.physical_feel or "").strip()
@@ -2390,7 +2491,7 @@ class WorldEngine:
                     feel_text = somatic_note
                 else:
                     feel_text = f"{feel_text}；{somatic_note}"
-            if compact_inbound and is_default_appearance:
+            if compact_omit_appearance:
                 appearance_row = f"此刻体感：{feel_text}（{status_clause}）"
             else:
                 appearance_row = f"外观与体感：{e.appearance}；{feel_text}（{status_clause}）"
@@ -2405,7 +2506,8 @@ class WorldEngine:
             appearance_row,
         ]
         if e.physical_friction and not is_stale_scene:
-            lines.append(f"当下现实限制：{e.physical_friction}")
+            fric_suffix = "（刚才聊过，现场未变）" if _embodied_field_voiced(e.physical_friction) else ""
+            lines.append(f"当下现实限制：{e.physical_friction}{fric_suffix}")
 
         cues = self.special_date_cues(local)
         if cues:
@@ -2467,113 +2569,79 @@ class WorldEngine:
                     continue
                 latest_sol_by_event[eid] = _soft_hazy_clip(raw_note, max_chars=75)
 
-        def _query_probes_event(ev_obj: WorldEvent) -> bool:
-            q = (query_hint or "").strip()
-            if len(q) < 2:
+        def _ambient_already_voiced(ev_obj: WorldEvent) -> bool:
+            if not recent_self_turns:
                 return False
-            q_chars = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", q)
-            s_chars = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", f"{ev_obj.summary} {ev_obj.unknown_boundary}")
-            if len(q_chars) < 2 or len(s_chars) < 2:
+            raw_sum = str(ev_obj.summary or "")
+            s_chars = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", raw_sum)
+            if len(s_chars) < 6:
                 return False
-            q_bi = {q_chars[i : i + 2] for i in range(len(q_chars) - 1)}
-            s_bi = {s_chars[i : i + 2] for i in range(len(s_chars) - 1)}
-            return len(q_bi & s_bi) >= 2
+            ev_bi = {
+                s_chars[i : i + 2]
+                for i in range(len(s_chars) - 1)
+                if s_chars[i : i + 2] not in _AMBIENT_STOP_BI
+            }
+            if not ev_bi:
+                return False
+            clauses = [
+                re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", part)
+                for part in re.split(r"[。！？；，,、—\-]+", raw_sum)
+            ]
+            clause_bis = [
+                {
+                    c[i : i + 2]
+                    for i in range(len(c) - 1)
+                    if c[i : i + 2] not in _AMBIENT_STOP_BI
+                }
+                for c in clauses
+                if len(c) >= 6
+            ]
+            for _turn_clean, turn_stop_bi, _turn_cbi in recent_self_turns:
+                shared = len(ev_bi & turn_stop_bi)
+                if shared >= 6:
+                    return True
+                if shared >= 5 and (shared / len(ev_bi)) >= 0.40:
+                    return True
+                for c_bi in clause_bis:
+                    if not c_bi:
+                        continue
+                    c_shared = len(c_bi & turn_stop_bi)
+                    if c_shared >= 4 and (c_shared / len(c_bi)) >= 0.45:
+                        return True
+            return False
+
+        def _causal_already_voiced_and_settled(ev_obj: WorldEvent) -> bool:
+            if not compact_inbound or not recent_self_turns:
+                return False
+            if ev_obj.causal_weight != "causal" or str(ev_obj.event_id or "").startswith("we:ix:"):
+                return False
+            # IRON REDLINE: NEVER suppress unresolved causal events (non-empty `unknown_boundary`)
+            # or events not yet shared & thoroughly covered in the visible chat window!
+            if (ev_obj.unknown_boundary or "").strip() or not ev_obj.shared_with_user:
+                return False
+            if _query_probes_text(f"{ev_obj.summary} {ev_obj.unknown_boundary}"):
+                return False
+            if any(
+                asymmetric_content_covered(ev_obj.summary, turn_cbi, (turn_clean,))
+                for turn_clean, _turn_stop_bi, turn_cbi in recent_self_turns
+            ):
+                return True
+            return bool(visible_self_all_cbi) and asymmetric_content_covered(
+                ev_obj.summary,
+                visible_self_all_cbi,
+                visible_self_all_clean,
+            )
 
         ambient_bg_events: list[WorldEvent] = []
         probed_or_ix_ambient: list[WorldEvent] = []
         if compact_inbound:
-            # Single-point projection for non-causal ambient traces: if Celia ALREADY voiced a
-            # routine ambient event in visible recent chat (<=30 min), don't echo it verbatim again
-            # in `今日日常足迹：` (NEVER hides `causal` events or anything probed by `query_hint`!).
-            _AMBIENT_STOP_BI = frozenset(
-                {
-                    "今天", "明天", "昨天", "现在", "刚才", "刚刚", "一下", "一点", "一个", "一些",
-                    "觉得", "有点", "然后", "其实", "已经", "还是", "应该", "就是", "不是", "没有",
-                    "这么", "那么", "这个", "那个", "所以", "但是", "不过", "虽然", "因为", "如果",
-                    "或者", "而且", "可以", "可能", "大概", "感觉", "时候", "东西", "自己", "什么",
-                    "怎么", "这样", "那样", "比较", "挺好", "还好", "确实", "真的", "准备", "打算",
-                }
-            )
-            recent_self_turns: list[set[str]] = []
-            if hasattr(self.store, "recent_messages"):
-                cur_turn_at: datetime | None = None
-                cur_turn_bi: set[str] = set()
-                for m in self.store.recent_messages(limit=24):
-                    if getattr(m, "speaker", "") != "self":
-                        continue
-                    if getattr(m, "recalled", False) and not getattr(m, "seen_before_recall", False):
-                        continue
-                    m_at = to_shanghai(getattr(m, "at", None))
-                    if m_at is not None and not (0.0 <= (local - m_at).total_seconds() <= 1800.0):
-                        continue
-                    m_chars = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", str(getattr(m, "text", "") or ""))
-                    if len(m_chars) < 2:
-                        continue
-                    m_bi = {
-                        m_chars[i : i + 2]
-                        for i in range(len(m_chars) - 1)
-                        if m_chars[i : i + 2] not in _AMBIENT_STOP_BI
-                    }
-                    if not m_bi:
-                        continue
-                    if (
-                        cur_turn_at is not None
-                        and m_at is not None
-                        and abs((m_at - cur_turn_at).total_seconds()) <= 120.0
-                    ):
-                        cur_turn_bi.update(m_bi)
-                    else:
-                        if cur_turn_bi:
-                            recent_self_turns.append(cur_turn_bi)
-                        cur_turn_at = m_at
-                        cur_turn_bi = set(m_bi)
-                if cur_turn_bi:
-                    recent_self_turns.append(cur_turn_bi)
-
-            def _ambient_already_voiced(ev_obj: WorldEvent) -> bool:
-                if not recent_self_turns:
-                    return False
-                raw_sum = str(ev_obj.summary or "")
-                s_chars = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", raw_sum)
-                if len(s_chars) < 6:
-                    return False
-                ev_bi = {
-                    s_chars[i : i + 2]
-                    for i in range(len(s_chars) - 1)
-                    if s_chars[i : i + 2] not in _AMBIENT_STOP_BI
-                }
-                if not ev_bi:
-                    return False
-                clauses = [
-                    re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", part)
-                    for part in re.split(r"[。！？；，,、—\-]+", raw_sum)
-                ]
-                clause_bis = [
-                    {
-                        c[i : i + 2]
-                        for i in range(len(c) - 1)
-                        if c[i : i + 2] not in _AMBIENT_STOP_BI
-                    }
-                    for c in clauses
-                    if len(c) >= 6
-                ]
-                for turn_bi in recent_self_turns:
-                    shared = len(ev_bi & turn_bi)
-                    if shared >= 6:
-                        return True
-                    if shared >= 5 and (shared / len(ev_bi)) >= 0.40:
-                        return True
-                    for c_bi in clause_bis:
-                        if not c_bi:
-                            continue
-                        c_shared = len(c_bi & turn_bi)
-                        if c_shared >= 4 and (c_shared / len(c_bi)) >= 0.45:
-                            return True
-                return False
-
+            # Single-point projection aligned with visible chat window (post-sleep_reset &
+            # `native_history_anchor_id`, ZERO fixed 30m cutoff): suppress already-voiced routine
+            # ambient traces (and settled shared causal arcs thoroughly covered in visible chat),
+            # while ALWAYS surfacing anything probed by `query_hint` and NEVER hiding open causal arcs!
             for ev in ambient_pool:
                 is_ix = str(ev.event_id or "").startswith("we:ix:")
-                if is_ix or _query_probes_event(ev):
+                if is_ix or _query_probes_text(f"{ev.summary} {ev.unknown_boundary}"):
                     probed_or_ix_ambient.append(ev)
                 elif (
                     ev.occurred_at.astimezone(SHANGHAI_TZ).date() == local.date()
@@ -2590,6 +2658,9 @@ class WorldEngine:
             ][-2:]
             probed_or_ix_ambient = today_ambient
 
+        active_causal_pool = [
+            ev for ev in causal_pool if not _causal_already_voiced_and_settled(ev)
+        ]
         today_event_ids = {
             ev.event_id
             for ev in [*causal_pool, *probed_or_ix_ambient, *ambient_bg_events]
@@ -2608,7 +2679,7 @@ class WorldEngine:
         rendered_arc_ids = {arc.event_id for arc in older_open_arcs}
         events = sorted(
             [
-                *[ev for ev in causal_pool if ev.event_id not in rendered_arc_ids],
+                *[ev for ev in active_causal_pool if ev.event_id not in rendered_arc_ids],
                 *[ev for ev in probed_or_ix_ambient if ev.event_id not in rendered_arc_ids],
             ],
             key=lambda ev: ev.occurred_at,
@@ -2618,12 +2689,9 @@ class WorldEngine:
             for arc in older_open_arcs:
                 st = arc.occurred_at.astimezone(SHANGHAI_TZ).strftime("%m-%d %H:%M")
                 arc_tag = "【已聊过】" if arc.shared_with_user else f"【私下发生·尚未向{cp}提过】"
-                cap_len = 56 if arc.shared_with_user else (78 if compact_inbound else 120)
-                arc_sum = arc.summary[:cap_len] + ("…" if len(arc.summary) > cap_len else "")
-                lines.append(f"- [{st}]{arc_tag} {arc_sum}")
-                if arc.unknown_boundary and not arc.shared_with_user and not compact_inbound:
-                    arc_unk = arc.unknown_boundary[:70] + ("…" if len(arc.unknown_boundary) > 70 else "")
-                    lines.append(f"  （客观未知边界：{arc_unk}）")
+                lines.append(f"- [{st}]{arc_tag} {arc.summary}")
+                if (arc.unknown_boundary or "").strip():
+                    lines.append(f"  （客观未知边界：{arc.unknown_boundary}）")
                 arc_sol = latest_sol_by_event.get(str(arc.event_id or "").strip())
                 if arc_sol:
                     lines.append(f"  （当时心里记着：{arc_sol}）")
@@ -2642,8 +2710,7 @@ class WorldEngine:
                 lines.append("\n今天早些时候的事（已结束）：")
             else:
                 lines.append("\n今天与近期真实发生的事：")
-            ev_total = len(events)
-            for idx, ev in enumerate(events):
+            for ev in events:
                 ev_cst = ev.occurred_at.astimezone(SHANGHAI_TZ)
                 ev_age_m = max(0.0, (local - ev_cst).total_seconds() / 60.0)
                 if ev_age_m >= 60.0:
@@ -2659,29 +2726,14 @@ class WorldEngine:
                     tag = "【已聊过】"
                 else:
                     tag = f"【私下发生·尚未向{cp}提过】"
-                is_recent_two = idx >= ev_total - 2
-                if ev.shared_with_user and not is_ix:
-                    ev_sum = ev.summary if len(ev.summary) <= 56 else (ev.summary[:55] + "…")
-                    lines.append(f"- [{st}]{tag} {ev_sum}")
-                    if ev.unknown_boundary and not compact_inbound:
-                        unk = ev.unknown_boundary if len(ev.unknown_boundary) <= 64 else (ev.unknown_boundary[:63] + "…")
-                        lines.append(f"  （客观未知边界：{unk}）")
-                else:
-                    is_fresh_causal = ev.causal_weight == "causal" and ev_age_m <= 360.0
-                    cap_ev = (145 if is_fresh_causal else 84) if compact_inbound else 100
-                    ev_sum = (
-                        ev.summary
-                        if (not compact_inbound and is_recent_two) or len(ev.summary) <= cap_ev
-                        else (ev.summary[: cap_ev - 1] + "…")
-                    )
-                    lines.append(f"- [{st}]{tag} {ev_sum}")
-                    if ev.unknown_boundary and (not compact_inbound or is_fresh_causal):
-                        unk = (
-                            ev.unknown_boundary
-                            if (not compact_inbound and is_recent_two) or len(ev.unknown_boundary) <= 64
-                            else (ev.unknown_boundary[:63] + "…")
-                        )
-                        lines.append(f"  （客观未知边界：{unk}）")
+                ev_sum = (
+                    ev.summary
+                    if (ev.causal_weight == "causal" or is_ix or not compact_inbound)
+                    else _soft_hazy_clip(ev.summary, max_chars=140)
+                )
+                lines.append(f"- [{st}]{tag} {ev_sum}")
+                if (ev.unknown_boundary or "").strip():
+                    lines.append(f"  （客观未知边界：{ev.unknown_boundary}）")
                 ev_sol = latest_sol_by_event.get(str(ev.event_id or "").strip())
                 if ev_sol:
                     lines.append(f"  （当时心里记着：{ev_sol}）")
