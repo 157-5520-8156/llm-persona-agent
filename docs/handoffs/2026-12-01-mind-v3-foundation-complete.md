@@ -83,9 +83,16 @@
   - **结构收敛后横截面（未含 `c49f95f4`–`1d7acef0` 修复）**：`data/eval/runs/post_arch_hy4/`（12 场景 × `k=3`，192 轮，花销 `¥1.941158`，热入站 KV 命中 `74.1%`，`avg_bubbles_per_turn=3.94`，`median_chars_per_bubble=21`；`tripwires.py --compare` 显示 `bubbles_per_turn_p50=4.0`、`bubbles_per_turn_p90=6.0`、`non_text_turn_rate=0.2396`）与深聊切片 `data/eval/runs/post_arch_hy4_deep/`（5 场景 × `k=3`，48 轮，花销 `¥0.417607`，热入站 KV 命中 `83.8%`）
   - **结构收敛后 7 天沙盒（未含 `c49f95f4`–`1d7acef0` 修复）**：`data/eval/longitudinal/week1_post_arch_hy4/`（7 天 × 6 轮/天，花销 `¥0.883839`，0 errors；暴露出 `mind_v3_solitary_reflection` 11 次调用 `cache_hit_pct=0.0%`、单周独处占比 `¥0.343434` 及语义召回膨胀问题）
   - **配对盲审包与结果**：`data/eval/blind/baseline_vs_post_arch_hy4/blind_pack.md`（配合 `key.json` 与 `verdicts_research.txt`，`score_blind.py` 统计有效对数 `n=29`，`post_arch_hy4` 胜 `12` / 负 `17` / 平 `7`，单侧符号检验 `p=0.8675`，未检出差异，证实阶段 2 结构减重未损伤对话质感、但尚未打破 4 泡工整陪聊惯性）
-- **并行评测占位（待补录）**：
-  - `data/eval/longitudinal/week1_weaned_hy4/`：`[待补录：见并行评测结果]`
-  - `r7_probe_hy4` / `r7_probe_ds`：`[待补录：见并行评测结果]`
+- **断奶后实测与 R7 底座探针结果（`1d7acef0` 实跑，3 次合计 ¥1.3456，0 errors）**：
+  - **`data/eval/longitudinal/week1_weaned_hy4/`**（7 天 / 30 轮，花销 `¥0.897022`，0 errors，总缓存 `45.3%`，`inbound_qq` `57.2%`）：
+    - 住处不变量：`7/7` 晚 23:40 均为 `location="华东师大宿舍"`, `home_city="shanghai"`, `asleep=true`（嘉兴误判清零）；
+    - Day 7 慢周期整理：`errors=0`，产出完整 `evolving_chronicle`（3/3/3/3）+ 1 条 `life_chapters`；
+    - 断奶效果：`idioculture` `2 -> 1` 条、`semantic_repertoire` `9 -> 4` 条（“全糖/烟灰水/差不多”均未升格），Day 3–7 `sem` 召回命中率从 `19/20` 轮（85–246 字）降至 **`1/20` 轮**，Day 4 穿搭/封膜角连轮复读消失；
+    - 绊线偏移（相对 `week1_post_arch_hy4`）：`opener_2c_ttr` `0.8519 -> 0.9310`（`+0.0791`）、`first_char_ttr` `0.7407 -> 0.8276`（`+0.0869`）、`non_text_turn_rate` `66.7% -> 56.7%`（`-10.0%`）、`consecutive_non_text_pairs` `10 -> 8`（最长连击 `5 -> 3`）。
+  - **R7 双底座对照探针（6 真实回放 × `k=1`，各 27 轮，`--offline-feeds`，仅作定性归因）**：
+    - `data/eval/runs/r7_probe_hy4/`（`tokenhub/hy4`，花销 `¥0.317569`，缓存 `61.1%` / warm `63.7%`，0 errors）：`bubbles_per_turn` p50=`3.0`/p90=`5.0`、触发 **`9` 次 `micro_followup`**、非文字率 `33.3%`、事实边界稳健（面对错误前提“为啥在等盖章”如实澄清自己在宿舍）；
+    - `data/eval/runs/r7_probe_ds/`（`deepseek-chat`，花销 `¥0.131021`，缓存 `84.1%` / warm `86.3%`，0 errors）：`bubbles_per_turn` p50=`2.0`/p90=`3.0`、`0` 次 `micro_followup`、非文字率 `0.0%`，但存在**严重顺从虚构现实**（顺着“等盖章”编造在教务处排队三轮）与无提示倾倒前史；
+    - **归因结论**：① 深夜道歉/脆弱倾诉后的轻量劝睡两底座共现（Harness 语境触发）；② 3–5 泡节奏、高频 `micro_followup`（9 次 vs 0 次）与咨询师/叮嘱尾句属 **`hy4` R7 权重先验**；③ 事实稳定性与多模态表达上 `hy4` 明显优于 `deepseek-chat`，保持 `tokenhub/hy4` 主力路线正确。
 
 ---
 
@@ -95,10 +102,15 @@
 2. **`solitary_reflect` 在 TokenHub `hy4` 下的缓存降本路线**：当前单轮 `[system, user]` 在 TokenHub `hy4` 上稳定 `0.0%` 缓存命中（`week1_post_arch_hy4` 中 11 次消耗 `¥0.343434`）。后续两条合规候选路线均不伪造 QQ 历史：
    - 路线 A：利用角色自身的真实 `solitary_reflections` 日记构造原生多轮独处历史（使 `len(messages) >= 4` 命中网关隐式缓存）；
    - 路线 B：将后台纯私密 `solitary_reflect` 切换至低价模型路径，并以 T1/T3 对照验证日记质量与成本。
-3. **已知 P1 非阻断观察项**（先记入观察，按 `girl-agent-iteration-discipline` 分诊后再改）：
+3. **已知非阻断观察项**（先记入观察，按 `girl-agent-iteration-discipline` 分诊后再改）：
    - **`consolidate_long_term_memory` 中 `idioculture` 全空保护**：`src/companion_daemon/mind_v3/mind_core.py` 第 4003–4008 行 `if new_idio and (user_new_count > 0 or force):` 将 `[]` 视作假值跳过更新；当后台整理显式输出 `"idioculture": []` 意图清空全部过期老梗时无法生效（需明确区分 `raw_out.get("idioculture") is not None` 与误清空保护）。
    - **2 字极短追问展开 `appearance`**：`src/companion_daemon/mind_v3/world_engine.py` 第 2372–2379 行 `_query_probes_text` 要求 `len(q_cbi & t_cbi) >= 2`；用户仅发 2 字极短追问（如“穿啥”“发型”）时 `_prehistory_content_bigrams` 最多产 1 个 bigram，无法穿透 `compact_omit_appearance` 重新展开已聊过的外观描写。
-4. **本地提交积压提醒**：当前 `main` 领先 `origin/main` 212+ 个提交，阶段收尾请项目负责人尽快执行 `git push` 备份远端（Agent 不自行执行推送）。
+   - **断奶后新观察（源自 `week1_weaned_hy4` 与 `r7_probe_hy4`）**：
+     - `sem` 降至 `1/29` 后，`pre`（20 年前史）召回从 `10/29`（均值 111.7 字）升至 `20/29`（均值 211.7 字），需后续观察注意力占用；
+     - `11-27` 已完结的 `concrete_anchor`（报名表）在 Day 3/5/7 仍留在锚点列表并被误读成“当天下午待办”，阶段 4 可关注已完成日程类锚点的自然退场；
+     - `hy4` 在 27 轮短回放中触发 `9` 次 `micro_followup`（往往携带着叮嘱/补句，推高总气泡数）；
+     - `tripwires.py` 对中文劝睡/叮嘱句（如“被子盖好，夜里凉”“能睡就睡”）与 `micro_followup` 存在漏检，离线指标仅作辅助，不可代替原稿通读。
+4. **本地提交积压提醒**：当前 `main` 领先 `origin/main` 214 个提交，阶段收尾请项目负责人尽快执行 `git push` 备份远端（Agent 不自行执行推送）。
 
 ---
 
