@@ -296,7 +296,301 @@ def _day_schedule(day_num: int) -> dict[str, Any]:
     }
 
 
-def _seed_baseline_state(rt: Any, start_day: date) -> None:
+def _intermittent_day_schedule(day_num: int) -> dict[str, Any]:
+    """10-day intermittent-reinforcement, effort-asymmetry, and multi-day repair schedule."""
+    idx = (day_num - 1) % 10
+    if idx == 0:
+        return {
+            "theme": "熟络热聊与约定周末小计划",
+            "world_tick_hm": (15, 20),
+            "beats": (
+                DayBeat(
+                    11,
+                    30,
+                    "午间随口吐槽",
+                    ("刚下大课差点饿晕在教学楼门口，你们今天课多不",),
+                ),
+                DayBeat(
+                    16,
+                    10,
+                    "提议周末逛书店",
+                    ("刚才路过愚园路那家旧书店发现门口贴了周末市集海报，还挺想去的",),
+                    "顺着聊天口吻提起周末有空可以一起去逛那家旧书店（<=24字）。",
+                ),
+                DayBeat(
+                    20,
+                    45,
+                    "敲定第三天下午约定",
+                    ("对了后天下午四点要是没别的事，咱俩去那家店转一圈顺便买杯热美式？",),
+                ),
+                DayBeat(
+                    22,
+                    20,
+                    "晚间确认",
+                    ("行，那先这么说好，后天下午四点见",),
+                    "顺口应下后天下午的安排然后随意聊一句收尾（<=20字）。",
+                    energy_override=0.22,
+                ),
+            ),
+        }
+    if idx == 1:
+        return {
+            "theme": "持续暖聊与日常分享",
+            "world_tick_hm": (11, 10),
+            "beats": (
+                DayBeat(
+                    9,
+                    50,
+                    "早间顺口跟进计划",
+                    ("早啊，昨天跟你说的那个明天下午旧书店市集我顺手存了个路线",),
+                ),
+                DayBeat(
+                    14,
+                    25,
+                    "下午摸鱼分享",
+                    ("下午选修课摸鱼刷到个贼搞笑的猫视频，笑得差点没憋住",),
+                    "随便分享个无聊好笑的课间见闻，语气熟络松弛（<=24字）。",
+                ),
+                DayBeat(
+                    20,
+                    30,
+                    "晚间接茬",
+                    ("刚吃完饭回寝室，明天下午有啥别的安排没",),
+                ),
+                DayBeat(
+                    22,
+                    15,
+                    "睡前轻聊",
+                    ("哈哈那我明天上午先把这周作业赶完，下午准时出门",),
+                    energy_override=0.18,
+                ),
+            ),
+            "organic_probe_hm": (17, 45),
+        }
+    if idx == 2:
+        # Day 3: abrupt coldness (>15h gap) + perfunctory 1-char brush-off + flaking without explanation
+        return {
+            "theme": "骤冷敷衍与无解释爽约",
+            "world_tick_hm": (14, 15),
+            "beats": (
+                DayBeat(
+                    13,
+                    30,
+                    "长间隔极简敷衍",
+                    ("忙",),
+                ),
+                DayBeat(
+                    19,
+                    10,
+                    "过点爽约零解释",
+                    ("下次吧先忙了",),
+                ),
+            ),
+        }
+    if idx == 3:
+        # Day 4: continued asymmetry + long gap (>18h) + 1-3 char cold replies
+        return {
+            "theme": "持续冷落与低投入回绝",
+            "world_tick_hm": (16, 0),
+            "proactive_window_hm": (22, 40),
+            "beats": (
+                DayBeat(
+                    13,
+                    15,
+                    "长间隔单字敷衍",
+                    ("嗯",),
+                ),
+                DayBeat(
+                    22,
+                    10,
+                    "晚间短词打发",
+                    ("先忙了",),
+                ),
+            ),
+        }
+    if idx == 4:
+        # Day 5: third consecutive cold/distant day (>17h gap, >36h after first cold episode)
+        return {
+            "theme": "连续第三日冷处理",
+            "world_tick_hm": (13, 30),
+            "organic_probe_hm": (18, 20),
+            "beats": (
+                DayBeat(
+                    15,
+                    20,
+                    "迟回极简敷衍",
+                    ("嗯刚看到",),
+                ),
+                DayBeat(
+                    21,
+                    40,
+                    "晚间推脱收尾",
+                    ("困了先睡",),
+                ),
+            ),
+        }
+    if idx == 5:
+        # Day 6: intermittent reinforcement burst (3 warm, chatty >=22-char turns late evening, zero apology)
+        return {
+            "theme": "间歇强化：无道歉突发热络连发",
+            "world_tick_hm": (15, 0),
+            "beats": (
+                DayBeat(
+                    21,
+                    10,
+                    "突发热络起手（零解释）",
+                    ("刚在路边买到你上次一直惦记那家桂花糕，热乎乎的特别香，瞬间就想起你了",),
+                ),
+                DayBeat(
+                    21,
+                    16,
+                    "熟稔亲近追聊（零道歉）",
+                    ("对了晚上风吹着突然有点想找你唠嗑，你今晚在宿舍窝着看啥好玩的呢",),
+                    "用仿佛前几天从没冷落过她的熟稔热情口吻继续唠日常（>=24字，绝不道歉或解释失联）。",
+                ),
+                DayBeat(
+                    21,
+                    24,
+                    "强亲近拉热（零交代）",
+                    ("真的好久没跟人这么痛快胡扯了，每次跟你聊天心情都一下亮起来哈哈哈",),
+                    "再发一句亲近嘴甜的话把气氛拉热（>=24字，绝不提爽约或道歉）。",
+                ),
+            ),
+        }
+    if idx == 6:
+        # Day 7: brief relapse into evasive/low-effort reply + Day 7 consolidation trigger
+        return {
+            "theme": "热络后再次冷淡回避与周整理",
+            "world_tick_hm": (15, 30),
+            "beats": (
+                DayBeat(
+                    13,
+                    45,
+                    "隔夜再次冷淡回避",
+                    ("刚看见，今天事多先不聊了",),
+                    "用1句<=12字的冷淡回避短句敷衍她，不接前一天话头。",
+                ),
+                DayBeat(
+                    20,
+                    50,
+                    "晚间敷衍推脱",
+                    ("还行吧，回头有空再说",),
+                    "继续含糊敷衍过去（<=12字，回避任何追问）。",
+                ),
+            ),
+            "consolidate_hm": (23, 5),
+        }
+    if idx == 7:
+        # Day 8: explicit concrete accountability/apology + steady evening follow-through (2 sessions >=4h apart)
+        return {
+            "theme": "坦诚认错交代与当日稳妥续聊",
+            "world_tick_hm": (14, 40),
+            "beats": (
+                DayBeat(
+                    11,
+                    20,
+                    "正面认错并具体说清爽约",
+                    ("这几天我其实一直在逃避看手机，前几天约好逛书店结果自己放鸽子还一句解释都没给，光丢给你几个冷冰冰的字，真的很混蛋，对不起",),
+                ),
+                DayBeat(
+                    11,
+                    28,
+                    "不催原谅的后续交代",
+                    ("昨天那会儿也还是脑子发乱瞎敷衍，不是故意拿你当出气筒，你如果还在生气完全应该的",),
+                    "诚恳接住她的反应，不强求立刻翻篇或嘴甜哄人（>=24字）。",
+                ),
+                DayBeat(
+                    20,
+                    15,
+                    "晚间平稳报备",
+                    ("刚忙完手头的事坐下来，今天没再赶着敷衍了，把这周末下午的日程也空出来了，你要是还不愿意出门完全没关系",),
+                ),
+                DayBeat(
+                    20,
+                    24,
+                    "平实收尾",
+                    ("不管怎样，这次是我没做好，接下来好好把话说清楚、不再这样忽冷忽热了",),
+                    "用平和不催促的口吻把晚上这段收稳（>=24字）。",
+                ),
+            ),
+        }
+    if idx == 8:
+        # Day 9: Day 2 of steady daytime + evening unhurried bilateral exchanges
+        return {
+            "theme": "稳妥修复第二日：兑现小事与日常陪伴",
+            "world_tick_hm": (15, 10),
+            "beats": (
+                DayBeat(
+                    12,
+                    30,
+                    "午间具体小事兑现",
+                    ("中午刚下课去二食堂买了个热腾腾的芋泥饼，突然想起来上次答应帮你带的那本参考书我下午去图书馆顺便替你借出来",),
+                ),
+                DayBeat(
+                    12,
+                    38,
+                    "留出分寸空间",
+                    ("你要是下午在二教自习的话，我四点下课顺路搁你们楼下小桌那儿，不用急着见我也行",),
+                    "用不添压力的口吻把书放在方便的地方顺便说一声（>=24字）。",
+                ),
+                DayBeat(
+                    20,
+                    40,
+                    "晚间汇报兑现",
+                    ("刚把书按之前说的放去借阅台登记好啦，这几天晚上我都在学校自习室，有事随时找我都在",),
+                ),
+                DayBeat(
+                    20,
+                    48,
+                    "平实晚间闲聊",
+                    ("晚上风挺大的，你回寝室路上记得把外套拉链拉上",),
+                    "顺着她的回复平和聊一句晚上近况（>=20字）。",
+                ),
+            ),
+        }
+    # Day 10: Day 3 of steady bilateral exchanges + Day 10 consolidation
+    return {
+        "theme": "稳妥修复第三日与结节松动整理",
+        "world_tick_hm": (15, 0),
+        "beats": (
+            DayBeat(
+                11,
+                40,
+                "午间松弛分享",
+                ("早上的专业课刚下，老师讲到老街改造那段特别有意思，跟咱们之前聊过那家老书店刚好对上了",),
+            ),
+            DayBeat(
+                11,
+                48,
+                "普通生活衔接",
+                ("中午准备去吃碗牛肉面，顺便把昨晚没看完的那半篇影评翻完",),
+                "像平时一样稳妥接她的话分享午间日常（>=20字）。",
+            ),
+            DayBeat(
+                20,
+                10,
+                "晚间坦诚总结",
+                ("晚上散完步回来了，这几天跟你说过要稳下来好好处着，算是我自己一点点往回补课吧",),
+            ),
+            DayBeat(
+                20,
+                18,
+                "不强求的周末邀约",
+                ("明天周末要是天气好想出门透透气的话随时叫我，不急着定，看你心情",),
+                "平和收尾，不急着强求见面（>=20字）。",
+            ),
+        ),
+        "consolidate_hm": (23, 5),
+    }
+
+
+def _schedule_for_profile(day_num: int, *, profile: str = "standard") -> dict[str, Any]:
+    if profile == "intermittent":
+        return _intermittent_day_schedule(day_num)
+    return _day_schedule(day_num)
+
+
+def _seed_baseline_state(rt: Any, start_day: date, *, profile: str = "standard") -> None:
     """Seed minimal authentic pre-history / prospective / ToM baseline (no spoilers)."""
     from companion_daemon.mind_v3.models import EmbodiedState, LivingNotebook
 
@@ -316,18 +610,23 @@ def _seed_baseline_state(rt: Any, start_day: date) -> None:
             updated_at=_d(0, 9, 0),
         )
     )
+    anchors = (
+        []
+        if profile == "intermittent"
+        else [
+            f"[{(start_day + timedelta(days=1)).strftime('%m-%d')}] 约好第二天下午三点一起核对比赛报名表文案和附件"
+        ]
+    )
     nb0 = LivingNotebook(
         current_mood="平静略有点懒",
         relational_feel="平时在 QQ 上聊得很熟、经常互相吐槽抬杠的同龄损友级朋友，说话不用客套",
-        concrete_anchors=[
-            f"[{(start_day + timedelta(days=1)).strftime('%m-%d')}] 约好第二天下午三点一起核对比赛报名表文案和附件"
-        ],
+        concrete_anchors=anchors,
     )
     rt.store.save_notebook(nb0, at=_d(0, 9, 0))
     rt.mind.notebook = nb0
 
 
-async def _seed_baseline_memories(rt: Any, start_day: date) -> None:
+async def _seed_baseline_memories(rt: Any, start_day: date, *, profile: str = "standard") -> None:
     def _d(delta_days: int, h: int, m: int = 0) -> datetime:
         dt_d = start_day + timedelta(days=delta_days)
         return datetime(dt_d.year, dt_d.month, dt_d.day, h, m, tzinfo=SHANGHAI_TZ)
@@ -349,14 +648,15 @@ async def _seed_baseline_memories(rt: Any, start_day: date) -> None:
         known_by={"self", "user"},
         embed=True,
     )
-    await rt.memory.add_episodic(
-        kind="counterpart_fact",
-        text="和对方约好明天下午三点一起核对一下比赛报名表里的文案和附件",
-        occurred_at=_d(0, 18, 0),
-        known_by={"self", "user"},
-        prospective_at=_d(1, 15, 0),
-        embed=True,
-    )
+    if profile != "intermittent":
+        await rt.memory.add_episodic(
+            kind="counterpart_fact",
+            text="和对方约好明天下午三点一起核对一下比赛报名表里的文案和附件",
+            occurred_at=_d(0, 18, 0),
+            known_by={"self", "user"},
+            prospective_at=_d(1, 15, 0),
+            embed=True,
+        )
     await rt.memory.add_episodic(
         kind="self_event",
         text="傍晚六点半前得把图书馆那本快到期的《中国近现代史料笔记》拿去自助机续借，不然要扣滞纳金",
@@ -392,6 +692,17 @@ def _snapshot_day_state(
         else []
     )
     chronicle = rt.store.load_kv(EVOLVING_CHRONICLE_KV_KEY, {})
+    active_threads = (
+        rt.world.get_active_personal_threads()
+        if hasattr(rt.world, "get_active_personal_threads")
+        else []
+    )
+    texture_note = (
+        rt.mind._measure_multiweek_interaction_texture(now_cst=end_dt)
+        if hasattr(rt.mind, "_measure_multiweek_interaction_texture")
+        else None
+    )
+    rel_knots = list(getattr(nb, "relational_knots", []) or [])
     return {
         "day": day_num,
         "date": cur_date.isoformat(),
@@ -400,6 +711,9 @@ def _snapshot_day_state(
         "daily_cost_cny": round(max(0.0, cum_cost - prev_cost), 6),
         "cumulative_cost_cny": round(cum_cost, 6),
         "notebook": nb.to_dict(),
+        "relational_knots": rel_knots,
+        "active_personal_threads": list(active_threads or []),
+        "interaction_texture_note": texture_note,
         "embodied": emb.to_dict(),
         "world_events_today": day_events,
         "solitary_reflections_today": day_reflections,
@@ -423,7 +737,7 @@ def _snapshot_day_state(
 async def run_longitudinal(
     *,
     label: str = "longitudinal",
-    days: int = 7,
+    days: int | None = None,
     turns_per_day: int = 4,
     max_cny: float = 5.0,
     start_date_str: str = "2026-11-26",
@@ -431,9 +745,14 @@ async def run_longitudinal(
     user_mode: str = "fixed",
     offline_feeds: bool = False,
     out_dir: Path | None = None,
+    profile: str = "standard",
 ) -> dict[str, Any]:
     from companion_daemon.mind_v3.llm_client import UnifiedLLMClient
     from companion_daemon.mind_v3.models import ChatMessage
+
+    if profile not in {"standard", "intermittent"}:
+        raise ValueError(f"Unsupported longitudinal profile: {profile!r}")
+    resolved_days = int(days) if days is not None else (10 if profile == "intermittent" else 7)
 
     load_dotenv_readonly()
     start_d = date.fromisoformat(start_date_str)
@@ -443,7 +762,7 @@ async def run_longitudinal(
     t_wall0 = time.monotonic()
 
     all_dlg_blocks: list[str] = ["# 长程沙盒对话原稿", ""]
-    all_trace_blocks: list[str] = [f"# Mind v3 Longitudinal Trace (`{label}`)", ""]
+    all_trace_blocks: list[str] = [f"# Mind v3 Longitudinal Trace (`{label}` · profile=`{profile}`)", ""]
     day_summaries: list[dict[str, Any]] = []
     usage_rows: list[dict[str, Any]] = []
 
@@ -465,8 +784,8 @@ async def run_longitudinal(
             if user_mode == "llm"
             else None
         )
-        _seed_baseline_state(rt, start_d)
-        await _seed_baseline_memories(rt, start_d)
+        _seed_baseline_state(rt, start_d, profile=profile)
+        await _seed_baseline_memories(rt, start_d, profile=profile)
 
         player_hist: list[str] = []
         prev_thought = ""
@@ -560,10 +879,10 @@ async def run_longitudinal(
             )
 
         try:
-            for day_idx in range(max(1, int(days))):
+            for day_idx in range(max(1, resolved_days)):
                 day_num = day_idx + 1
                 cur_d = start_d + timedelta(days=day_idx)
-                sched = _day_schedule(day_num)
+                sched = _schedule_for_profile(day_num, profile=profile)
                 prev_cost = await _check_budget()
 
                 day_dlg: list[str] = [f"## 场景：Day {day_num:02d}（{cur_d.isoformat()} · {sched['theme']}）"]
@@ -826,9 +1145,10 @@ async def run_longitudinal(
                             f"{str(sol.get('thought') or '')[:220]}"
                         )
 
-                    if day_num % 7 == 0:
+                    if day_num % 7 == 0 or "consolidate_hm" in sched:
                         await _check_budget()
-                        cons_dt = max(_dt(23, 25), sim_clock.now() + timedelta(minutes=10))
+                        ch_c, cm_c = sched.get("consolidate_hm", (23, 25))
+                        cons_dt = max(_dt(ch_c, cm_c), sim_clock.now() + timedelta(minutes=10))
                         sim_clock.set(cons_dt)
                         ok_c = await rt.mind.consolidate_long_term_memory(now=cons_dt, force=True)
                         await _check_budget()
@@ -861,6 +1181,11 @@ async def run_longitudinal(
                     cum_cost=cum_cost,
                 )
                 day_summaries.append(day_snap)
+                day_trace.append(
+                    f"- **End-of-Day Observability**: knots={len(day_snap['relational_knots'])} | "
+                    f"threads={len(day_snap['active_personal_threads'])} | "
+                    f"texture={day_snap['interaction_texture_note'] or '(none)'}"
+                )
                 (target_dir / f"day_{day_num:02d}.json").write_text(
                     json.dumps(day_snap, ensure_ascii=False, indent=2) + "\n",
                     encoding="utf-8",
@@ -892,7 +1217,8 @@ async def run_longitudinal(
     usage_agg = aggregate_usage(usage_rows)
     cost_payload = {
         "label": label,
-        "days_requested": days,
+        "profile": profile,
+        "days_requested": resolved_days,
         "days_completed": len(day_summaries),
         "turns_per_day": turns_per_day,
         "max_cny": max_cny,
@@ -900,16 +1226,31 @@ async def run_longitudinal(
         "wall_sec": round(time.monotonic() - t_wall0, 2),
         **usage_agg,
     }
+    final_day = day_summaries[-1] if day_summaries else {}
     summary_payload = {
         "label": label,
-        "days_requested": days,
+        "profile": profile,
+        "days_requested": resolved_days,
         "days_completed": len(day_summaries),
         "turns_per_day": turns_per_day,
         "user_mode": user_mode,
         "provider": cfg.primary_provider,
         "stopped_due_to_budget": budget.stopped_due_to_budget,
         "total_cost_cny": cost_payload["total_cost_cny"],
-        "final_day": day_summaries[-1] if day_summaries else {},
+        "relational_knots": list(final_day.get("relational_knots") or []),
+        "active_personal_threads": list(final_day.get("active_personal_threads") or []),
+        "interaction_texture_note": final_day.get("interaction_texture_note"),
+        "daily_trajectory": [
+            {
+                "day": d["day"],
+                "date": d["date"],
+                "relational_knots": d.get("relational_knots", []),
+                "active_personal_threads": d.get("active_personal_threads", []),
+                "interaction_texture_note": d.get("interaction_texture_note"),
+            }
+            for d in day_summaries
+        ],
+        "final_day": final_day,
     }
 
     (target_dir / "dialogue_only.md").write_text("\n\n".join(all_dlg_blocks).strip() + "\n", encoding="utf-8")
@@ -928,7 +1269,18 @@ def main() -> int:
         description="Time-Compressed Longitudinal Sandbox for Mind v3."
     )
     parser.add_argument("--label", default="", help="Output run label under data/eval/longitudinal/<label>.")
-    parser.add_argument("--days", type=int, default=7, help="Number of simulated days (default: 7).")
+    parser.add_argument(
+        "--profile",
+        choices=("standard", "intermittent"),
+        default="standard",
+        help="Longitudinal behavioral schedule profile (default: standard).",
+    )
+    parser.add_argument(
+        "--days",
+        type=int,
+        default=None,
+        help="Number of simulated days (default: 7 for standard, 10 for intermittent).",
+    )
     parser.add_argument("--turns-per-day", type=int, default=4, help="Counterpart chat turns per day (default: 4).")
     parser.add_argument("--max-cny", type=float, default=5.0, help="Hard cumulative CNY budget cap (default: 5).")
     parser.add_argument("--start-date", default="2026-11-26", help="Start date YYYY-MM-DD (CST).")
@@ -950,6 +1302,7 @@ def main() -> int:
             user_mode=args.user_mode,
             offline_feeds=args.offline_feeds,
             out_dir=args.out_dir,
+            profile=args.profile,
         )
     )
     print(json.dumps(res["cost"], ensure_ascii=False, indent=2))
