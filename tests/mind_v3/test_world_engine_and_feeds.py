@@ -26,7 +26,11 @@ from companion_daemon.mind_v3.models import (
     WorldEvent,
 )
 from companion_daemon.mind_v3.store import MindV3Store
-from companion_daemon.mind_v3.world_engine import WorldEngine
+from companion_daemon.mind_v3.world_engine import (
+    _MACRO_HORIZON_SYSTEM_PROMPT,
+    WorldEngine,
+    compute_biographical_stage,
+)
 
 
 def _make_config() -> MindV3Config:
@@ -924,6 +928,7 @@ def test_embodied_proposal_filters_string_null_literals() -> None:
                 "sleep_transition": "null",
                 "co_presence": "null",
                 "physical_friction": "None",
+                "home_city": "null",
             }
         )
         is None
@@ -934,6 +939,7 @@ def test_embodied_proposal_filters_string_null_literals() -> None:
             "location": "书桌边",
             "co_presence": "",
             "physical_friction": "",
+            "home_city": "shanghai",
         }
     )
     assert prop is not None
@@ -941,7 +947,249 @@ def test_embodied_proposal_filters_string_null_literals() -> None:
     assert prop.location == "书桌边"
     assert prop.co_presence == ""
     assert prop.physical_friction == ""
+    assert prop.home_city == "shanghai"
+    emb_jx = EmbodiedState.from_dict({"location": "老街小院", "home_city": "jiaxing"})
+    assert emb_jx.home_city == "jiaxing"
+    assert emb_jx.to_dict()["home_city"] == "jiaxing"
 
 
+def test_compute_biographical_stage_home_city_calendar() -> None:
+    assert '"home_city"' in _MACRO_HORIZON_SYSTEM_PROMPT
+    assert compute_biographical_stage(datetime(2024, 8, 1, 12, 0, tzinfo=SHANGHAI_TZ))["home_city"] == "jiaxing"
+    assert compute_biographical_stage(datetime(2026, 11, 26, 23, 40, tzinfo=SHANGHAI_TZ))["home_city"] == "shanghai"
+    assert compute_biographical_stage(datetime(2026, 12, 24, 15, 0, tzinfo=SHANGHAI_TZ))["home_city"] == "shanghai"
+    assert compute_biographical_stage(datetime(2027, 1, 11, 10, 0, tzinfo=SHANGHAI_TZ))["home_city"] == "jiaxing"
+    assert compute_biographical_stage(datetime(2027, 1, 25, 23, 40, tzinfo=SHANGHAI_TZ))["home_city"] == "jiaxing"
+    assert compute_biographical_stage(datetime(2027, 2, 20, 20, 0, tzinfo=SHANGHAI_TZ))["home_city"] == "jiaxing"
+    assert compute_biographical_stage(datetime(2027, 2, 21, 9, 0, tzinfo=SHANGHAI_TZ))["home_city"] == "shanghai"
+    assert compute_biographical_stage(datetime(2027, 4, 12, 14, 0, tzinfo=SHANGHAI_TZ))["home_city"] == "shanghai"
+    assert compute_biographical_stage(datetime(2026, 8, 15, 21, 30, tzinfo=SHANGHAI_TZ))["home_city"] == "jiaxing"
+    assert compute_biographical_stage(datetime(2028, 7, 10, 10, 0, tzinfo=SHANGHAI_TZ))["home_city"] == "shanghai"
+
+
+@pytest.mark.asyncio
+async def test_sleep_residence_resolution_structured_home_city_and_substring_guard() -> None:
+    """Verify sleep/wake residence, variety summary, and advance_macro_horizon rely on structured
+    `home_city` rather than keyword hijacking across autumn, winter stay, and summer transitions."""
+    cfg = _make_config()
+    stub_llm = _StubLLM(
+        [
+            # Call 1 (autumn): omits `home_city` -> derives "shanghai" from biographical stage despite Jiaxing mention
+            {
+                "current_base_note": "华东师大宿舍，挂念嘉兴老街父母书店",
+                "life_arcs": [{"arc": "课业与论文", "stage": "推进中", "next_inflection": "下周开题"}],
+                "settled_milestones": [],
+                "undercurrents": [],
+            },
+            # Call 2 (winter stay-on-campus): explicit `home_city="shanghai"` overrides winter default
+            {
+                "home_city": "shanghai",
+                "current_base_note": "寒假留校赶论文，住上海华东师大宿舍，电话挂念嘉兴老街父母书店",
+                "life_arcs": [{"arc": "留校赶论文", "stage": "在宿舍和图书馆写稿", "next_inflection": "节后收尾"}],
+                "settled_milestones": [],
+                "undercurrents": [],
+            },
+            # Call 3 (same winter stage): omits `home_city` -> preserves existing "shanghai" without clobbering
+            {
+                "current_base_note": "继续在宿舍写论文，偶尔和嘉兴家里视频",
+                "life_arcs": [{"arc": "留校赶论文", "stage": "推进到第二章", "next_inflection": "春节前定稿"}],
+                "settled_milestones": [],
+                "undercurrents": [],
+            },
+            # Call 4 (spring stage transition): omits `home_city` -> updates cleanly from new stage ("shanghai")
+            {
+                "current_base_note": "返校开启新学期",
+                "life_arcs": [{"arc": "新学期课业", "stage": "刚开学", "next_inflection": "选课结束"}],
+                "settled_milestones": [],
+                "undercurrents": [],
+            },
+        ]
+    )
+    store = MindV3Store(":memory:")
+    engine = WorldEngine(cfg, store, llm=stub_llm)
+    t_aut = datetime(2026, 11, 26, 23, 40, tzinfo=SHANGHAI_TZ)
+    try:
+        # 1. Autumn semester legacy horizon mentioning both Shanghai dorm and Jiaxing bookstore
+        # must sleep and wake in Shanghai dorm, and MUST NOT emit winter/Jiaxing hint.
+        store.save_kv(
+            "macro_life_horizon",
+            {"current_base_note": "上海华东师大宿舍（心里总牵挂嘉兴老街父母书店秋冬流水）"},
+            at=t_aut,
+        )
+        engine.add_event(
+            WorldEvent(
+                event_id="we:aut-1",
+                occurred_at=t_aut - timedelta(hours=3),
+                causal_weight="ambient",
+                summary="在图书馆一楼自助机续借完史料笔记。",
+            )
+        )
+        engine.save_embodied(
+            EmbodiedState(
+                location="华东师大图书馆一楼",
+                location_kind="campus_study",
+                current_activity="整理书包准备回宿舍",
+                asleep=False,
+                updated_at=t_aut - timedelta(hours=1),
+            )
+        )
+        e_sleep = engine.apply_state_proposal(
+            EmbodiedTransitionProposal(sleep_transition="enter", activity="熟睡中"),
+            now=t_aut,
+        )
+        assert e_sleep.location == "华东师大宿舍"
+        assert e_sleep.home_city == "shanghai"
+        variety_aut = engine.recent_7d_variety_summary(t_aut)
+        assert "当前处于寒假返乡阶段" not in variety_aut
+        assert "当前常驻浙江嘉兴老家" not in variety_aut
+
+        # Even if current_base_note mentions "嘉兴" without repeating "上海", autumn stays in Shanghai
+        # and corrects a stale canonical Jiaxing bedroom on wake.
+        store.save_kv(
+            "macro_life_horizon",
+            {"current_base_note": "大三秋季学期论文阶段，惦记嘉兴老街父母书店"},
+            at=t_aut,
+        )
+        engine.save_embodied(
+            EmbodiedState(
+                location="浙江嘉兴老家卧室",
+                location_kind="residence",
+                current_activity="熟睡中",
+                asleep=True,
+                updated_at=t_aut,
+            )
+        )
+        e_wake = engine.reset_affect_on_sleep(now=t_aut + timedelta(hours=8, minutes=30), slept_hours=8.0)
+        assert e_wake.location == "华东师大宿舍"
+        assert e_wake.home_city == "shanghai"
+
+        # 2. Custom same-city residence is preserved across sleep entry and stamped with `home_city="shanghai"`.
+        engine.save_embodied(
+            EmbodiedState(
+                location="华东师大闵行校区宿舍",
+                location_kind="residence",
+                current_activity="刷手机准备睡",
+                asleep=False,
+                updated_at=t_aut - timedelta(minutes=15),
+            )
+        )
+        e_custom = engine.apply_state_proposal(
+            EmbodiedTransitionProposal(sleep_transition="enter", activity="睡觉"),
+            now=t_aut,
+        )
+        assert e_custom.location == "华东师大闵行校区宿舍"
+        assert e_custom.home_city == "shanghai"
+
+        # Explicit same-city proposal is kept; contradictory city/canonical proposal is corrected.
+        e_explicit_sh = engine.apply_state_proposal(
+            EmbodiedTransitionProposal(
+                sleep_transition="enter",
+                location="华东师大四舍302",
+                location_kind="residence",
+                home_city="shanghai",
+                activity="睡着了",
+            ),
+            now=t_aut + timedelta(minutes=5),
+        )
+        assert e_explicit_sh.location == "华东师大四舍302"
+        e_contradict_loc = engine.apply_state_proposal(
+            EmbodiedTransitionProposal(
+                sleep_transition="enter",
+                location="浙江嘉兴老家卧室",
+                location_kind="residence",
+                activity="睡着了",
+            ),
+            now=t_aut + timedelta(minutes=10),
+        )
+        assert e_contradict_loc.location == "华东师大宿舍"
+        e_contradict_city = engine.apply_state_proposal(
+            EmbodiedTransitionProposal(
+                sleep_transition="enter",
+                location="老街小院",
+                location_kind="residence",
+                home_city="jiaxing",
+                activity="睡着了",
+            ),
+            now=t_aut + timedelta(minutes=15),
+        )
+        assert e_contradict_city.location == "华东师大宿舍"
+
+        # Non-winter explicit `home_city="jiaxing"` resolves to Jiaxing bedroom and avoids "寒假" phrasing.
+        store.save_kv(
+            "macro_life_horizon",
+            {"home_city": "jiaxing", "current_base_note": "请假回嘉兴老街陪父母几天"},
+            at=t_aut,
+        )
+        assert engine._resolve_home_sleep_location(t_aut) == "浙江嘉兴老家卧室"
+        variety_nonwin_jx = engine.recent_7d_variety_summary(t_aut)
+        assert "当前常驻浙江嘉兴老家" in variety_nonwin_jx
+        assert "当前处于寒假返乡阶段" not in variety_nonwin_jx
+
+        # 3. Winter break migrates custom Shanghai residence (`home_city="shanghai"`) to Jiaxing by default.
+        t_win = datetime(2027, 1, 25, 23, 40, tzinfo=SHANGHAI_TZ)
+        store.save_kv("macro_life_horizon", {}, at=t_win)
+        engine.add_event(
+            WorldEvent(
+                event_id="we:win-1",
+                occurred_at=t_win - timedelta(hours=4),
+                causal_weight="ambient",
+                summary="傍晚在老街书店帮妈妈擦书架整理新到旧书。",
+            )
+        )
+        engine.save_embodied(
+            EmbodiedState(
+                location="华东师大闵行校区宿舍",
+                location_kind="residence",
+                home_city="shanghai",
+                current_activity="准备睡",
+                asleep=False,
+                updated_at=t_win - timedelta(minutes=20),
+            )
+        )
+        e_win = engine.apply_state_proposal(
+            EmbodiedTransitionProposal(sleep_transition="enter", activity="睡觉"),
+            now=t_win,
+        )
+        assert e_win.location == "浙江嘉兴老家卧室"
+        assert e_win.home_city == "jiaxing"
+        assert "当前处于寒假返乡阶段" in engine.recent_7d_variety_summary(t_win)
+
+        # 4. Summer break reverse boundary: returning home note mentioning "上海"/"宿舍" stays Jiaxing;
+        # explicit `home_city="shanghai"` keeps Shanghai residence.
+        t_sum = datetime(2026, 8, 15, 23, 40, tzinfo=SHANGHAI_TZ)
+        store.save_kv(
+            "macro_life_horizon",
+            {"current_base_note": "7月从上海华东师大宿舍放假回嘉兴老街帮父母看书店"},
+            at=t_sum,
+        )
+        assert engine._resolve_home_sleep_location(t_sum) == "浙江嘉兴老家卧室"
+        store.save_kv(
+            "macro_life_horizon",
+            {"home_city": "shanghai", "current_base_note": "上海暑期实习租住处（周末回嘉兴父母书店）"},
+            at=t_sum,
+        )
+        assert engine._resolve_home_sleep_location(t_sum) == "华东师大宿舍"
+
+        # 5. End-to-end advance_macro_horizon: schema override & same-stage preservation into sleep.
+        store.save_kv("macro_life_horizon", {}, at=t_aut)
+        hz_aut = await engine.advance_macro_horizon(now=t_aut, force=True)
+        assert hz_aut["home_city"] == "shanghai"
+
+        hz_win_stay = await engine.advance_macro_horizon(now=t_win, force=True)
+        assert hz_win_stay["home_city"] == "shanghai"
+        e_win_stay = engine.apply_state_proposal(
+            EmbodiedTransitionProposal(sleep_transition="enter", activity="睡着了"),
+            now=t_win + timedelta(minutes=10),
+        )
+        assert e_win_stay.location == "华东师大宿舍"
+
+        hz_win_same_stage = await engine.advance_macro_horizon(now=t_win + timedelta(days=2), force=True)
+        assert hz_win_same_stage["home_city"] == "shanghai"
+
+        t_spr = datetime(2027, 2, 25, 11, 0, tzinfo=SHANGHAI_TZ)
+        hz_spr = await engine.advance_macro_horizon(now=t_spr, force=True)
+        assert hz_spr["home_city"] == "shanghai"
+    finally:
+        store.close()
 
 

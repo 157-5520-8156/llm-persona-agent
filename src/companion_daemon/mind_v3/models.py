@@ -76,6 +76,20 @@ VALID_LOCATION_KINDS: frozenset[str] = frozenset(
     {"residence", "campus_study", "dining", "public_venue", "transit"}
 )
 
+_HOME_CITY_ALIASES: dict[str, str] = {
+    "shanghai": "shanghai",
+    "上海": "shanghai",
+    "jiaxing": "jiaxing",
+    "嘉兴": "jiaxing",
+}
+
+
+def normalize_home_city(value: Any) -> str | None:
+    """Normalize a structured city value into `'shanghai'` or `'jiaxing'`."""
+    if not isinstance(value, str):
+        return None
+    return _HOME_CITY_ALIASES.get(value.strip().lower())
+
 
 def normalize_location_kind(value: Any, *, default: str = "residence") -> str:
     """Normalize a location_kind value into the closed set of 5 physical venue kinds."""
@@ -102,6 +116,7 @@ class EmbodiedTransitionProposal:
     physical_friction: str | None = None
     physical_feel: str | None = None
     appearance: str | None = None
+    home_city: str | None = None
 
     @classmethod
     def from_dict(
@@ -164,10 +179,11 @@ class EmbodiedTransitionProposal:
         phys_f = _clean_clearable_str("physical_friction")
         phys_feel = _clean_opt_str(data.get("physical_feel"))
         app = _clean_opt_str(data.get("appearance"))
+        home_city = normalize_home_city(_clean_opt_str(data.get("home_city")))
 
         if all(
             v is None
-            for v in (loc_kind, loc, act, sleep_trans, act_abs, co_p, phys_f, phys_feel, app)
+            for v in (loc_kind, loc, act, sleep_trans, act_abs, co_p, phys_f, phys_feel, app, home_city)
         ):
             return None
         return cls(
@@ -180,6 +196,7 @@ class EmbodiedTransitionProposal:
             physical_friction=phys_f,
             physical_feel=phys_feel,
             appearance=app,
+            home_city=home_city,
         )
 
 
@@ -204,11 +221,13 @@ class EmbodiedState:
     core_affect_arousal: float = 0.0    # Autonomic residual arousal [0.0, 1.0]
     affect_updated_at: datetime | None = None
     activity_absorption: float = 0.10   # Objective physical sensory resistance R in [0.0, 1.0]
+    home_city: str = ""                 # Canonical residence city when at residence ("shanghai" | "jiaxing" | "")
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "location": self.location,
             "location_kind": self.location_kind,
+            "home_city": self.home_city,
             "current_activity": self.current_activity,
             "physical_friction": self.physical_friction,
             "appearance": self.appearance,
@@ -262,6 +281,7 @@ class EmbodiedState:
             core_affect_arousal=_clamp(data.get("core_affect_arousal"), 0.0, 1.0, 0.0),
             affect_updated_at=to_shanghai(data.get("affect_updated_at")),
             activity_absorption=_clamp(data.get("activity_absorption"), 0.0, 1.0, default_abs),
+            home_city=normalize_home_city(data.get("home_city")) or "",
         )
 
 

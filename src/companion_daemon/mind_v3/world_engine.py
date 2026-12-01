@@ -34,6 +34,7 @@ from .models import (
     EmbodiedTransitionProposal,
     NPCProfile,
     WorldEvent,
+    normalize_home_city,
     normalize_location_kind,
     to_shanghai,
 )
@@ -306,6 +307,13 @@ def _daypart_zh(hour: int) -> str:
     return "晚上"
 
 
+_JIAXING_SLEEP_LOCATION = "浙江嘉兴老家卧室"
+_CANONICAL_RESIDENCE_CITY: dict[str, str] = {
+    EmbodiedState().location: "shanghai",
+    _JIAXING_SLEEP_LOCATION: "jiaxing",
+}
+
+
 def compute_biographical_stage(local: datetime) -> dict[str, Any]:
     """Deterministic canonical biographical clock (born 2005-04-12, ECNU Class of 2028 enrolled Sep 2024)."""
     d = local.date()
@@ -322,39 +330,48 @@ def compute_biographical_stage(local: datetime) -> dict[str, Any]:
     if grade_num < 1:
         stage = "高中毕业后赴沪前夕"
         base = "浙江嘉兴老街家里与父母的小书店"
+        home_city = "jiaxing"
     elif grade_num > 4 or (grade_num == 4 and m >= 7):
         stage = "大学毕业后在上海独立生活与工作阶段"
         base = "上海租住处与城市日常（节假日偶回嘉兴看父母）"
+        home_city = "shanghai"
     else:
         g = grade_names[grade_num]
         if (m == 12 and day >= 20) or (m == 1 and day <= 10):
             stage = f"{g}上学期期末考核与结课论文周"
             base = "上海华东师范大学宿舍与图书馆"
+            home_city = "shanghai"
         elif (m == 1 and day >= 11) or (m == 2 and day <= 20):
             stage = f"{g}寒假（多在浙江嘉兴老家帮父母照看老街小书店、走亲访友或偶有短途返沪）"
             base = "浙江嘉兴老街家里与父母小书店（寒假返乡）"
+            home_city = "jiaxing"
         elif m == 2 and day >= 21:
             extra = "返校收心、筹划暑期实习与社团交接" if grade_num == 3 else (
                 "返校推进毕业论文与春招/去向落定" if grade_num == 4 else "新学期返校开课"
             )
             stage = f"{g}下学期开学初（{extra}）"
             base = "上海华东师范大学宿舍与校园"
+            home_city = "shanghai"
         elif 3 <= m <= 5 or (m == 6 and day <= 14):
             extra = "专业课深水区、暑期实习投递与社团日常" if grade_num == 3 else (
                 "毕业论文答辩、实习与毕业离校前倒计时" if grade_num == 4 else "春季学期课程与校园生活"
             )
             stage = f"{g}下学期（{extra}）"
             base = "上海华东师范大学宿舍与上海城区"
+            home_city = "shanghai"
         elif (m == 6 and day >= 15) or (m == 7 and day <= 5):
             stage = "毕业离校与搬家安顿季" if grade_num == 4 else f"{g}下学期期末考试周"
             base = "上海华东师范大学校园"
+            home_city = "shanghai"
         elif m in (7, 8):
             stage = f"{g}暑假（暑期实习/兼职、留沪或回嘉兴老街书店帮忙）"
             base = "上海或浙江嘉兴老家（暑假）"
+            home_city = "jiaxing"
         else:
             extra = "大四秋招/实习与毕业规划初段" if grade_num == 4 else "秋季学期常规课程与上海校园日常"
             stage = f"{g}上学期（{extra}）"
             base = "上海华东师范大学宿舍与上海城区"
+            home_city = "shanghai"
 
     return {
         "age": age,
@@ -363,6 +380,7 @@ def compute_biographical_stage(local: datetime) -> dict[str, Any]:
         "academic_year": grade_num if 1 <= grade_num <= 4 else None,
         "life_stage": stage,
         "typical_base": base,
+        "home_city": home_city,
     }
 
 
@@ -372,11 +390,12 @@ _MACRO_HORIZON_SYSTEM_PROMPT = """这是我（沈知栀）隔一阵梳理近阶�
 整理内容（全部用第一人称“我”平实大白话写）：
 1. 结合当下时间阶段（年龄、季节、学期或假期）、近期经历和此前的生活主线，自然梳理或推进 2~3 条跨周/跨月的生活主线（`life_arcs`，比如课业论文与对未来的犹疑、嘉兴老街父母书店的日常经营与父母身体牵挂、挚友周祺/许桥/陈嘉禾/苏汀的阶段变化、正在读进去的一本书等）。
 2. 如果旧主线里已有尘埃落定的重要阶段节点（如考完期末、放寒假回嘉兴、拿到或拒掉某个实习、过完年返沪），写入 `settled_milestones`（只留有分量的简短事实句，最多 8 条）。
-3. 写清 `current_base_note`（我此刻常驻的城市与日常据点，如“上海华东师大宿舍”或“浙江嘉兴老街家里与父母小书店”）。
+3. 写清 `current_base_note`（我此刻常驻的城市与日常据点，如“上海华东师大宿舍”或“浙江嘉兴老街家里与父母小书店”）与 `home_city`（只填 `"shanghai"` 或 `"jiaxing"`）。
 4. 结合此刻阶段的真实压力与心境底色，提炼 2~3 条沉在水下的长期心事暗流 `undercurrents`（第一人称“我”平实大白话，每条 <= 56 字）。
 
 只输出严格 JSON：
 {
+  "home_city": "shanghai 或 jiaxing",
   "current_base_note": "我此刻的生活重心与常驻据点",
   "life_arcs": [
     {"arc": "主线名称", "stage": "当前真实进展（1-2句）", "next_inflection": "接下来1-3周可能的自然转折"}
@@ -843,9 +862,11 @@ class WorldEngine:
         e.physical_friction = ""
         # Reset ephemeral overnight venue/activity/appearance on wake so yesterday's library/canteen
         # never lingers as a zombie location after sleeping!
-        if e.location_kind != "residence" or not (e.location or "").strip():
-            e.location = self._resolve_home_sleep_location(local)
+        resolved_home = self._resolve_home_sleep_location(local, embodied=e)
+        if e.location_kind != "residence" or not (e.location or "").strip() or resolved_home != e.location.strip():
+            e.location = resolved_home
         e.location_kind = "residence"
+        e.home_city = self._resolve_home_city(local)
         e.current_activity = "刚睡醒，还在屋里缓着"
         e.co_presence = ""
         e.appearance = EmbodiedState().appearance
@@ -861,14 +882,33 @@ class WorldEngine:
             self._save_meta(meta, at=local)
         return e
 
-    def _resolve_home_sleep_location(self, local: datetime) -> str:
-        horizon = self.load_macro_horizon()
-        base_note = str(horizon.get("current_base_note") or "").strip()
-        stage_str = str(compute_biographical_stage(local).get("life_stage") or "")
-        if any(k in base_note for k in ("嘉兴", "老家", "返乡")) or (
-            not base_note and any(k in stage_str for k in ("嘉兴", "寒假", "暑假"))
-        ):
-            return "浙江嘉兴老家卧室"
+    def _resolve_home_city(
+        self,
+        local: datetime,
+        horizon: dict[str, Any] | None = None,
+    ) -> str:
+        """Resolve canonical current base city (`shanghai` | `jiaxing`) from structured state."""
+        hz = horizon if isinstance(horizon, dict) else self.load_macro_horizon()
+        hz_city = normalize_home_city(hz.get("home_city"))
+        if hz_city is not None:
+            return hz_city
+        return normalize_home_city(compute_biographical_stage(local).get("home_city")) or "shanghai"
+
+    def _resolve_home_sleep_location(
+        self,
+        local: datetime,
+        embodied: EmbodiedState | None = None,
+    ) -> str:
+        """Resolve sleep/wake residence from structured `home_city`, keeping valid same-city residences."""
+        home_city = self._resolve_home_city(local)
+        if embodied is not None and embodied.location_kind == "residence":
+            cur_loc = (embodied.location or "").strip()
+            if cur_loc:
+                emb_city = normalize_home_city(embodied.home_city) or _CANONICAL_RESIDENCE_CITY.get(cur_loc)
+                if emb_city is None or emb_city == home_city:
+                    return cur_loc
+        if home_city == "jiaxing":
+            return _JIAXING_SLEEP_LOCATION
         return EmbodiedState().location
 
     def apply_state_proposal(
@@ -908,11 +948,22 @@ class WorldEngine:
             )
             proposed_loc = prop.location.strip() if isinstance(prop.location, str) and prop.location.strip() else ""
             non_residence = e.location_kind != "residence" or proposed_kind != "residence"
-            if non_residence or not (proposed_loc or (e.location or "").strip()):
-                e.location = self._resolve_home_sleep_location(local)
-            elif proposed_loc:
-                e.location = proposed_loc
+            target_city = self._resolve_home_city(local)
+            if not non_residence and proposed_loc:
+                prop_city = normalize_home_city(prop.home_city)
+                if proposed_loc == (e.location or "").strip() and prop_city is None:
+                    target_embodied = e
+                else:
+                    target_embodied = EmbodiedState(
+                        location=proposed_loc,
+                        location_kind="residence",
+                        home_city=prop_city or "",
+                    )
+            else:
+                target_embodied = e
+            e.location = self._resolve_home_sleep_location(local, embodied=target_embodied)
             e.location_kind = "residence"
+            e.home_city = target_city
             e.asleep = True
             e.co_presence = ""
             e.energy_level = 0.05
@@ -1009,6 +1060,13 @@ class WorldEngine:
         e.location_kind = new_kind
         if prop_loc:
             e.location = prop_loc
+        if new_kind == "residence":
+            if prop.home_city:
+                e.home_city = prop.home_city
+            elif prev_kind != "residence" or prop_loc != prev_loc or not e.home_city:
+                e.home_city = self._resolve_home_city(local)
+        else:
+            e.home_city = ""
         act_str = _clean_activity(prop.activity)
         if act_str:
             e.current_activity = act_str
@@ -1254,10 +1312,12 @@ class WorldEngine:
             parts.append(f"近几天暂无新动态的熟人：{'、'.join(quiet_npcs[:5])}（可自然想起，不必硬凑）。")
         bio = compute_biographical_stage(local)
         horizon = self.load_macro_horizon()
-        base_note = str(horizon.get("current_base_note") or bio["typical_base"])
-        in_jiaxing = ("嘉兴" in base_note) or ("寒假" in str(bio["life_stage"]))
-        if in_jiaxing:
-            parts.append("当前处于寒假返乡阶段，日常活动自然围绕嘉兴老街书店、家里、本地街巷或亲友走动展开，勿瞬移回上海。")
+        home_city = self._resolve_home_city(local, horizon=horizon)
+        if home_city == "jiaxing":
+            if "寒假" in str(bio.get("life_stage") or ""):
+                parts.append("当前处于寒假返乡阶段，日常活动自然围绕嘉兴老街书店、家里、本地街巷或亲友走动展开，勿瞬移回上海。")
+            else:
+                parts.append("当前常驻浙江嘉兴老家，日常活动自然围绕嘉兴老街书店、家里、本地街巷或亲友走动展开，勿凭空瞬移回上海。")
         elif campus_hits >= 4 and city_hits == 0:
             parts.append("软提示：近几天大多待在校内，若时间精力合适也可自然出门逛逛上海街巷或换个环境。")
 
@@ -1900,10 +1960,19 @@ class WorldEngine:
                 if s and s not in clean_unders:
                     clean_unders.append(s)
 
+        base_note_clean = str(payload.get("current_base_note") or bio["typical_base"]).strip()[:100]
+        horizon_city = normalize_home_city(payload.get("home_city"))
+        if horizon_city is None:
+            if str(existing.get("last_stage") or "") == str(bio["life_stage"]):
+                horizon_city = normalize_home_city(existing.get("home_city"))
+            if horizon_city is None:
+                horizon_city = normalize_home_city(bio.get("home_city")) or "shanghai"
+
         updated = {
             "last_updated_at": local.isoformat(),
             "last_stage": str(bio["life_stage"]),
-            "current_base_note": str(payload.get("current_base_note") or bio["typical_base"]).strip()[:100],
+            "home_city": horizon_city,
+            "current_base_note": base_note_clean,
             "life_arcs": clean_arcs or list(existing.get("life_arcs") or []),
             "settled_milestones": milestones[-8:],
             "undercurrents": clean_unders,
