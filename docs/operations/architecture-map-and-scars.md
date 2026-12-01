@@ -78,6 +78,18 @@
    - **根因类别**：R3（状态表示：以自由文本关键词子串启发式代替结构化状态字段）。
    - **证据**：`data/eval/longitudinal/week1_hy4/day_04.md`、`day_06.md`、`data/eval/longitudinal/week1_post_arch_hy4/day_05.md`（秋季 11 月底–12 月初对话中反复在嘉兴醒来），以及修复提交 `c49f95f4`（`src/companion_daemon/mind_v3/models.py`、`src/companion_daemon/mind_v3/world_engine.py`）。
    - **仍需遵守的约束**：常驻城市与睡醒归宿判定必须严格读取结构化字段 `EmbodiedState.home_city` / `macro_life_horizon["home_city"]`（`normalize_home_city` 限定 `"shanghai"` / `"jiaxing"`）与 `EmbodiedState.location_kind`（5 类封闭集合 `VALID_LOCATION_KINDS`），严禁对 `current_base_note` 等自由文本做城市或场所子串嗅探。
+10. **前台格式说明加长与“定时器”字眼诱发气泡膨胀及机制词泄漏坑**
+   - **适用引擎**：`[仅 Mind v3（_PLAIN_TAGS_FORMAT_TEMPLATE）]`
+   - **现象**：`819621d9` 在 `_PLAIN_TAGS_FORMAT_TEMPLATE` 中将换行与延迟标签扩写为“里面每换一次行就等于在手机输入框按一次发送…”及“独立的延迟补发定时器 / 延迟唤醒定时器 / 延迟回看定时器”后，36 样本同条件对照中每轮气泡数中位与 P90 上移（`4.0/6.0 -> 5.0/8.0`，均值 `4.17 -> 4.69`），`<说>` 截断泄漏与 `<想>` 内出现“每换行一个气泡”“定时器”等机制黑话，且 36 对盲审结果为 `16W / 19L / 1T`（`p = 0.75022`，未检出差异）。
+   - **根因类别**：R4（前台 Prompt 格式说明引入机械操作与系统工程词，干扰自然表达与篇幅分布）。
+   - **证据**：引入提交 `819621d9`、盲审裁决 `data/eval/blind/post_arch_vs_wave4_hy4/score.json`（`16W / 19L / 1T`，`p = 0.75022`）、绊线对照 `data/eval/runs/wave4_hy4/tripwires_vs_post_arch.json`、原稿泄漏证据 `data/eval/runs/wave4_hy4/full_trace.md`（第 191–194 行）与 `data/eval/longitudinal/hot_cold_10d_hy4/full_trace.md`（第 450 行 / `day_10.md` 第 72 行），以及回退提交 `3d72f376`（恢复至 `228d6fc2` 版本）。
+   - **仍需遵守的约束**：`_PLAIN_TAGS_FORMAT_TEMPLATE` 仅使用日常手机操作口吻界定输出协议，严禁写“按一次发送”“定时器”等工程机制解释；盲审未达 `girl-agent-iteration-discipline` §2.1 显著门槛的 Prompt 改动一律回退并保留更简单版本。
+11. **未闭合 `<想>` 句中 `<说>` 泄漏、独处反思错置标签及情景记忆相对日期未锚定坑**
+   - **适用引擎**：`[仅 Mind v3（parse_plain_tag_action / MemoryRiver / longitudinal）]`
+   - **现象**：三类关联 R3 缺陷在 Wave 4 长程实跑中复现——① `hy4` 截断前在 `<想>` 内引用 `"<说>每换行一个气泡..."`，`_THINK_UNCLOSED_RE` 与 `m_open` 兜底未校验独立行边界与 `_META_COT_TOKENS` 导致元推理漏进 `messages`；② `solitary_reflect` 在 `</想>` 前写出 `[挂念]`/`[心境]` 等标签行，`parse_plain_tag_action` 未清理 `<想>` 内错置已知标签导致 Day 5 `updates` 整晚清空为 `{}`；③ `MemoryRiver.add_episodic` 与 `scripts/eval/longitudinal.py` 种子写入未锚定相对日期词，导致 `11-26` 记下的 `"明天下午三点"` 到 Day 4（`11-29`）仍被读作 `"明天"`（且随后审查捕获若 `idioculture` 一并锚定会破坏 `sync_idioculture_memories` 幂等性，以及 `_apply_notebook_update` 内 `correct_fact` 会回写未锚定文本）。
+   - **根因类别**：R3（标签状态机行边界与元推理校验缺口，及记忆写入侧相对日期表示失真）。
+   - **证据**：`data/eval/runs/wave4_hy4/full_trace.md`（第 191–194 行）、`data/eval/longitudinal/hot_cold_10d_hy4/day_05.json`（`solitary_reflections_today[0].updates == {}`）、`data/eval/longitudinal/week1_wave4_hy4/day_01.json`（`mem:2dc36cfa41a5`）与 `day_04.md`（第 63、88–89 行）；修复提交 `e05c3986` 与 `b8f2edf4`（`src/companion_daemon/mind_v3/mind_core.py`、`src/companion_daemon/mind_v3/memory_river.py`、`scripts/eval/longitudinal.py`、`tests/mind_v3/test_mind_core_and_memory.py`、`tests/eval/test_longitudinal.py`）。
+   - **仍需遵守的约束**：`parse_plain_tag_action` 仅在独立行边界识别未闭合 `<想>`/`<说>` 且未闭合 `<说>` 必须过 `_META_COT_TOKENS`（正常闭合 `<想>`/`<说>` 豁免），并从 `<想>` 内提取独立已知标签行但不扫描 `reasoning_content`；`anchor_relative_dates` 仅锚定事件型写入（豁免 `prehistory`、`idioculture`、`semantic_repertoire`、`life_chapter`），且 `_apply_notebook_update` 调用 `correct_fact` 时必须同步采用返回记忆的已锚定文本。
 
 ---
 
@@ -93,12 +105,12 @@
 
 ### 2. 三环核心模块
 - **Ring 1（连续心智内核）**：
-  - `src/companion_daemon/mind_v3/mind_core.py:MindCore`：负责 Tier-0 不可变前缀（`build_static_character_prefix`）+ Tier-1 慢周期成长与宏观主线单点投影（`render_evolving_chronicle`、`render_macro_horizon_tier1`，`d8a115d9` 收敛）、`think()` 前台唤醒（从 `MindV3Config` 读取前台采样/惩罚配置）、异步 `bookkeep_turns()`、慢周期 `consolidate_long_term_memory()`、纯私密 `solitary_reflect()`、VAN 突显度熔断（`compute_stimulus_salience`）及手账单点去重（`render_notebook`，已废除 `recent_facts` 永久墙 `76419a3a`，前台默认 `include_idioculture=False` `3979a939`）。
-  - `src/companion_daemon/mind_v3/memory_river.py:MemoryRiver`：只读装载 `companion.epoch2.sqlite` 前史及 `world_v2/autobiographical_traces.py` 九大因果弧；提供 6D CCRT + BGE-M3 + Ebbinghaus 衰减检索（`spontaneous_recall`）、TTT 语料沉淀与覆写（`add_semantic_repertoire`）、`idioculture` 按需同步与召回（`sync_idioculture_memories`，统一使用 `_passes_calibrated_relevance_gate` `0.58/0.50` 门禁及 `asymmetric_content_covered` / `semantic_content_covered` 分句非对称排除 `3979a939`）、信息差检查（`detect_prior_knowledge_mismatch`）与前瞻/触景生情触发（`prospective_trigger_candidates`、`detect_organic_resonance`）。
+  - `src/companion_daemon/mind_v3/mind_core.py:MindCore`：负责 Tier-0 不可变前缀（`build_static_character_prefix`）+ Tier-1 慢周期成长与宏观主线单点投影（`render_evolving_chronicle`、`render_macro_horizon_tier1`，`d8a115d9` 收敛）、`think()` 前台唤醒（从 `MindV3Config` 读取前台采样/惩罚配置）、异步 `bookkeep_turns()`、慢周期 `consolidate_long_term_memory()`、纯私密 `solitary_reflect()`、VAN 突显度熔断（`compute_stimulus_salience`）、多周互动节奏观察（`_measure_multiweek_interaction_texture`）及手账单点去重（`render_notebook`，支持并存 `relational_knots`、已废除 `recent_facts` 永久墙 `76419a3a`，前台默认 `include_idioculture=False` `3979a939`）。
+  - `src/companion_daemon/mind_v3/memory_river.py:MemoryRiver`：只读装载 `companion.epoch2.sqlite` 前史及 `world_v2/autobiographical_traces.py` 九大因果弧；提供 6D CCRT + BGE-M3 + Ebbinghaus 衰减检索（`spontaneous_recall`）、TTT 语料沉淀与覆写（`add_semantic_repertoire`）、`idioculture` 按需同步与召回（`sync_idioculture_memories`，统一使用 `_passes_calibrated_relevance_gate` `0.58/0.50` 门禁及 `asymmetric_content_covered` / `semantic_content_covered` 分句非对称排除 `3979a939`）、事件写入相对日期锚定（`anchor_relative_dates`）、信息差检查（`detect_prior_knowledge_mismatch`）与前瞻/触景生情触发（`prospective_trigger_candidates`、`detect_organic_resonance`）。
   - `src/companion_daemon/mind_v3/llm_client.py:UnifiedLLMClient`：统一适配 `openrouter` / `deepseek` / `tokenhub` / `gemini` 多模态与缓存断点，执行 `_resolve_top_p` 护栏并记录 `CallTelemetry` 成本明细。
   - `src/companion_daemon/mind_v3/entropy_observer.py` & `living_lexicon.py`：0ms 低信息熵观察器与单向活词土壤。
 - **Ring 2（独立外部世界）**：
-  - `src/companion_daemon/mind_v3/models.py` & `src/companion_daemon/mind_v3/world_engine.py:WorldEngine`：推进结构化 `EmbodiedState`（`location_kind` 5 类封闭集合 `VALID_LOCATION_KINDS`、`home_city` `"shanghai" | "jiaxing"`、`EmbodiedTransitionProposal` 结构化校验，`_resolve_home_city` / `_resolve_home_sleep_location` / `apply_state_proposal` 取代关键词嗅探，`69038c91`、`61af4f19`、`c49f95f4`）、Borbély 双进程生理精力 `compute_borbely_energy`、昼夜节律与睡眠稳态、确定性上海人生阶段时钟 `compute_biographical_stage`、产出 `ambient` / `causal` `WorldEvent`、维护独立 NPC、`advance_macro_horizon()` 及基于可见聊天窗非对称去重的单点投影 `render_present_world()`（`822529f7`）。
+  - `src/companion_daemon/mind_v3/models.py` & `src/companion_daemon/mind_v3/world_engine.py:WorldEngine`：推进结构化 `EmbodiedState`（`location_kind` 5 类封闭集合 `VALID_LOCATION_KINDS`、`home_city` `"shanghai" | "jiaxing"`、`EmbodiedTransitionProposal` 结构化校验，`_resolve_home_city` / `_resolve_home_sleep_location` / `apply_state_proposal` 取代关键词嗅探，`69038c91`、`61af4f19`、`c49f95f4`）、Borbély 双进程生理精力 `compute_borbely_energy`、昼夜节律与睡眠稳态、确定性上海人生阶段时钟 `compute_biographical_stage`、跨天个人进行中线索（`apply_personal_thread_updates`）、产出 `ambient` / `causal` `WorldEvent`、维护独立 NPC、`advance_macro_horizon()` 及基于可见聊天窗非对称去重的单点投影 `render_present_world()`（`822529f7`）。
   - `src/companion_daemon/mind_v3/external_feeds.py:ExternalFeedsClient`：Open-Meteo 上海天气与睡眠门控公开信息流（B 站热门、豆瓣书评/热映电影、知乎日报、中新文化 RSS）。
 - **Ring 3（具身、渠道与调度协调）**：
   - `src/companion_daemon/mind_v3/runtime.py:MindV3Runtime`：协调 5s `_scheduler_loop`、入站多气泡聚合与生成期插话抢占（`_coalesce_and_dispatch` / `_ingress_epoch`）、物理感官到达（`poll_sensory_inbox`）、`run_world_tick`、`run_organic_triggers`、防抖异步记账（`flush_bookkeeper_now`）及启动补漏（`backfill_missed_qq_messages`）。
@@ -108,7 +120,7 @@
 
 ### 3. v3 依赖边界、测试与审计
 - **v2 依赖边界护栏**：`tests/mind_v3/test_import_boundary.py` 用 AST 锁定 `src/companion_daemon/mind_v3/*.py` 对 `companion_daemon.world_v2...` 的直接依赖白名单（传递闭包涉及 494/679 个 v2 模块，物理归档需先解耦；新增依赖必须先讨论）。
-- **测试、评测与体检**：单元测试位于 `tests/mind_v3/` 与 `tests/eval/`（包含 `test_clock_ratchet.py` 与 `test_fake_clock_regressions.py`）；可复现离线/长程评测基建位于 `scripts/eval/`（`run_eval.py`、`longitudinal.py`、`tripwires.py`、`make_blind_pack.py`、`score_blind.py`）；线上/离线体检见 `src/companion_daemon/mind_v3/critic_audit.py`（`.venv/bin/python -m companion_daemon.mind_v3.critic_audit`）与 `scripts/bench_mind_v3_90day.py`。
+- **测试、评测与体检**：单元测试位于 `tests/mind_v3/` 与 `tests/eval/`（包含 `test_clock_ratchet.py` 与 `test_fake_clock_regressions.py`）；可复现离线/长程评测基建位于 `scripts/eval/`（`run_eval.py`、`longitudinal.py` 支持 `--profile standard|intermittent`、`tripwires.py`、`make_blind_pack.py`、`score_blind.py`）；线上/离线体检见 `src/companion_daemon/mind_v3/critic_audit.py`（`.venv/bin/python -m companion_daemon.mind_v3.critic_audit`）与 `scripts/bench_mind_v3_90day.py`。
 
 ---
 
