@@ -80,6 +80,12 @@ MAX_COUNTERPART_THREADS = 4
 EVOLVING_CHRONICLE_KV_KEY = "evolving_self_chronicle"
 MAX_EVOLVING_CHRONICLE_CHARS = 950
 ACTIVE_INNER_THREAD_KV_KEY = "active_inner_thread"
+WORKING_MEMORY_META_KV_KEY = "working_memory_meta"
+_ANCHOR_PREFIX_DATE_RE = re.compile(r"^\[(\d{2})-(\d{2})(?:\s+(\d{2}):(\d{2}))?")
+_SAME_DAY_THREAD_RE = re.compile(r"今晚|今早|今日|今夜|今儿|今天(?!天气)")
+_ANCHOR_EXPLICIT_DATE_RE = re.compile(
+    r"[（(](?P<m1>\d{1,2})-(?P<d1>\d{1,2})[）)]|(?P<m2>\d{1,2})月(?P<d2>\d{1,2})[日号]"
+)
 
 
 def render_evolving_chronicle(data: dict[str, Any] | None) -> str:
@@ -803,6 +809,31 @@ def _clean_str_list(
         if s
     ]
     return cleaned[-max_len:] if keep_tail else cleaned[:max_len]
+
+
+def _utterances_cover_thought(
+    thought: str,
+    utterances: list[str] | tuple[str, ...] | None,
+) -> bool:
+    """True only when `thought` is genuinely grounded/voiced across `utterances` (blocks 2-char bubble leaks)."""
+    if not utterances:
+        return False
+    clean_t = strip_prompt_line_tags(thought)
+    cand_bi = _prehistory_content_bigrams(clean_t)
+    if not cand_bi:
+        return False
+    ref_clean = [strip_prompt_line_tags(str(u or "")) for u in utterances if str(u or "").strip()]
+    if not ref_clean:
+        return False
+    ref_bi: set[str] = set()
+    for u in ref_clean:
+        ref_bi.update(_prehistory_content_bigrams(u))
+    return asymmetric_content_covered(
+        clean_t,
+        ref_bi,
+        ref_clean,
+        min_shared=min(3, max(2, len(cand_bi) // 2)),
+    )
 
 
 def parse_mind_action(raw: dict[str, Any]) -> MindAction:
@@ -1596,6 +1627,117 @@ class MindCore:
             f"- [{age_label}] {compact_th}"
         )
 
+    def _sync_working_memory_meta(
+        self,
+        *,
+        now_cst: datetime,
+        new_lingering: set[str] | None = None,
+        new_lingering_private: bool = False,
+        new_counterpart: set[str] | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Track creation timestamps & ToM privacy for active working-memory slots without mutating list schemas."""
+        raw = self.store.load_kv(WORKING_MEMORY_META_KV_KEY)
+        raw_l = dict(raw.get("lingering") or {}) if isinstance(raw, dict) and isinstance(raw.get("lingering"), dict) else {}
+        raw_c = dict(raw.get("counterpart") or {}) if isinstance(raw, dict) and isinstance(raw.get("counterpart"), dict) else {}
+        nl = new_lingering or set()
+        nc = new_counterpart or set()
+        now_iso = now_cst.isoformat()
+
+        synced_l: dict[str, dict[str, Any]] = {}
+        for item in self.notebook.lingering_thoughts:
+            if item in nl:
+                synced_l[item] = {
+                    "at": now_iso,
+                    "private": bool(new_lingering_private or has_private_projection_marker(item)),
+                }
+            elif isinstance(raw_l.get(item), dict) and to_shanghai(raw_l[item].get("at")) is not None:
+                prev_ent = raw_l[item]
+                synced_l[item] = {
+                    "at": str(prev_ent["at"]),
+                    "private": bool(prev_ent.get("private") or has_private_projection_marker(item)),
+                }
+            else:
+                # Unknown-origin / pre-existing / manually injected lingering thoughts MUST fail closed to private (`{"self"}`).
+                synced_l[item] = {
+                    "at": now_iso,
+                    "private": True,
+                }
+
+        synced_c: dict[str, dict[str, Any]] = {}
+        for item in self.notebook.counterpart_threads:
+            if item in nc:
+                synced_c[item] = {"at": now_iso}
+            elif isinstance(raw_c.get(item), dict) and to_shanghai(raw_c[item].get("at")) is not None:
+                synced_c[item] = {"at": str(raw_c[item]["at"])}
+            else:
+                synced_c[item] = {"at": now_iso}
+
+        synced = {"lingering": synced_l, "counterpart": synced_c}
+        if synced != raw:
+            self.store.save_kv(WORKING_MEMORY_META_KV_KEY, synced, at=now_cst)
+        return synced
+
+    @staticmethod
+    def _parse_anchor_ref_date(anchor_text: str, now_cst: datetime) -> datetime | None:
+        m = _ANCHOR_PREFIX_DATE_RE.match((anchor_text or "").strip())
+        if not m:
+            return None
+        mo, day = int(m.group(1)), int(m.group(2))
+        hr = int(m.group(3)) if m.group(3) else 0
+        mi = int(m.group(4)) if m.group(4) else 0
+        yr = now_cst.year
+        if mo == 12 and now_cst.month == 1:
+            yr -= 1
+        elif mo == 1 and now_cst.month == 12:
+            yr += 1
+        try:
+            return datetime(yr, mo, day, hr, mi, tzinfo=SHANGHAI_TZ)
+        except ValueError:
+            return None
+
+    def _is_overnight_expired_anchor(self, anchor_text: str, now_cst: datetime) -> bool:
+        clean_body = _strip_prompt_line_tags(anchor_text)
+        if not clean_body:
+            return False
+        has_rel_day = bool(_REL_DATE_ANCHOR_RE.search(clean_body))
+        ref_dt = self._parse_anchor_ref_date(anchor_text, now_cst)
+        base_dt = ref_dt or now_cst
+        explicit_dates: list[Any] = []
+        for dm in _ANCHOR_EXPLICIT_DATE_RE.finditer(clean_body):
+            mo = int(dm.group("m1") or dm.group("m2"))
+            dy = int(dm.group("d1") or dm.group("d2"))
+            yr = base_dt.year
+            try:
+                cand = datetime(yr, mo, dy, tzinfo=SHANGHAI_TZ).date()
+                if (base_dt.date() - cand).days > 180:
+                    cand = datetime(yr + 1, mo, dy, tzinfo=SHANGHAI_TZ).date()
+                elif (cand - base_dt.date()).days > 180:
+                    cand = datetime(yr - 1, mo, dy, tzinfo=SHANGHAI_TZ).date()
+                explicit_dates.append(cand)
+            except ValueError:
+                continue
+        if not has_rel_day and not explicit_dates:
+            return False
+        prosp_dt = extract_prospective_datetime(clean_body, base_dt)
+        if prosp_dt is not None:
+            return prosp_dt < now_cst and prosp_dt.date() < now_cst.date()
+        # Non-timed dated entries without relative schedule cues (e.g., "11月25日交论文" or "他生日是12月5日")
+        # must NEVER expire overnight into amnesia.
+        if not has_rel_day:
+            return False
+        if explicit_dates:
+            return max(explicit_dates) < now_cst.date()
+        if ref_dt is None:
+            return False
+        offset_days = 0
+        if "大后天" in clean_body:
+            offset_days = 3
+        elif any(k in clean_body for k in ("后天", "后早", "后晚")):
+            offset_days = 2
+        elif any(k in clean_body for k in ("明天", "明早", "明晚", "明日")):
+            offset_days = 1
+        return (ref_dt.date().toordinal() + offset_days) < now_cst.date().toordinal()
+
     def apply_sleep_homeostasis(
         self,
         *,
@@ -1604,14 +1746,17 @@ class MindCore:
     ) -> bool:
         """Pure physical sleep-consolidation reset (ZERO bp math).
 
-        Records the sleep boundary so active conversational threads naturally clear, softens stale
-        >=36h acute `dominant_tide` back into `undercurrents`, and refreshes pre-sleep acute mood
-        with a neutral state (never writing somatic '刚睡醒' into `current_mood`).
+        Records sleep boundary, softens stale >=36h `dominant_tide` to `undercurrents`, sinks >=8h
+        working-memory lingering thoughts & expired same-day counterpart threads into `MemoryRiver`
+        (preserving ToM `known_by` privacy while keeping <8h pre-sleep thoughts overnight), unloads
+        overnight-past concrete schedule anchors (preserving MemoryRiver history), and refreshes
+        pre-sleep acute mood with a neutral state.
         """
         now_cst = to_shanghai(now) or self._clock.now()
         self.store.save_kv("last_sleep_reset_at", now_cst.isoformat(), at=now_cst)
         self.store.save_kv(ACTIVE_INNER_THREAD_KV_KEY, [], at=now_cst)
         changed = False
+        wm_meta = self._sync_working_memory_meta(now_cst=now_cst)
 
         if (self.notebook.dominant_tide or "").strip():
             tide_set_at = to_shanghai(self.store.load_kv("dominant_tide_updated_at")) or self.notebook.updated_at
@@ -1626,6 +1771,82 @@ class MindCore:
                     self.store.save_kv("dominant_tide_updated_at", "", at=now_cst)
                     changed = True
 
+        # Bidirectional working-memory metabolism: <8h waking age stays overnight once; >=8h sinks cleanly
+        wm_raw = self.store.load_kv("world_meta")
+        slp_win = wm_raw.get("last_sleep_window") if isinstance(wm_raw, dict) else None
+        slp_start = to_shanghai(slp_win.get("start")) if isinstance(slp_win, dict) else None
+        slp_end = to_shanghai(slp_win.get("end")) if isinstance(slp_win, dict) else None
+        has_valid_slp = bool(
+            slp_start is not None
+            and slp_end is not None
+            and slp_end > slp_start
+            and slp_end <= now_cst
+            and slp_end.date() == now_cst.date()
+        )
+        l_meta = wm_meta.get("lingering") or {}
+        kept_lingering: list[str] = []
+        for item in self.notebook.lingering_thoughts:
+            ent = l_meta.get(item) or {}
+            item_at = to_shanghai(ent.get("at")) or now_cst
+            overlap_s = 0.0
+            if has_valid_slp and slp_start is not None and slp_end is not None and item_at < slp_end:
+                ov_start = max(item_at, slp_start)
+                if slp_end > ov_start:
+                    overlap_s = (slp_end - ov_start).total_seconds()
+            age_h = max(0.0, ((now_cst - item_at).total_seconds() - overlap_s) / 3600.0)
+            if age_h < 8.0:
+                kept_lingering.append(item)
+                continue
+            is_priv = bool(ent.get("private", True) or has_private_projection_marker(item))
+            if hasattr(self.memory, "archive_sunk_working_memory"):
+                self.memory.archive_sunk_working_memory(
+                    item,
+                    kind="episodic_world" if is_priv else "episodic_chat",
+                    occurred_at=item_at,
+                    known_by={"self"} if is_priv else {"self", "user"},
+                )
+            changed = True
+        self.notebook.lingering_thoughts = kept_lingering
+
+        # Sink overnight-expired same-day counterpart threads (>=8h) while keeping cross-day situations
+        c_meta = wm_meta.get("counterpart") or {}
+        kept_cp: list[str] = []
+        for item in self.notebook.counterpart_threads:
+            ent = c_meta.get(item) or {}
+            item_at = to_shanghai(ent.get("at")) or now_cst
+            age_h = max(0.0, (now_cst - item_at).total_seconds() / 3600.0)
+            if age_h >= 8.0 and _SAME_DAY_THREAD_RE.search(item):
+                if hasattr(self.memory, "archive_sunk_working_memory"):
+                    self.memory.archive_sunk_working_memory(
+                        item,
+                        kind="episodic_chat",
+                        occurred_at=item_at,
+                        known_by={"self", "user"},
+                    )
+                changed = True
+                continue
+            kept_cp.append(item)
+        self.notebook.counterpart_threads = kept_cp
+
+        # Unload overnight-past concrete schedule anchors from foreground working list (River stays intact!)
+        if self.notebook.concrete_anchors:
+            kept_anchors: list[str] = []
+            for anchor in self.notebook.concrete_anchors:
+                if self._is_overnight_expired_anchor(anchor, now_cst):
+                    is_priv_a = has_private_projection_marker(anchor)
+                    ref_dt = self._parse_anchor_ref_date(anchor, now_cst) or now_cst
+                    if hasattr(self.memory, "archive_sunk_working_memory"):
+                        self.memory.archive_sunk_working_memory(
+                            anchor,
+                            kind="episodic_world" if is_priv_a else "episodic_chat",
+                            occurred_at=ref_dt,
+                            known_by={"self"} if is_priv_a else {"self", "user"},
+                        )
+                    changed = True
+                else:
+                    kept_anchors.append(anchor)
+            self.notebook.concrete_anchors = kept_anchors
+
         if not (self.notebook.dominant_tide or "").strip() and self.notebook.updated_at is not None:
             mood_age_h = max(0.0, (now_cst - self.notebook.updated_at.astimezone(SHANGHAI_TZ)).total_seconds() / 3600.0)
             if mood_age_h >= 5.0:
@@ -1635,6 +1856,7 @@ class MindCore:
                 changed = True
 
         if changed:
+            self._sync_working_memory_meta(now_cst=now_cst)
             self.store.save_notebook(self.notebook, at=now_cst)
         return changed
 
@@ -2736,6 +2958,7 @@ class MindCore:
         removed = len(removed_texts)
         if removed > 0:
             self.notebook.lingering_thoughts = kept
+            self._sync_working_memory_meta(now_cst=now_cst)
             self.store.save_notebook(self.notebook, at=now_cst)
             if hasattr(self.memory, "complete_matching_prospective"):
                 self.memory.complete_matching_prospective(removed_texts, now=now_cst)
@@ -2765,13 +2988,19 @@ class MindCore:
         *,
         now_cst: datetime,
         wakeup_kind: str,
+        chat_utterances: list[str] | tuple[str, ...] | None = None,
     ) -> None:
         upd = action.notebook_update
         if not isinstance(upd, dict) or not upd:
+            self._sync_working_memory_meta(now_cst=now_cst)
             self.store.save_notebook(self.notebook, at=now_cst)
             return
 
         stamp = now_cst.strftime("%m-%d %H:%M")
+        is_shared = ("inbound" in (wakeup_kind or "").lower()) or bool(action.messages)
+        added_lingering: set[str] = set()
+        added_counterpart: set[str] = set()
+        added_lingering_priv = not is_shared
 
         mood = _opt_str(upd.get("current_mood"))
         if mood:
@@ -2833,6 +3062,36 @@ class MindCore:
                     kept_thoughts.append(old_t)
                 kept_thoughts.append(clipped)
                 self.notebook.lingering_thoughts = kept_thoughts[-MAX_LINGERING_THOUGHTS:]
+                added_lingering.add(clipped)
+                matched_mem = (
+                    self.memory.reconsolidate_recalled_match(
+                        clipped,
+                        now=now_cst,
+                        known_by=None,
+                        cue_emb=new_lt_emb,
+                    )
+                    if hasattr(self.memory, "reconsolidate_recalled_match")
+                    else None
+                )
+                in_inbound = "inbound" in (wakeup_kind or "").lower()
+                topic_grounded = (
+                    _utterances_cover_thought(clipped, chat_utterances)
+                    if chat_utterances is not None
+                    else True
+                )
+                lt_priv = (
+                    (not in_inbound)
+                    or (not action.messages)
+                    or (not topic_grounded)
+                    or has_private_projection_marker(clipped)
+                )
+                if (
+                    matched_mem is not None
+                    and "user" not in matched_mem.known_by
+                    and not _utterances_cover_thought(clipped, action.messages)
+                ):
+                    lt_priv = True
+                added_lingering_priv = lt_priv
 
         # Symmetric live counterpart situation threads (zero-SOP memory background)
         res_cp_kws = _parse_cue_list(upd.get("resolved_counterpart_keyword"))
@@ -2858,6 +3117,7 @@ class MindCore:
                 self.notebook.counterpart_threads = self.notebook.counterpart_threads[
                     -MAX_COUNTERPART_THREADS:
                 ]
+                added_counterpart.add(dated_cp)
 
         new_idio = _opt_str(upd.get("add_idioculture") or upd.get("idioculture_add"))
         if new_idio:
@@ -2946,6 +3206,13 @@ class MindCore:
                 kept_unders.append(old_u)
             kept_unders.append(clipped_u)
             self.notebook.undercurrents = kept_unders[-MAX_UNDERCURRENTS:]
+            if hasattr(self.memory, "reconsolidate_recalled_match"):
+                self.memory.reconsolidate_recalled_match(
+                    clipped_u,
+                    now=now_cst,
+                    known_by=None,
+                    cue_emb=new_emb,
+                )
 
         # Optional fact supersession if model explicitly flags a correction
         corr_old = _opt_str(upd.get("correct_fact_old_keyword"))
@@ -2987,7 +3254,6 @@ class MindCore:
             if single:
                 anchor_texts = [single]
 
-        is_shared = ("inbound" in (wakeup_kind or "").lower()) or bool(action.messages)
         known_by = {"self", "user"} if is_shared else {"self"}
 
         for anchor in anchor_texts:
@@ -3011,6 +3277,12 @@ class MindCore:
                 embed=True,
             )
 
+        self._sync_working_memory_meta(
+            now_cst=now_cst,
+            new_lingering=added_lingering,
+            new_lingering_private=added_lingering_priv,
+            new_counterpart=added_counterpart,
+        )
         self.store.save_notebook(self.notebook, at=now_cst)
 
     async def think(
@@ -3456,9 +3728,24 @@ class MindCore:
                     embed=True,
                 )
 
+        spoken_msgs = [
+            str(m).strip()
+            for t in turns
+            for m in (t.get("self_messages") or [])
+            if str(m).strip()
+        ]
+        chat_utterances = [
+            *spoken_msgs,
+            *(
+                str(t.get("user_text") or "").strip()
+                for t in turns
+                if "inbound" in str(t.get("wakeup_kind") or "").lower()
+                and str(t.get("user_text") or "").strip()
+            ),
+        ]
         any_shared_msg = any_self_spoke or has_inbound
         synth_action = MindAction(
-            messages=["(bookkept)"] if any_shared_msg else [],
+            messages=spoken_msgs or (["(bookkept)"] if any_self_spoke else []),
             life_intention=life_intent,
             aftermath_seconds=aftermath_s,
             notebook_update=nb_upd,
@@ -3468,6 +3755,7 @@ class MindCore:
                 synth_action,
                 now_cst=now_cst,
                 wakeup_kind="inbound_qq" if any_shared_msg else last_wakeup,
+                chat_utterances=chat_utterances,
             )
             archived_inner = any(
                 (isinstance(v, list) and any(_opt_str(x) for x in v)) or _opt_str(v) is not None
@@ -4032,6 +4320,7 @@ class MindCore:
                     embed=True,
                 )
 
+        self._sync_working_memory_meta(now_cst=now_cst)
         self.store.save_notebook(self.notebook, at=now_cst)
         latest_id = max((m.id or 0) for m in (new_msgs or recent)) if (new_msgs or recent) else last_msg_id
         self.store.save_kv(

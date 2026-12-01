@@ -1509,5 +1509,184 @@ async def test_a1_world_engine_paraphrase_resolutions_open_causal_cutoff_and_pro
         store.close()
 
 
+def test_a2_sensory_adaptation_folding_and_attentional_focus_unfolding() -> None:
+    """Commit A2 boundaries:
+    1) Settled scene (>=45m or >=2 self turns at same location+appearance, calm physiology, empty/voiced
+       friction, casual query) folds embodied header into 1-line `此刻坐标`.
+    2) Fresh location/outfit change, physiological low energy/friction, 2-char short probes (`穿啥`/
+       `在哪`/`冷吗`), and `compact_inbound=False` each immediately unfold full embodied details, while
+       underlying `EmbodiedState` remains lossless throughout.
+    """
+    t0 = datetime(2026, 12, 20, 14, 0, tzinfo=SHANGHAI_TZ)
+    store = MindV3Store(":memory:", clock=FakeClock(t0))
+    we = WorldEngine(_make_config(), store, clock=FakeClock(t0))
+    try:
+        we.save_embodied(
+            EmbodiedState(
+                location="华东师大宿舍",
+                current_activity="在书桌前整理读书笔记",
+                appearance="米白高领毛衣配深灰百褶裙，长发低扎",
+                physical_feel="精力正常",
+                physical_friction="",
+                co_presence="周祺戴着耳机在看网课",
+                weather="上海多云，13°C，微风",
+                asleep=False,
+                energy_level=0.78,
+                updated_at=t0,
+            )
+        )
+
+        # 1. Fresh arrival (10m dwell, 0 turns) -> EXPANDED
+        wb_fresh = we.render_present_world(t0 + timedelta(minutes=10), compact_inbound=True, query_hint="晚饭吃啥")
+        assert "外观与体感：米白高领毛衣配深灰百褶裙" in wb_fresh
+        assert "此刻坐标：" not in wb_fresh
+
+        # 2. Settled (>=45m dwell, updated_at refreshed cleanly <75m, calm state, casual query) -> FOLDED!
+        t_settled = t0 + timedelta(minutes=50)
+        we.save_embodied(
+            EmbodiedState(
+                location="华东师大宿舍",
+                current_activity="在书桌前整理读书笔记",
+                appearance="米白高领毛衣配深灰百褶裙，长发低扎",
+                physical_feel="精力正常",
+                physical_friction="",
+                co_presence="周祺戴着耳机在看网课",
+                weather="上海多云，13°C，微风",
+                asleep=False,
+                energy_level=0.78,
+                updated_at=t_settled,
+            )
+        )
+        wb_folded = we.render_present_world(t_settled, compact_inbound=True, query_hint="晚饭打算吃点啥")
+        assert "此刻坐标：华东师大宿舍（在书桌前整理读书笔记｜" in wb_folded
+        assert "阶段：21岁" in wb_folded
+        assert "外观与体感：" not in wb_folded
+        assert "周祺戴着耳机" not in wb_folded
+
+        # Underlying EmbodiedState remains 100% lossless!
+        persisted = we.load_embodied()
+        assert "米白高领毛衣" in persisted.appearance and "周祺戴着耳机" in persisted.co_presence
+
+        # 3. Trigger (3): 2-char short probes AND single-entity roommate query immediately unfold!
+        for short_q, expected_sub in (
+            ("穿啥", "米白高领毛衣配深灰百褶裙"),
+            ("在哪", "地点与活动：华东师大宿舍｜在书桌前整理读书笔记"),
+            ("冷吗", "天气与身边环境：室外偏凉"),
+            ("周祺回来没", "周祺戴着耳机在看网课"),
+            ("你室友睡了吗", "周祺戴着耳机在看网课"),
+            ("方便开语音吗", "周祺戴着耳机在看网课"),
+        ):
+            wb_short = we.render_present_world(t_settled, compact_inbound=True, query_hint=short_q)
+            assert expected_sub in wb_short, f"short probe {short_q!r} failed to expand: {wb_short}"
+            assert "此刻坐标：" not in wb_short
+
+        # Co-presence change (new person walks in) immediately resets dwell & unfolds!
+        we.save_embodied(
+            EmbodiedState(
+                location="华东师大宿舍",
+                current_activity="在书桌前整理读书笔记",
+                appearance="米白高领毛衣配深灰百褶裙，长发低扎",
+                physical_feel="精力正常",
+                physical_friction="",
+                co_presence="许桥敲门进来顺手递了张社团传单",
+                weather="上海多云，13°C，微风",
+                asleep=False,
+                energy_level=0.78,
+                updated_at=t_settled,
+            )
+        )
+        wb_new_cp = we.render_present_world(t_settled, compact_inbound=True, query_hint="晚饭吃啥")
+        assert "许桥敲门进来" in wb_new_cp and "此刻坐标：" not in wb_new_cp
+
+        # Restore original co_presence at t0+50m so settled tests below proceed cleanly
+        we.store.save_kv(
+            "embodied_scene_anchor",
+            {
+                "location": "华东师大宿舍",
+                "appearance": "米白高领毛衣配深灰百褶裙，长发低扎",
+                "co_presence": "周祺戴着耳机在看网课",
+                "changed_at": t0.isoformat(),
+            },
+            at=t0,
+        )
+
+        # 4. Trigger (4): non-compact (`compact_inbound=False`) expands!
+        wb_full = we.render_present_world(t_settled, compact_inbound=False, query_hint="晚饭吃啥")
+        assert "外观与体感：米白高领毛衣配深灰百褶裙" in wb_full
+
+        # 5. Trigger (2): unvoiced physical_friction expands; once voiced, settles back cleanly!
+        we.save_embodied(
+            EmbodiedState(
+                location="华东师大宿舍",
+                current_activity="在书桌前整理读书笔记",
+                appearance="米白高领毛衣配深灰百褶裙，长发低扎",
+                physical_feel="精力正常",
+                physical_friction="右手腕搬书扭到还有点酸",
+                co_presence="周祺戴着耳机在看网课",
+                weather="上海多云，13°C，微风",
+                asleep=False,
+                energy_level=0.78,
+                updated_at=t_settled,
+            )
+        )
+        wb_fric = we.render_present_world(t_settled, compact_inbound=True, query_hint="晚饭吃啥")
+        assert "当下现实限制：右手腕搬书扭到还有点酸" in wb_fric
+        assert "此刻坐标：" not in wb_fric
+
+        # Voiced friction + 2 self turns in same scene -> folds again until probed by "手腕"
+        store.add_message(ChatMessage(id=None, speaker="user", text="怎么突然半天没回", at=t_settled))
+        store.add_message(ChatMessage(id=None, speaker="self", text="刚刚右手腕搬书扭到还有点酸，先贴了膏药", at=t_settled + timedelta(minutes=1)))
+        store.add_message(ChatMessage(id=None, speaker="user", text="注意别提重东西", at=t_settled + timedelta(minutes=2)))
+        store.add_message(ChatMessage(id=None, speaker="self", text="好呀放心吧", at=t_settled + timedelta(minutes=4)))
+        wb_refolded = we.render_present_world(t_settled + timedelta(minutes=5), compact_inbound=True, query_hint="等会聊")
+        assert "此刻坐标：华东师大宿舍" in wb_refolded
+        wb_wrist = we.render_present_world(t_settled + timedelta(minutes=5), compact_inbound=True, query_hint="手腕还疼吗")
+        assert "当下现实限制：右手腕搬书扭到" in wb_wrist
+
+        # 6. Trigger (1): changing location/appearance immediately resets dwell and unfolds!
+        we.save_embodied(
+            EmbodiedState(
+                location="闵行校区图书馆三楼",
+                current_activity="借两本散文集",
+                appearance="米白高领毛衣配深灰百褶裙，长发低扎",
+                physical_feel="精力正常",
+                physical_friction="",
+                asleep=False,
+                energy_level=0.78,
+                updated_at=t_settled + timedelta(minutes=6),
+            )
+        )
+        wb_moved = we.render_present_world(t_settled + timedelta(minutes=7), compact_inbound=True, query_hint="晚饭吃啥")
+        assert "地点与活动：闵行校区图书馆三楼｜借两本散文集" in wb_moved
+        assert "此刻坐标：" not in wb_moved
+
+        # Even if dwell < 45m, >= 2 settled self turns AT THIS NEW SCENE folds it!
+        t_lib = t_settled + timedelta(minutes=8)
+        store.add_message(ChatMessage(id=None, speaker="self", text="刚在三楼找座位坐下", at=t_lib))
+        store.add_message(ChatMessage(id=None, speaker="user", text="嗯嗯", at=t_lib + timedelta(minutes=1)))
+        store.add_message(ChatMessage(id=None, speaker="self", text="翻开第一页了", at=t_lib + timedelta(minutes=5)))
+        wb_turns_folded = we.render_present_world(t_lib + timedelta(minutes=6), compact_inbound=True, query_hint="哈哈")
+        assert "此刻坐标：闵行校区图书馆三楼（借两本散文集｜" in wb_turns_folded
+
+        # Trigger (2): low energy / physiological discomfort immediately unfolds settled scene!
+        we.save_embodied(
+            EmbodiedState(
+                location="闵行校区图书馆三楼",
+                current_activity="借两本散文集",
+                appearance="米白高领毛衣配深灰百褶裙，长发低扎",
+                physical_feel="精力正常",
+                asleep=False,
+                awake_hours=15.0,
+                energy_level=0.20,
+                updated_at=t_lib + timedelta(minutes=6),
+            )
+        )
+        wb_tired = we.render_present_world(t_lib + timedelta(minutes=7), compact_inbound=True, query_hint="哈哈")
+        assert "此刻坐标：" not in wb_tired and "很困" in wb_tired
+    finally:
+        store.close()
+
+
+
 
 

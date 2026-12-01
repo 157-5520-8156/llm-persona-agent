@@ -699,6 +699,18 @@ def _render_sensory_weather(raw_weather: str) -> str:
     return "，".join(bits) if bits else txt
 
 
+_NEUTRAL_FEEL_STRS: frozenset[str] = frozenset(
+    {"", "精力正常", "状态自然", "状态平稳", "醒来不久，还在缓神", "清醒放松", "轻松", "平静放松", "松弛平静"}
+)
+_EMBODIED_PROBE_CUES: tuple[str, ...] = (
+    "在哪", "干嘛", "做啥", "忙啥", "忙吗", "干啥",
+    "穿啥", "穿什", "衣服", "外套", "天气", "冷吗", "冷不", "热吗", "热不",
+    "下雨", "下雪", "降温", "几度", "照片", "拍照", "拍个", "拍张",
+    "周围", "身边", "旁边", "有人", "怎么了", "还好吗",
+)
+_CORE_NPC_NAME_BY_ID: dict[str, str] = {row[0]: row[1] for row in _CORE_NPCS}
+
+
 class WorldEngine:
     """Independent external reality engine persisted via MindV3Store."""
 
@@ -772,6 +784,31 @@ class WorldEngine:
         return EmbodiedState()
 
     def save_embodied(self, state: EmbodiedState) -> None:
+        ts_dt = to_shanghai(state.updated_at) or self._clock.now()
+        norm_loc = (state.location or "").strip()
+        norm_app = (state.appearance or "").strip()
+        norm_cp = (state.co_presence or "").strip()
+        raw_anchor = self.store.load_kv("embodied_scene_anchor")
+        prev_chg = to_shanghai(raw_anchor.get("changed_at")) if isinstance(raw_anchor, dict) else None
+        same_scene = (
+            isinstance(raw_anchor, dict)
+            and str(raw_anchor.get("location") or "").strip() == norm_loc
+            and str(raw_anchor.get("appearance") or "").strip() == norm_app
+            and str(raw_anchor.get("co_presence") or "").strip() == norm_cp
+            and prev_chg is not None
+            and prev_chg <= ts_dt
+        )
+        if not same_scene:
+            self.store.save_kv(
+                "embodied_scene_anchor",
+                {
+                    "location": norm_loc,
+                    "appearance": norm_app,
+                    "co_presence": norm_cp,
+                    "changed_at": ts_dt.isoformat(),
+                },
+                at=ts_dt,
+            )
         self.store.save_kv("embodied_state", state.to_dict(), at=state.updated_at)
 
     def live_physiology_snapshot(self, now: datetime) -> dict[str, float | bool]:
@@ -907,6 +944,8 @@ class WorldEngine:
         if save:
             self.save_embodied(e)
             meta = self._load_meta()
+            if (ss := to_shanghai(meta.get("sleep_started_at"))) is not None:
+                meta["last_sleep_window"] = {"start": ss.isoformat(), "end": local.isoformat()}
             meta.pop("sleep_started_at", None)
             meta["last_woke_up_at"] = local.isoformat()
             self._save_meta(meta, at=local)
@@ -1027,6 +1066,8 @@ class WorldEngine:
             if (not force_wake) and slept_hours < 0.5:
                 return e
             self.reset_affect_on_sleep(now=local, slept_hours=slept_hours, embodied=e, save=False)
+            if sleep_started is not None:
+                m["last_sleep_window"] = {"start": sleep_started.isoformat(), "end": local.isoformat()}
             m.pop("sleep_started_at", None)
             m["last_woke_up_at"] = local.isoformat()
             act_str = _clean_activity(prop.activity)
@@ -2468,9 +2509,58 @@ class WorldEngine:
                 return False
             q_cbi = _prehistory_content_bigrams(q)
             t_cbi = _prehistory_content_bigrams(t)
-            return bool(q_cbi and t_cbi and len(q_cbi & t_cbi) >= 2)
+            if not q_cbi or not t_cbi:
+                return False
+            min_hits = 1 if len(q_cbi) <= 3 else 2
+            return len(q_cbi & t_cbi) >= min_hits
+
+        def _query_probes_embodied() -> bool:
+            q = (query_hint or "").strip()
+            if len(q) < 2:
+                return False
+            if any(tok in q for tok in _EMBODIED_PROBE_CUES):
+                return True
+            cp_text = (e.co_presence or "").strip()
+            if cp_text and any(k in q for k in ("语音", "打电话", "连麦")):
+                return True
+            if cp_text and any(
+                alias in q and ((_CORE_NPC_NAME_BY_ID.get(tid) or "") in cp_text or alias in cp_text)
+                for alias, tid in _NPC_RELATION_ALIASES.items()
+            ):
+                return True
+            return any(
+                _query_probes_text(fld)
+                for fld in (
+                    e.location,
+                    e.appearance,
+                    e.current_activity,
+                    e.weather,
+                    e.physical_friction,
+                    e.co_presence,
+                )
+            )
+
+        raw_scene_anchor = self.store.load_kv("embodied_scene_anchor")
+        norm_loc_cur = (e.location or "").strip()
+        norm_app_cur = (e.appearance or "").strip()
+        norm_cp_cur = (e.co_presence or "").strip()
+        if (
+            isinstance(raw_scene_anchor, dict)
+            and str(raw_scene_anchor.get("location") or "").strip() == norm_loc_cur
+            and str(raw_scene_anchor.get("appearance") or "").strip() == norm_app_cur
+            and str(raw_scene_anchor.get("co_presence") or "").strip() == norm_cp_cur
+        ):
+            scene_changed_at = (
+                to_shanghai(raw_scene_anchor.get("changed_at"))
+                or to_shanghai(e.updated_at)
+                or local
+            )
+        else:
+            scene_changed_at = to_shanghai(e.updated_at) or local
+        scene_dwell_min = max(0.0, (local - scene_changed_at).total_seconds() / 60.0)
 
         recent_self_turns: list[tuple[str, set[str], set[str]]] = []
+        settled_self_turns = 0
         visible_self_all_clean: list[str] = []
         visible_self_all_cbi: set[str] = set()
         if compact_inbound and (
@@ -2520,12 +2610,16 @@ class WorldEngine:
                 else:
                     if cur_stop_bi or cur_cbi:
                         recent_self_turns.append((" ".join(cur_parts), cur_stop_bi, cur_cbi))
+                        if cur_turn_at is not None and cur_turn_at >= scene_changed_at:
+                            settled_self_turns += 1
                     cur_turn_at = m_at
                     cur_parts = [clean_txt] if clean_txt else []
                     cur_stop_bi = set(m_stop_bi)
                     cur_cbi = set(m_cbi)
             if cur_stop_bi or cur_cbi:
                 recent_self_turns.append((" ".join(cur_parts), cur_stop_bi, cur_cbi))
+                if cur_turn_at is not None and cur_turn_at >= scene_changed_at:
+                    settled_self_turns += 1
 
         def _embodied_field_voiced(field_text: str) -> bool:
             if not compact_inbound or not recent_self_turns:
@@ -2549,57 +2643,92 @@ class WorldEngine:
         compact_omit_appearance = compact_inbound and (is_default_appearance or appearance_voiced)
         somatic_suffix = f"；{somatic_note}" if somatic_note else ""
         weather_display = _render_sensory_weather(e.weather) if compact_inbound else e.weather
-        if is_stale_scene and e.updated_at is not None:
-            prev_hm = e.updated_at.astimezone(SHANGHAI_TZ).strftime("%H:%M")
-            h_ago = round(stale_min / 60.0, 1)
-            h_str = str(int(h_ago)) if h_ago.is_integer() else f"{h_ago:.1f}"
-            loc_act_line = (
-                f"上一次地点与活动快照（记录于 {prev_hm}，距此刻已过去约 {h_str} 小时，"
-                f"那段活动早已自然结束、人早已离开当时场所；此刻暂无新快照，"
-                f"请按此刻 {local.strftime('%H:%M')}（{wday}·{daypart}）的真实大学日常自然衔接，切勿把几小时前的旧地点说成正在发生）"
-            )
-            env_line = weather_display
-            if compact_omit_appearance:
-                appearance_row = (
-                    f"此刻状态：{status_clause}{somatic_suffix}"
-                    if somatic_suffix
-                    else f"此刻状态：{status_clause}"
-                )
-            else:
-                appearance_row = f"外观与体感：{e.appearance}{somatic_suffix}（{status_clause}）"
-        else:
-            act_voiced = bool((e.current_activity or "").strip()) and _embodied_field_voiced(e.current_activity)
-            act_suffix = "（刚才聊过，现场未变）" if act_voiced else ""
-            loc_str = (e.location or "").strip()
-            loc_act_line = (
-                f"地点与活动：{loc_str}｜{e.current_activity}{act_suffix}"
-                if loc_str
-                else f"此刻活动：{e.current_activity}{act_suffix}"
-            )
-            env_line = f"{weather_display}；{e.co_presence}" if e.co_presence else weather_display
-            feel_text = (e.physical_feel or "").strip()
-            if somatic_note and somatic_note not in feel_text:
-                if feel_text in {"", "精力正常", "状态自然"}:
-                    feel_text = somatic_note
-                else:
-                    feel_text = f"{feel_text}；{somatic_note}"
-            if compact_omit_appearance:
-                appearance_row = f"此刻体感：{feel_text}（{status_clause}）"
-            else:
-                appearance_row = f"外观与体感：{e.appearance}；{feel_text}（{status_clause}）"
+
+        is_settled_scene = (scene_dwell_min >= 45.0) or (settled_self_turns >= 2)
+        has_unvoiced_friction = bool((e.physical_friction or "").strip()) and not _embodied_field_voiced(
+            e.physical_friction
+        )
+        feel_str = (e.physical_feel or "").strip()
+        has_notable_feel = (
+            bool(feel_str)
+            and (feel_str not in _NEUTRAL_FEEL_STRS)
+            and not _embodied_field_voiced(feel_str)
+        )
+        sensory_adapted = bool(
+            compact_inbound
+            and not e.asleep
+            and not is_stale_scene
+            and is_settled_scene
+            and not somatic_note
+            and not has_notable_feel
+            and not has_unvoiced_friction
+            and not _query_probes_embodied()
+        )
 
         # Test/deterministic check: check existing `test_render_present_world_cst_and_calendar_cues`
         # expects "2026-04-12 14:15 (周日·下午，北京时间)" exact substring — keep exact format!
-        lines = [
-            f"当前时间：{hhmm} ({wday}·{daypart}，北京时间)",
-            f"当前人生阶段：{bio['age']} 岁｜{bio['season']}{bio['decade']}｜{bio['life_stage']}",
-            loc_act_line,
-            f"天气与身边环境：{env_line}",
-            appearance_row,
-        ]
-        if e.physical_friction and not is_stale_scene:
-            fric_suffix = "（刚才聊过，现场未变）" if _embodied_field_voiced(e.physical_friction) else ""
-            lines.append(f"当下现实限制：{e.physical_friction}{fric_suffix}")
+        if sensory_adapted:
+            loc_head = (e.location or "").strip() or "宿舍"
+            act_head = (e.current_activity or "").strip() or "待着"
+            coord_tail = f"{act_head}｜{weather_display}" if weather_display else act_head
+            lines = [
+                f"当前时间：{hhmm} ({wday}·{daypart}，北京时间)｜阶段：{bio['age']}岁·{bio['season']}{bio['decade']}（{bio['life_stage']}）",
+                f"此刻坐标：{loc_head}（{coord_tail}）",
+            ]
+        else:
+            if is_stale_scene and e.updated_at is not None:
+                prev_hm = e.updated_at.astimezone(SHANGHAI_TZ).strftime("%H:%M")
+                h_ago = round(stale_min / 60.0, 1)
+                h_str = str(int(h_ago)) if h_ago.is_integer() else f"{h_ago:.1f}"
+                loc_act_line = (
+                    f"上一次地点与活动快照（记录于 {prev_hm}，距此刻已过去约 {h_str} 小时，"
+                    f"那段活动早已自然结束、人早已离开当时场所；此刻暂无新快照，"
+                    f"请按此刻 {local.strftime('%H:%M')}（{wday}·{daypart}）的真实大学日常自然衔接，切勿把几小时前的旧地点说成正在发生）"
+                )
+                env_line = weather_display
+                if compact_omit_appearance:
+                    appearance_row = (
+                        f"此刻状态：{status_clause}{somatic_suffix}"
+                        if somatic_suffix
+                        else f"此刻状态：{status_clause}"
+                    )
+                else:
+                    appearance_row = f"外观与体感：{e.appearance}{somatic_suffix}（{status_clause}）"
+            else:
+                act_voiced = bool((e.current_activity or "").strip()) and _embodied_field_voiced(
+                    e.current_activity
+                )
+                act_suffix = "（刚才聊过，现场未变）" if act_voiced else ""
+                loc_str = (e.location or "").strip()
+                loc_act_line = (
+                    f"地点与活动：{loc_str}｜{e.current_activity}{act_suffix}"
+                    if loc_str
+                    else f"此刻活动：{e.current_activity}{act_suffix}"
+                )
+                env_line = f"{weather_display}；{e.co_presence}" if e.co_presence else weather_display
+                feel_text = feel_str
+                if somatic_note and somatic_note not in feel_text:
+                    if feel_text in {"", "精力正常", "状态自然"}:
+                        feel_text = somatic_note
+                    else:
+                        feel_text = f"{feel_text}；{somatic_note}"
+                if compact_omit_appearance:
+                    appearance_row = f"此刻体感：{feel_text}（{status_clause}）"
+                else:
+                    appearance_row = f"外观与体感：{e.appearance}；{feel_text}（{status_clause}）"
+
+            lines = [
+                f"当前时间：{hhmm} ({wday}·{daypart}，北京时间)",
+                f"当前人生阶段：{bio['age']} 岁｜{bio['season']}{bio['decade']}｜{bio['life_stage']}",
+                loc_act_line,
+                f"天气与身边环境：{env_line}",
+                appearance_row,
+            ]
+            if e.physical_friction and not is_stale_scene:
+                fric_suffix = (
+                    "（刚才聊过，现场未变）" if _embodied_field_voiced(e.physical_friction) else ""
+                )
+                lines.append(f"当下现实限制：{e.physical_friction}{fric_suffix}")
 
         cues = self.special_date_cues(local)
         if cues:

@@ -562,6 +562,19 @@ class MindV3Store:
                 (new_mem_id, old_mem_id),
             )
 
+    def touch_memory_timestamp(self, mem_id: str, at: datetime) -> bool:
+        """Refresh `occurred_at` on an active memory when reconsolidated without duplicating rows."""
+        clean_id = str(mem_id or "").strip()
+        if not clean_id:
+            return False
+        ts = (to_shanghai(at) or self._clock.now()).isoformat()
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE episodic_memories SET occurred_at=? WHERE mem_id=? AND superseded_by IS NULL",
+                (ts, clean_id),
+            )
+            return cur.rowcount > 0
+
     def mark_memory_known_by_user(self, mem_id: str) -> bool:
         with self._lock:
             row = self._conn.execute(
@@ -1021,6 +1034,54 @@ def latest_sleep_reset_at(store: Any) -> datetime | None:
     return max(cands) if cands else None
 
 
+def _compute_tail_slice_start(
+    tail: list[ChatMessage],
+    deferred_ids: set[int],
+    *,
+    max_read_tail: int,
+    sleep_reset: datetime | None = None,
+) -> int:
+    """Compute a clean history slice start preserving unread bursts, deferred sensory turns, and post-sleep turns."""
+    first_protected_idx = len(tail)
+    idx = len(tail) - 1
+    while idx >= 0 and tail[idx].speaker == "user":
+        first_protected_idx = idx
+        idx -= 1
+    for i, m in enumerate(tail):
+        if deferred_ids and m.id is not None and m.id in deferred_ids:
+            first_protected_idx = min(first_protected_idx, i)
+            break
+    if sleep_reset is not None:
+        for i, m in enumerate(tail):
+            m_at = to_shanghai(getattr(m, "at", None))
+            if m_at is not None and m_at >= sleep_reset:
+                first_protected_idx = min(first_protected_idx, i)
+                break
+    if sleep_reset is not None and first_protected_idx <= max_read_tail:
+        return 0
+    slice_start = (
+        max(0, first_protected_idx - max_read_tail)
+        if sleep_reset is not None
+        else max(0, min(len(tail) - max_read_tail, first_protected_idx))
+    )
+    # Never split an adjacent <=3m same-speaker user burst at slice_start
+    while (
+        slice_start > 0
+        and tail[slice_start].speaker == "user"
+        and tail[slice_start - 1].speaker == "user"
+        and abs((tail[slice_start].at - tail[slice_start - 1].at).total_seconds()) <= 180.0
+    ):
+        slice_start -= 1
+    # Snap forward to a clean `user` turn boundary when strictly before protected messages
+    if slice_start < first_protected_idx and tail[slice_start].speaker != "user":
+        cand = slice_start
+        while cand < first_protected_idx and tail[cand].speaker != "user":
+            cand += 1
+        if cand < first_protected_idx:
+            slice_start = cand
+    return slice_start
+
+
 def select_native_history_messages(
     store: Any,
     *,
@@ -1028,46 +1089,34 @@ def select_native_history_messages(
     is_inbound: bool,
     persist_anchor: bool = False,
 ) -> tuple[list[ChatMessage], set[int]]:
-    """Align visible chat window strictly with `native_history_anchor_id`."""
+    """Align visible chat window strictly with `native_history_anchor_id` (plus overnight page-turn)."""
     deferred_ids = set() if is_inbound else deferred_sensory_msg_ids(store)
     if hasattr(store, "messages_from_id"):
         anchor_id = int(store.load_kv("native_history_anchor_id", 0) or 0)
         recent = store.messages_from_id(anchor_id, limit=49) if anchor_id > 0 else []
+        sleep_reset = latest_sleep_reset_at(store)
+        anchor_at = to_shanghai(getattr(recent[0], "at", None)) if recent else None
+        crossed_sleep = bool(sleep_reset is not None and anchor_at is not None and anchor_at < sleep_reset)
         if anchor_id <= 0 or not recent or len(recent) > 40:
             # Cold-start existing DB, >40-row epoch rollover, or >48-msg backlog:
             # ALWAYS snap to the TRUE LIVE TAIL (never head-capped ASC rows 1..48!).
             tail = store.recent_messages(limit=48)
-            first_protected_idx = len(tail)
-            idx = len(tail) - 1
-            while idx >= 0 and tail[idx].speaker == "user":
-                first_protected_idx = idx
-                idx -= 1
-            if deferred_ids:
-                for i, m in enumerate(tail):
-                    if m.id is not None and m.id in deferred_ids:
-                        first_protected_idx = min(first_protected_idx, i)
-                        break
-            slice_start = max(0, min(len(tail) - 20, first_protected_idx))
-            # Never split an adjacent <=3m same-speaker user burst at slice_start
-            while (
-                slice_start > 0
-                and tail[slice_start].speaker == "user"
-                and tail[slice_start - 1].speaker == "user"
-                and abs((tail[slice_start].at - tail[slice_start - 1].at).total_seconds()) <= 180.0
-            ):
-                slice_start -= 1
-            # Snap forward to a clean `user` turn boundary when strictly before protected messages
-            if slice_start < first_protected_idx and tail[slice_start].speaker != "user":
-                cand = slice_start
-                while cand < first_protected_idx and tail[cand].speaker != "user":
-                    cand += 1
-                if cand < first_protected_idx:
-                    slice_start = cand
+            slice_start = _compute_tail_slice_start(tail, deferred_ids, max_read_tail=20)
             recent = tail[slice_start:]
-            if persist_anchor and recent and recent[0].id is not None:
-                new_anchor = int(recent[0].id)
-                if new_anchor != anchor_id:
-                    store.save_kv("native_history_anchor_id", new_anchor, at=now_cst)
+        elif crossed_sleep:
+            # Cross-sleep page-turn: keep last 1-2 pre-sleep turns (<=6 read rows) + ALL sleep/post-sleep/unread rows
+            slice_start = _compute_tail_slice_start(
+                recent,
+                deferred_ids,
+                max_read_tail=6,
+                sleep_reset=sleep_reset,
+            )
+            if slice_start > 0:
+                recent = recent[slice_start:]
+        if persist_anchor and recent and recent[0].id is not None:
+            new_anchor = int(recent[0].id)
+            if new_anchor != anchor_id:
+                store.save_kv("native_history_anchor_id", new_anchor, at=now_cst)
     else:
         recent = store.recent_messages(limit=24)
     visible = [

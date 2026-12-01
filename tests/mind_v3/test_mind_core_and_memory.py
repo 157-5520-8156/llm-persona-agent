@@ -2778,3 +2778,281 @@ async def test_a1_consolidation_empty_clear_anchor_exit_semantic_retire_and_pros
         store.close()
 
 
+@pytest.mark.asyncio
+async def test_a2_sleep_reconsolidation_privacy_anchor_unload_and_page_turn() -> None:
+    """Commit A2 boundaries:
+    1) Working-memory sleep metabolism keeps <8h pre-sleep thoughts once, sinks >=8h thoughts &
+       transient same-day counterpart threads to MemoryRiver preserving `known_by` privacy.
+    2) Recalled River memories re-entering working memory touch/update timestamp cleanly without duplication.
+    3) Overnight-past concrete schedule anchors unload cleanly from foreground while staying in MemoryRiver.
+    4) `select_native_history_messages` stays byte-locked within the same waking epoch and smoothly
+       turns pages across `last_sleep_reset_at`, retaining <=6 pre-sleep read msgs + ALL unread bursts.
+    """
+    from companion_daemon.mind_v3.clock import FakeClock
+    from companion_daemon.mind_v3.models import EpisodicMemory, MindAction
+    from companion_daemon.mind_v3.store import select_native_history_messages
+
+    cfg = _make_config()
+    store = MindV3Store(":memory:")
+    river = MemoryRiver(cfg, store)
+    try:
+        mind = MindCore(cfg, store, river, FakeLLMClient([]))  # type: ignore[arg-type]
+        day1_am = _cst(2026, 11, 20, 14, 0)
+        day1_late_chat = _cst(2026, 11, 20, 23, 50)
+        day1_late_solo = _cst(2026, 11, 20, 23, 55)
+        day2_wake = _cst(2026, 11, 21, 7, 30)
+        day3_wake = _cst(2026, 11, 22, 7, 30)
+
+        # Pre-seed private schedule + old private River memory for ToM fail-closed & River -> Work reconsolidation test
+        old_mem = EpisodicMemory(
+            mem_id="mem:waipo-record",
+            kind="episodic_world",
+            text="去年整理旧书桌发现抽屉里压着外婆旧病历单",
+            occurred_at=day1_am - timedelta(days=15),
+            known_by={"self"},
+        )
+        priv_hosp = EpisodicMemory(
+            mem_id="mem:priv-hosp",
+            kind="episodic_world",
+            text="昨天悄悄去校医院查了血常规等结果",
+            occurred_at=day1_am - timedelta(days=2),
+            known_by={"self"},
+        )
+        book_prosp = EpisodicMemory(
+            mem_id="mem:bookshop-prosp",
+            kind="episodic_world",
+            text="明天下午给嘉兴老街书店寄一本绝版散文集",
+            occurred_at=day1_am,
+            known_by={"self"},
+            prospective_at=day2_wake + timedelta(hours=7),
+        )
+        store.add_memory(old_mem)
+        store.add_memory(priv_hosp)
+        store.add_memory(book_prosp)
+
+        # Unrelated event sharing proper noun "嘉兴老街书店" MUST NOT cancel book_prosp!
+        assert river.complete_matching_prospective(["把嘉兴老街书店门口坏掉的旧灯牌拆下来换新"], now=day1_am) == 0
+        assert any("绝版散文集" in c for c in river.prospective_countdown_cues(day2_wake))
+
+        # Private {"self"} memory recalled silently into lingering_thoughts during inbound_qq (without voicing it)
+        # MUST preserve known_by={"self"} and never duplicate as {"self", "user"} on sleep!
+        await mind._apply_notebook_update(
+            MindAction(messages=["没事我刚才在找东西"], notebook_update={"add_lingering_thought": "昨天悄悄去校医院查了血常规等结果还没出"}),
+            now_cst=day1_am + timedelta(minutes=5),
+            wakeup_kind="inbound_qq",
+        )
+
+        # Add working-memory items at distinct times & scopes
+        await mind._apply_notebook_update(
+            MindAction(messages=["好呀"], notebook_update={"add_lingering_thought": "上午图书馆遇到的学姐还没还书签"}),
+            now_cst=day1_am,
+            wakeup_kind="inbound_qq",
+        )
+        await mind._apply_notebook_update(
+            MindAction(
+                messages=["先不说了"],
+                notebook_update={
+                    "update_counterpart_thread": "今晚要去东门驿站取大箱子",
+                    "new_concrete_anchor": [
+                        "今天下午三点交文学社报名表",
+                        "明天下午两点去打印店取装订好的资料",
+                        "他说最近很喜欢老街巷口那家芝麻糊",
+                        "他说自己晚上九点后不喝咖啡",
+                        "今天天气冷得很快",
+                        "11月25日交现代文学期末论文",
+                        "他生日是12月5日",
+                    ],
+                },
+            ),
+            now_cst=day1_am,
+            wakeup_kind="inbound_qq",
+        )
+        await mind._apply_notebook_update(
+            MindAction(messages=["好"], notebook_update={"update_counterpart_thread": "这周都在熬夜赶考研复试材料"}),
+            now_cst=day1_am + timedelta(minutes=10),
+            wakeup_kind="inbound_qq",
+        )
+        await mind._apply_notebook_update(
+            MindAction(messages=["晚安"], notebook_update={"add_lingering_thought": "刚才他突然说下周要出差有点措手不及"}),
+            now_cst=day1_late_chat,
+            wakeup_kind="inbound_qq",
+        )
+        await mind._apply_notebook_update(
+            MindAction(messages=[], notebook_update={"add_lingering_thought": "爸爸在电话里那声叹气一直没接上话"}),
+            now_cst=day1_late_solo,
+            wakeup_kind="solitary",
+        )
+        # River -> Work reconsolidation: solitary reflection recalls existing private memory into lingering_thoughts
+        await mind._apply_notebook_update(
+            MindAction(messages=[], notebook_update={"add_lingering_thought": "去年整理旧书桌发现抽屉里压着外婆旧病历单，刚才又想起来"}),
+            now_cst=day1_am + timedelta(minutes=20),
+            wakeup_kind="solitary",
+        )
+        touched_row = [m for m in store.all_active_memories(limit=50) if m.mem_id == "mem:waipo-record"][0]
+        assert touched_row.occurred_at == day1_am + timedelta(minutes=20)
+
+        # Anchor-table setup for Day 2 check
+        assert any("文学社报名表" in a for a in mind.notebook.concrete_anchors)
+        assert any("打印店" in a for a in mind.notebook.concrete_anchors)
+
+        # Sleep 1 (Day 2 07:30):
+        # - <8h pre-sleep thoughts (23:50 & 23:55) SURVIVE overnight
+        # - >=8h daytime chat thought (14:00) & solitary reconsolidated thought (14:20) SINK cleanly!
+        # - >=8h transient same-day counterpart thread ("今晚") SINKS; ongoing thread ("这周") STAYS
+        # - Yesterday's "文学社报名表" UNLOADS from concrete_anchors; today's "明天（11-21）打印店" & timeless "芝麻糊" STAY
+        mind.apply_sleep_homeostasis(now=day2_wake, slept_well=True)
+        assert all("还书签" not in t for t in mind.notebook.lingering_thoughts)
+        assert all("外婆旧病历单" not in t for t in mind.notebook.lingering_thoughts)
+        assert any("下周要出差" in t for t in mind.notebook.lingering_thoughts)
+        assert any("那声叹气" in t for t in mind.notebook.lingering_thoughts)
+        assert all("东门驿站" not in c for c in mind.notebook.counterpart_threads)
+        assert any("考研复试" in c for c in mind.notebook.counterpart_threads)
+        assert all("文学社报名表" not in a for a in mind.notebook.concrete_anchors)
+        assert any("打印店" in a for a in mind.notebook.concrete_anchors)
+        assert any("芝麻糊" in a for a in mind.notebook.concrete_anchors)
+        assert any("九点后不喝咖啡" in a for a in mind.notebook.concrete_anchors)
+        assert any("天气冷" in a for a in mind.notebook.concrete_anchors)
+        assert any("11月25日交现代文学期末论文" in a for a in mind.notebook.concrete_anchors)
+        assert any("生日是12月5日" in a for a in mind.notebook.concrete_anchors)
+        # Permanent dated fact stays intact even AFTER 12月5日 passes!
+        assert not mind._is_overnight_expired_anchor("[11-20 14:00] 他生日是12月5日", _cst(2026, 12, 6, 7, 30))
+        # Zero duplicate created for reconsolidated memory!
+        waipo_rows = [m for m in store.all_active_memories(limit=50) if "外婆旧病历单" in m.text]
+        assert len(waipo_rows) == 1 and waipo_rows[0].known_by == {"self"}
+        # "还书签" kept {"self", "user"} scope; private recalled hospital check stayed {"self"} with zero duplicate!
+        assert any("还书签" in m.text and "user" in m.known_by for m in store.all_active_memories(limit=50))
+        hosp_rows = [m for m in store.all_active_memories(limit=50) if "校医院查了血常规" in m.text]
+        assert len(hosp_rows) == 1 and hosp_rows[0].known_by == {"self"}
+        assert any("文学社报名表" in m.text for m in store.all_active_memories(limit=50))
+
+        # Sleep 2 (Day 3 07:30): yesterday's kept thoughts (>=8h) sink with strict ToM privacy + Day-2 "打印店" unloads!
+        mind.apply_sleep_homeostasis(now=day3_wake, slept_well=True)
+        assert mind.notebook.lingering_thoughts == []
+        assert all("打印店" not in a for a in mind.notebook.concrete_anchors)
+        assert any("芝麻糊" in a for a in mind.notebook.concrete_anchors)
+        assert any("九点后不喝咖啡" in a for a in mind.notebook.concrete_anchors)
+        assert any("天气冷" in a for a in mind.notebook.concrete_anchors)
+        assert any("11月25日交现代文学期末论文" in a for a in mind.notebook.concrete_anchors)
+        assert any("生日是12月5日" in a for a in mind.notebook.concrete_anchors)
+        # Permanent dated fact stays intact even AFTER 12月5日 passes!
+        assert not mind._is_overnight_expired_anchor("[11-20 14:00] 他生日是12月5日", _cst(2026, 12, 6, 7, 30))
+        sigh_mems = [m for m in store.all_active_memories(limit=50) if "那声叹气" in m.text]
+        trip_mems = [m for m in store.all_active_memories(limit=50) if "下周要出差" in m.text]
+        assert len(sigh_mems) == 1 and sigh_mems[0].known_by == {"self"}
+        assert len(trip_mems) == 1 and trip_mems[0].known_by == {"self", "user"}
+        assert river.detect_prior_knowledge_mismatch("你爸爸电话里那声叹气是怎么回事呀") is not None
+
+        # 4. Cross-sleep conversation page-turn vs daytime KV cache anchor lock
+        store.save_kv("last_sleep_reset_at", _cst(2026, 11, 20, 8, 0).isoformat(), at=day1_am)
+        first_id = store.add_message(ChatMessage(id=None, speaker="user", text="早0", at=_cst(2026, 11, 20, 9, 0)))
+        store.add_message(ChatMessage(id=None, speaker="self", text="早0答", at=_cst(2026, 11, 20, 9, 1)))
+        for idx in range(1, 8):
+            t_u = _cst(2026, 11, 20, 9 + idx, 0)
+            store.add_message(ChatMessage(id=None, speaker="user", text=f"旧聊问{idx}", at=t_u))
+            store.add_message(ChatMessage(id=None, speaker="self", text=f"旧聊答{idx}", at=t_u + timedelta(minutes=2)))
+        store.save_kv("native_history_anchor_id", first_id, at=day1_am)
+
+        # Same waking epoch: anchor stays 100% locked!
+        vis_same, _ = select_native_history_messages(
+            store, now_cst=_cst(2026, 11, 20, 22, 0), is_inbound=True, persist_anchor=True
+        )
+        assert int(store.load_kv("native_history_anchor_id")) == first_id
+        assert len(vis_same) == 16
+
+        # Cross sleep + 3 unread morning bursts -> anchor moves forward keeping 1-2 turns (<=6 read) + ALL 3 unread!
+        store.save_kv("last_sleep_reset_at", day2_wake.isoformat(), at=day2_wake)
+        for b_i in range(3):
+            store.add_message(
+                ChatMessage(
+                    id=None,
+                    speaker="user",
+                    text=f"早安未读第{b_i}条",
+                    at=day2_wake + timedelta(minutes=10 + b_i * 15),
+                )
+            )
+        # persist_anchor=False peek does NOT mutate kv_state
+        _, _ = select_native_history_messages(
+            store, now_cst=day2_wake + timedelta(hours=1), is_inbound=True, persist_anchor=False
+        )
+        assert int(store.load_kv("native_history_anchor_id")) == first_id
+
+        # persist_anchor=True page-turns cleanly
+        hist_msgs, latest_burst = mind._build_native_chat_history(
+            now_cst=day2_wake + timedelta(hours=1), is_inbound=True
+        )
+        new_anchor = int(store.load_kv("native_history_anchor_id"))
+        assert new_anchor > first_id
+        joined_hist = "\n".join(m["content"] for m in hist_msgs)
+        assert "旧聊问0" not in joined_hist and "早0" not in joined_hist
+        assert "旧聊问5" in joined_hist and "旧聊问7" in joined_hist
+        assert len(hist_msgs) <= 6
+        assert all(f"早安未读第{b_i}条" in latest_burst for b_i in range(3))
+
+        # 5. Round-2 A2 ToM & sleep-window checks:
+        #    (a) unvoiced `<想>` thought in replied inbound `bookkeep_turns` MUST fail closed to `{"self"}`;
+        #    (b) `last_sleep_window` keeps a 22:00 pre-bed worry overnight once while sinking 14:00 daytime worry!
+        bk_llm = FakeLLMClient(
+            [
+                {
+                    "notebook_update": {
+                        "add_lingering_thought": "爸爸闪了腰的事先装作没事没告诉他",
+                    }
+                },
+                {
+                    "notebook_update": {
+                        "add_lingering_thought": "图书馆学姐的绿色银杏书签还没找出来",
+                    }
+                },
+            ]
+        )
+        mind_bk = MindCore(cfg, store, river, bk_llm, clock=FakeClock(_cst(2026, 11, 22, 22, 0)))  # type: ignore[arg-type]
+        # Note: 2-char bubbles ["晚安", "没事"] MUST NOT falsely ground private thoughts containing "没事"/"晚安"!
+        await mind_bk.bookkeep_turns(
+            turns=[
+                {
+                    "at": _cst(2026, 11, 22, 22, 0).isoformat(),
+                    "wakeup_kind": "inbound_qq",
+                    "user_text": "早点睡呀明天还要早课",
+                    "inner_thought": "先别提爸爸闪了腰的事让他跟着操心",
+                    "self_messages": ["晚安", "没事"],
+                }
+            ]
+        )
+        await mind_bk.bookkeep_turns(
+            turns=[
+                {
+                    "at": _cst(2026, 11, 22, 14, 0).isoformat(),
+                    "wakeup_kind": "inbound_qq",
+                    "user_text": "你借的绿色银杏书签找出来还给学姐了吗",
+                    "inner_thought": "还没翻出来",
+                    "self_messages": ["还没找着呢回头再翻翻包"],
+                }
+            ]
+        )
+        store.save_kv(
+            "world_meta",
+            {"last_sleep_window": {"start": "2026-11-22T23:30:00+08:00", "end": "2026-11-23T08:40:00+08:00"}},
+            at=_cst(2026, 11, 23, 8, 40),
+        )
+        mind_bk.apply_sleep_homeostasis(now=_cst(2026, 11, 23, 8, 40), slept_well=True)
+        # 22:00 pre-bed worry had only 1.5h awake (<8h) -> kept Night 1; 14:00 worry had 9.5h awake -> sunk!
+        assert any("爸爸闪了腰的事" in t for t in mind_bk.notebook.lingering_thoughts)
+        assert all("银杏书签" not in t for t in mind_bk.notebook.lingering_thoughts)
+        bookmark_rows = [m for m in store.all_active_memories(limit=60) if "银杏书签" in m.text]
+        assert len(bookmark_rows) == 1 and "user" in bookmark_rows[0].known_by
+
+        # Night 2 sinks the unvoiced `<想>` thought -> MUST fail closed to `known_by == {"self"}`!
+        store.save_kv(
+            "world_meta",
+            {"last_sleep_window": {"start": "2026-11-23T23:30:00+08:00", "end": "2026-11-24T08:40:00+08:00"}},
+            at=_cst(2026, 11, 24, 8, 40),
+        )
+        mind_bk.apply_sleep_homeostasis(now=_cst(2026, 11, 24, 8, 40), slept_well=True)
+        assert all("爸爸闪了腰的事" not in t for t in mind_bk.notebook.lingering_thoughts)
+        father_rows = [m for m in store.all_active_memories(limit=60) if "爸爸闪了腰的事" in m.text]
+        assert len(father_rows) == 1 and father_rows[0].known_by == {"self"}
+    finally:
+        store.close()
+
+
+

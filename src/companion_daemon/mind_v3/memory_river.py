@@ -2163,6 +2163,97 @@ class MemoryRiver:
                     cleared += 1
         return cleared
 
+    def find_matching_active_memory(
+        self,
+        text: str,
+        *,
+        known_by: set[str] | None = None,
+        cue_emb: list[float] | None = None,
+        kinds: tuple[str, ...] = (
+            "episodic_chat",
+            "episodic_world",
+            "counterpart_fact",
+            "self_detail",
+        ),
+    ) -> EpisodicMemory | None:
+        """Find a semantically/lexically equivalent active episodic memory (preferring private `{\"self\"}` first when `known_by is None`)."""
+        clean = strip_prompt_line_tags(text) or (text or "").strip()
+        if not clean:
+            return None
+        target_shared = bool(known_by is not None and "user" in known_by)
+        first_shared_match: EpisodicMemory | None = None
+        for rec in reversed(self.store.all_active_memories(limit=400)):
+            if kinds and rec.kind not in kinds:
+                continue
+            if known_by is not None and ("user" in rec.known_by) != target_shared:
+                continue
+            rec_clean = strip_prompt_line_tags(rec.text) or rec.text.strip()
+            if (
+                is_near_duplicate_thought(rec_clean, clean)
+                or matches_resolution_cue(
+                    rec_clean,
+                    clean,
+                    target_emb=rec.embedding,
+                    cue_emb=cue_emb,
+                    min_lex=_THOUGHT_DUP_LEX_MIN,
+                )
+            ):
+                if "user" not in rec.known_by or known_by is not None:
+                    return rec
+                if first_shared_match is None:
+                    first_shared_match = rec
+        return first_shared_match
+
+    def reconsolidate_recalled_match(
+        self,
+        text: str,
+        *,
+        now: datetime,
+        known_by: set[str] | None = None,
+        cue_emb: list[float] | None = None,
+    ) -> EpisodicMemory | None:
+        """Refresh active River trace timestamp when recalled material re-enters working memory."""
+        now_cst = to_shanghai(now) or self._clock.now()
+        matched = self.find_matching_active_memory(text, known_by=known_by, cue_emb=cue_emb)
+        if matched is None:
+            return None
+        if hasattr(self.store, "touch_memory_timestamp"):
+            self.store.touch_memory_timestamp(matched.mem_id, now_cst)
+        return matched
+
+    def archive_sunk_working_memory(
+        self,
+        text: str,
+        *,
+        kind: str = "episodic_chat",
+        occurred_at: datetime,
+        known_by: set[str],
+    ) -> tuple[EpisodicMemory | None, bool]:
+        """Archive a sunk working-memory item into MemoryRiver without creating duplicates or leaking ToM privacy."""
+        clean = strip_prompt_line_tags(text) or (text or "").strip()
+        if not clean:
+            return None, False
+        occ_cst = to_shanghai(occurred_at) or self._clock.now()
+        final_kb = set(known_by) if known_by else {"self"}
+        search_scope = None if "user" in final_kb else {"self"}
+        existing = self.find_matching_active_memory(clean, known_by=search_scope)
+        if existing is not None:
+            if occ_cst > existing.occurred_at and hasattr(self.store, "touch_memory_timestamp"):
+                self.store.touch_memory_timestamp(existing.mem_id, occ_cst)
+            return existing, False
+        mem = EpisodicMemory(
+            mem_id=f"mem:{uuid.uuid4().hex[:12]}",
+            kind=(kind or ("episodic_chat" if "user" in final_kb else "episodic_world")).strip(),
+            text=clean,
+            occurred_at=occ_cst,
+            known_by=final_kb,
+            embedding=None,
+            prospective_at=None,
+            superseded_by=None,
+        )
+        self.store.add_memory(mem)
+        return mem, True
+
 
 __all__ = [
     "MemoryRiver",

@@ -1582,18 +1582,18 @@ async def test_track_b_direction_a_context_hygiene_anti_echo_and_tier1_promotion
         )
         assert recall_kwargs_log[-1]["low_bandwidth"] is True
 
-        # 7) Overnight sleep NEVER regex-deletes dated unresolved grievances; list `resolved_thought_keyword` clears errands
+        # 7) Overnight sleep (<8h pre-sleep) keeps dated unresolved grievances once; >=8h archives to MemoryRiver!
         await mind._apply_notebook_update(
             MindAction(
                 messages=["嗯"],
                 notebook_update={"add_lingering_thought": "今晚他爽约还敷衍，心里还有点堵"},
             ),
-            now_cst=_cst(2026, 11, 27, 22, 0),
+            now_cst=_cst(2026, 11, 27, 23, 50),
             wakeup_kind="inbound_qq",
         )
         mind.notebook.lingering_thoughts.append("嘉兴老街书店年底的账")
         assert any("今晚（11-27）" in t for t in mind.notebook.lingering_thoughts)
-        mind.apply_sleep_homeostasis(now=_cst(2026, 11, 28, 8, 40), slept_well=True)
+        mind.apply_sleep_homeostasis(now=_cst(2026, 11, 28, 7, 40), slept_well=True)
         assert any("11-27" in t and "爽约" in t for t in mind.notebook.lingering_thoughts)
         assert any("嘉兴老街书店年底的账" in t for t in mind.notebook.lingering_thoughts)
 
@@ -1606,6 +1606,14 @@ async def test_track_b_direction_a_context_hygiene_anti_echo_and_tier1_promotion
         assert all("论文提纲" not in t and "借书" not in t for t in mind.notebook.lingering_thoughts)
         assert any("嘉兴老街书店" in t for t in mind.notebook.lingering_thoughts)
         assert any("爽约" in t for t in mind.notebook.lingering_thoughts)
+
+        # Next night after >=8h daytime hang, "11-27 爽约" sinks as shared chat memory while
+        # unknown-origin manual entry "嘉兴老街书店年底的账" fails closed to private `{"self"}`!
+        mind.apply_sleep_homeostasis(now=_cst(2026, 11, 29, 7, 40), slept_well=True)
+        assert all("爽约" not in t for t in mind.notebook.lingering_thoughts)
+        assert any("爽约" in m.text and "user" in m.known_by for m in rt.store.all_active_memories(limit=50))
+        ledger_mems = [m for m in rt.store.all_active_memories(limit=50) if "年底的账" in m.text]
+        assert len(ledger_mems) == 1 and ledger_mems[0].known_by == {"self"}
     finally:
         await rt.aclose()
 
