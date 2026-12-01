@@ -728,6 +728,9 @@ def _clean_atlas_text(raw: str) -> str:
 
 
 _SEMANTIC_ORIGIN_SEP = "｜来源印象："
+ACUTE_TENSION_AFFECT_DIMS = frozenset(
+    {"hurt", "sadness", "loneliness", "anger", "resentment", "anxiety"}
+)
 _AFFECT_NEGATION_RE = re.compile(
     r"(?:不怎么|不再|不太|没那么|没有那么|并没有|并不|没有|并无|不算|谈不上|毫不|没什么|没怎么|不|没)"
     r"(?:[^\s，。！？；、,]{1,4}[和与跟及或])?$"
@@ -2256,6 +2259,7 @@ class MemoryRiver:
 
 
 __all__ = [
+    "ACUTE_TENSION_AFFECT_DIMS",
     "MemoryRiver",
     "_CJK_NOISE_RE",
     "_GENERIC_TEMPORAL_BIGRAMS",

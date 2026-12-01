@@ -28,12 +28,17 @@ from .external_feeds import ExternalFeedsClient
 from .living_lexicon import record_living_lexicon_entry
 from .llm_client import UnifiedLLMClient
 from .memory_river import (
+    _THOUGHT_BGE_WITH_BIGRAM_MIN,
     _prehistory_content_bigrams,
     _soft_hazy_clip,
+    ACUTE_TENSION_AFFECT_DIMS,
     asymmetric_content_covered,
+    bigram_overlap_ratio,
     filter_unresolved_by_cues,
+    infer_active_affect_dims,
     matches_resolution_cue,
     strip_prompt_line_tags,
+    thought_bigrams,
 )
 from .models import (
     SHANGHAI_TZ,
@@ -43,6 +48,7 @@ from .models import (
     WorldEvent,
     normalize_home_city,
     normalize_location_kind,
+    parse_affect_delta,
     to_shanghai,
 )
 from .store import MindV3Store, select_visible_chat_messages
@@ -1178,6 +1184,165 @@ class WorldEngine:
         self.store.save_kv("pending_life_intention", clean[:120], at=local)
         if not self.load_embodied().asleep:
             self.apply_state_proposal(EmbodiedTransitionProposal(activity=clean), now=local)
+        self.stall_active_personal_threads(
+            now=local,
+            reason=f"先去{clean}，这边暂搁",
+            skip_title_cue=clean,
+        )
+
+    # -------------------- Bidirectional Personal Threads (3-7d Life Arcs) --------------------
+    @staticmethod
+    def _normalize_personal_thread_state(raw_state: Any) -> str:
+        s = str(raw_state or "active").strip().lower()
+        if s in {"done", "completed", "finished", "abandoned", "cancelled", "完成", "做完", "放弃", "作罢"}:
+            return "done"
+        if s in {"stalled", "paused", "stuck", "delayed", "搁置", "拖延", "卡壳", "暂停", "停摆"}:
+            return "stalled"
+        return "active"
+
+    @staticmethod
+    def _coerce_personal_threads(raw: Any) -> list[dict[str, str]]:
+        if not isinstance(raw, list):
+            return []
+        out: list[dict[str, str]] = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title") or "").strip()
+            if not title:
+                continue
+            tid = str(item.get("id") or "").strip() or f"pth:{uuid.uuid4().hex[:8]}"
+            state = WorldEngine._normalize_personal_thread_state(item.get("state"))
+            prog = str(item.get("progress") or "").strip()
+            upd_at = str(item.get("updated_at") or "").strip()
+            out.append({"id": tid, "title": title, "progress": prog, "state": state, "updated_at": upd_at})
+        return out
+
+    def get_active_personal_threads(self, *, meta: dict[str, Any] | None = None) -> list[dict[str, str]]:
+        m = meta if meta is not None else self._load_meta()
+        threads = self._coerce_personal_threads(m.get("active_personal_threads"))
+        return [t for t in threads if t["state"] in {"active", "stalled"}][-2:]
+
+    @staticmethod
+    def _matches_thread_title(existing_title: str, candidate_title: str) -> bool:
+        if not existing_title or not candidate_title:
+            return False
+        if existing_title == candidate_title:
+            return True
+        _, ov = bigram_overlap_ratio(thought_bigrams(existing_title), thought_bigrams(candidate_title))
+        return ov >= _THOUGHT_BGE_WITH_BIGRAM_MIN
+
+    def apply_personal_thread_updates(
+        self,
+        updates: Any,
+        *,
+        local: datetime,
+        meta: dict[str, Any] | None = None,
+    ) -> set[str]:
+        """Apply top-down personal-thread additions, progress updates, stalls, and completions."""
+        upd_list = [updates] if isinstance(updates, dict) else (updates if isinstance(updates, list) else [])
+        if not upd_list:
+            return set()
+        own_meta = meta is None
+        m = meta if meta is not None else self._load_meta()
+        active = self._coerce_personal_threads(m.get("active_personal_threads"))
+        archived = self._coerce_personal_threads(m.get("archived_personal_threads"))
+        touched_ids: set[str] = set()
+        local_iso = local.isoformat()
+
+        for entry in upd_list:
+            if not isinstance(entry, dict):
+                continue
+            raw_id = str(entry.get("id") or "").strip()
+            raw_title = _soft_hazy_clip(str(entry.get("title") or "").strip(), max_chars=48)
+            raw_prog = entry.get("progress") if "progress" in entry else (entry.get("note") or entry.get("stage"))
+            prog = _soft_hazy_clip(str(raw_prog or "").strip(), max_chars=100) if raw_prog is not None else None
+            has_state = "state" in entry or "status" in entry
+            new_state = (
+                self._normalize_personal_thread_state(entry.get("state") if "state" in entry else entry.get("status"))
+                if has_state
+                else None
+            )
+
+            match_idx: int | None = None
+            for idx, cur in enumerate(active):
+                if (raw_id and cur["id"] == raw_id) or self._matches_thread_title(cur["title"], raw_title):
+                    match_idx = idx
+                    break
+
+            if match_idx is not None:
+                cur = dict(active[match_idx])
+                if raw_title:
+                    cur["title"] = raw_title
+                if prog is not None:
+                    cur["progress"] = prog
+                if new_state is not None:
+                    cur["state"] = new_state
+                cur["updated_at"] = local_iso
+                touched_ids.add(cur["id"])
+                if cur["state"] == "done":
+                    active.pop(match_idx)
+                    archived.append(cur)
+                else:
+                    active[match_idx] = cur
+            elif raw_title and (new_state is None or new_state != "done"):
+                new_item = {
+                    "id": raw_id or f"pth:{uuid.uuid4().hex[:8]}",
+                    "title": raw_title,
+                    "progress": prog or "刚开始推进",
+                    "state": new_state or "active",
+                    "updated_at": local_iso,
+                }
+                touched_ids.add(new_item["id"])
+                active.append(new_item)
+
+        while len(active) > 2:
+            overflow = active.pop(0)
+            archived.append(overflow)
+        m["active_personal_threads"] = active
+        m["archived_personal_threads"] = archived[-12:]
+        if own_meta:
+            self._save_meta(m, at=local)
+        return touched_ids
+
+    def stall_active_personal_threads(
+        self,
+        *,
+        now: datetime,
+        reason: str,
+        exclude_ids: set[str] | tuple[str, ...] = (),
+        skip_title_cue: str = "",
+        meta: dict[str, Any] | None = None,
+    ) -> bool:
+        """Bottom-up stall/interruption of active personal threads (energy drop, distress, QQ chat, or reroute)."""
+        own_meta = meta is None
+        m = meta if meta is not None else self._load_meta()
+        active = self._coerce_personal_threads(m.get("active_personal_threads"))
+        if not active:
+            return False
+        local_iso = (to_shanghai(now) or self._clock.now()).isoformat()
+        clean_reason = str(reason or "").strip()
+        excl = set(exclude_ids or ())
+        changed = False
+        for item in active:
+            if item["state"] != "active" or item["id"] in excl:
+                continue
+            if skip_title_cue and (
+                item["title"] in skip_title_cue
+                or self._matches_thread_title(item["title"], skip_title_cue)
+            ):
+                continue
+            item["state"] = "stalled"
+            if clean_reason and clean_reason not in item["progress"]:
+                base_p = item["progress"].rstrip("；;。")
+                item["progress"] = f"{base_p}（{clean_reason}）" if base_p else clean_reason
+            item["updated_at"] = local_iso
+            changed = True
+        if changed:
+            m["active_personal_threads"] = active
+            if own_meta:
+                self._save_meta(m, at=to_shanghai(now) or self._clock.now())
+        return changed
 
     # -------------------- World Events --------------------
     def add_event(self, ev: WorldEvent) -> None:
@@ -1688,6 +1853,13 @@ class WorldEngine:
             )
             if chat_brief:
                 mood_bits.append(f"最近聊天动向：{chat_brief}")
+        active_threads = self.get_active_personal_threads()
+        if active_threads:
+            th_lines = [
+                f"  - ({th['id']}) [{'暂搁' if th['state'] == 'stalled' else '进行中'}] 《{th['title']}》｜{th['progress']}"
+                for th in active_threads
+            ]
+            mood_bits.append("手头在推进的 3–7 天个人小事（可静默推进、卡壳或完结，无需强造事件）：\n" + "\n".join(th_lines))
         sections.append("\n【角色内心与近期动向参考（只读，保持世界与聊天连贯）】\n" + "\n".join(mood_bits))
 
         # 3. Volatile tick-specific timestamp & directives LAST (maximizes KV cache hit!)
@@ -2202,6 +2374,10 @@ class WorldEngine:
         if not isinstance(payload, dict):
             return None
 
+        # Reload fresh world_meta after the async LLM round-trip so concurrent QQ stalls /
+        # self-intentions are never clobbered by stale pre-await state.
+        meta = self._load_meta()
+
         # Apply embodied updates via single-point physical invariant validator
         emb_upd = payload.get("embodied_update") or payload.get("embodied")
         if isinstance(emb_upd, dict):
@@ -2226,23 +2402,12 @@ class WorldEngine:
         embodied.affect_updated_at = local
 
         # Equal-treatment autonomic perturbation from objective world events (Zillmann excitation transfer)
-        raw_aff = payload.get("affect_delta")
-        if isinstance(raw_aff, dict):
-            try:
-                dv_f = float(raw_aff.get("valence") or 0.0)
-                da_f = float(raw_aff.get("arousal") or 0.0)
-                dv = max(-0.5, min(0.5, dv_f)) if math.isfinite(dv_f) else 0.0
-                da = max(0.0, min(0.5, da_f)) if math.isfinite(da_f) else 0.0
-                if abs(dv) >= 0.05 or da >= 0.05:
-                    embodied.core_affect_valence = round(
-                        max(-1.0, min(1.0, embodied.core_affect_valence + dv)), 4
-                    )
-                    embodied.core_affect_arousal = round(
-                        max(0.0, min(1.0, embodied.core_affect_arousal + da)), 4
-                    )
-                    embodied.affect_updated_at = local
-            except (TypeError, ValueError):
-                pass
+        parsed_aff = parse_affect_delta(payload.get("affect_delta"), max_valence=0.50, max_arousal=0.50)
+        if parsed_aff is not None:
+            dv, da = parsed_aff
+            embodied.core_affect_valence = round(max(-1.0, min(1.0, embodied.core_affect_valence + dv)), 4)
+            embodied.core_affect_arousal = round(max(0.0, min(1.0, embodied.core_affect_arousal + da)), 4)
+            embodied.affect_updated_at = local
 
         embodied.updated_at = local
         self.save_embodied(embodied)
@@ -2420,6 +2585,44 @@ class WorldEngine:
                         irreversible=bool(ev_raw.get("irreversible", False)),
                     )
                     self.add_event(committed_event)
+
+        # Reload fresh world_meta again after any async BGE awaits before updating personal threads!
+        live_meta = self._load_meta()
+        live_meta["pending_check_ticks"] = int(meta.get("pending_check_ticks") or 0)
+        for k in ("sleep_started_at", "last_woke_up_at", "last_sleep_window"):
+            if k in meta:
+                live_meta[k] = meta[k]
+            else:
+                live_meta.pop(k, None)
+        meta = live_meta
+
+        # Personal life threads (bidirectional top-down progress + bottom-up distress/low-energy stalling)
+        touched_threads: set[str] = set()
+        if "personal_thread_updates" in payload:
+            touched_threads = self.apply_personal_thread_updates(
+                payload.get("personal_thread_updates"),
+                local=local,
+                meta=meta,
+            )
+        nb_live = self.store.load_notebook()
+        has_distress_tide = any(
+            d in ACUTE_TENSION_AFFECT_DIMS
+            for d in infer_active_affect_dims(nb_live.current_mood, nb_live.dominant_tide)
+        )
+        if (
+            not embodied.asleep
+            and (
+                embodied.energy_level < 0.35
+                or embodied.core_affect_valence <= -0.25
+                or has_distress_tide
+            )
+        ):
+            self.stall_active_personal_threads(
+                now=local,
+                reason="精力偏低或心里压着事，先放一边",
+                exclude_ids=touched_threads,
+                meta=meta,
+            )
 
         # Record consumed daily outfit date & non-repeating texture domain history
         if needs_daily_outfit:
@@ -2735,6 +2938,14 @@ class WorldEngine:
             lines.append("\n日历与时间节点：")
             for cue in cues:
                 lines.append(f"- {cue}")
+
+        active_threads = self.get_active_personal_threads()
+        if active_threads:
+            lines.append("\n手头近几天在推进或暂搁的小事：")
+            for th in active_threads:
+                st_lbl = "暂搁" if th["state"] == "stalled" else "推进中"
+                prog = f"｜{th['progress']}" if th["progress"] else ""
+                lines.append(f"- {th['title']}（{st_lbl}{prog}）")
 
         cp = self.config.counterpart_name
         # Weight-split query: keep 48h `causal` events immune to ambient flooding while bounding today's ambient to 2.

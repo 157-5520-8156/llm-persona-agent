@@ -1687,6 +1687,307 @@ def test_a2_sensory_adaptation_folding_and_attentional_focus_unfolding() -> None
         store.close()
 
 
+@pytest.mark.asyncio
+async def test_a3_bidirectional_personal_threads_progress_and_bottom_up_stall(tmp_path: Path) -> None:
+    """Commit A3 boundaries:
+    1) Top-down `personal_thread_updates` creates, silently advances even when `event: null`,
+       and archives `"done"` threads while injecting active/stalled threads into prompt & world_block.
+    2) Bottom-up triggers cleanly stall active threads: (a) low energy/valence or active
+       `dominant_tide`, (b) unrelated `apply_self_intention` reroute, (c) high-involvement QQ chat.
+    3) Active personal thread slot strictly capped at 2 (overflow archived to `archived_personal_threads`).
+    """
+    from dataclasses import replace
+    from companion_daemon.mind_v3.config import REPO_ROOT
+    from companion_daemon.mind_v3.runtime import MindV3Runtime
+
+    base_t = datetime(2026, 12, 22, 10, 0, tzinfo=SHANGHAI_TZ)
+    llm = _StubLLM(
+        [
+            # Tick 1 (event=None!): silently creates active personal thread!
+            {
+                "event": None,
+                "embodied": {"location": "华东师大图书馆三楼", "activity": "整理现代文学读书报告目录"},
+                "personal_thread_updates": [
+                    {"title": "整理大三现代文学读书报告", "progress": "先列好三本参考书目录", "state": "active"}
+                ],
+            },
+            # Tick 2 (event=None!): silently advances progress!
+            {
+                "event": None,
+                "embodied": {"activity": "精读张爱玲流言章节摘录"},
+                "personal_thread_updates": [
+                    {"title": "整理大三现代文学读书报告", "progress": "写完前两章批注摘要", "state": "active"}
+                ],
+            },
+            # Tick 3 (low energy <0.35 + untouched thread): bottom-up stalls active thread!
+            {
+                "event": None,
+                "embodied": {"activity": "回宿舍瘫在桌前", "energy_delta": -0.60},
+            },
+            # Tick 4: reactivates stalled thread + adds a 2nd thread + triggers overflow cap (max 2)
+            {
+                "event": None,
+                "embodied": {"activity": "精力缓过来了接着改报告"},
+                "personal_thread_updates": [
+                    {"title": "整理大三现代文学读书报告", "progress": "接着写第三部分提纲", "state": "active"},
+                    {"title": "给嘉兴老街书店做寒假选书清单", "progress": "列了八本现当代散文", "state": "active"},
+                ],
+            },
+            # Tick 5: marks 2nd thread done -> archived, while adding a new active thread (keeps <=2!)
+            {
+                "event": None,
+                "embodied": {"activity": "做完书单核对"},
+                "personal_thread_updates": [
+                    {"title": "给嘉兴老街书店做寒假选书清单", "progress": "发给爸妈确认定稿", "state": "done"},
+                    {"title": "把秋季社团活动报销发票贴好", "progress": "刚凑齐票据", "state": "active"},
+                ],
+            },
+            # Tick 6: adding a 3rd simultaneous active thread enforces max 2 active cap & archives oldest!
+            {
+                "event": None,
+                "embodied": {"activity": "收拾下周返乡行李"},
+                "personal_thread_updates": [
+                    {"title": "收拾月底回嘉兴的随身行李", "progress": "翻出大衣和常用药", "state": "active"},
+                ],
+            },
+        ]
+    )
+    store = MindV3Store(":memory:", clock=FakeClock(base_t))
+    cfg = replace(_make_config(), character_yaml_path=REPO_ROOT / "configs" / "character.yaml", bge_base_url="")
+    store.save_kv(
+        "macro_life_horizon",
+        {"last_updated_at": base_t.isoformat(), "last_stage": compute_biographical_stage(base_t)["life_stage"]},
+        at=base_t,
+    )
+    we = WorldEngine(cfg, store, llm=llm, clock=FakeClock(base_t), bootstrap_day0_horizon=False)  # type: ignore[arg-type]
+    try:
+        # Tick 1: silent event:null thread creation
+        ev1 = await we.tick(now=base_t)
+        assert ev1 is None
+        assert store.recent_world_events(limit=5) == []
+        ths1 = we.get_active_personal_threads()
+        assert len(ths1) == 1 and ths1[0]["state"] == "active" and "三本参考书" in ths1[0]["progress"]
+        assert "整理大三现代文学读书报告（推进中｜先列好三本参考书目录）" in we.render_present_world(base_t)
+
+        # Tick 2: prompt injects existing active thread & tick silently updates progress
+        ev2 = await we.tick(now=base_t + timedelta(hours=2))
+        assert ev2 is None
+        assert "整理大三现代文学读书报告" in llm.calls[-1]["user_prompt"]
+        assert we.get_active_personal_threads()[0]["progress"] == "写完前两章批注摘要"
+
+        # Tick 3: bottom-up low energy (<0.35) stalls untouched active thread!
+        emb3 = we.load_embodied()
+        emb3.awake_hours = 18.0  # forces Borbély energy well below 0.35 on decay/tick
+        emb3.energy_level = 0.20
+        emb3.updated_at = base_t + timedelta(hours=4)
+        we.save_embodied(emb3)
+        await we.tick(now=base_t + timedelta(hours=5))
+        ths3 = we.get_active_personal_threads()
+        assert ths3[0]["state"] == "stalled"
+        assert "暂搁" in we.render_present_world(base_t + timedelta(hours=5))
+
+        # Tick 4: restored morning energy reactivates + adds 2nd thread; then unrelated apply_self_intention stalls both!
+        emb4 = we.load_embodied()
+        emb4.awake_hours = 2.0
+        emb4.energy_level = 0.88
+        emb4.updated_at = base_t + timedelta(days=1)
+        we.save_embodied(emb4)
+        await we.tick(now=base_t + timedelta(days=1, hours=1))
+        assert all(t["state"] == "active" for t in we.get_active_personal_threads())
+
+        # Matching intention does NOT falsely stall the matching thread, unrelated intention DOES!
+        we.apply_self_intention("继续整理大三现代文学读书报告", now=base_t + timedelta(days=1, hours=1, minutes=5))
+        by_title_match = {t["title"]: t["state"] for t in we.get_active_personal_threads()}
+        assert by_title_match["整理大三现代文学读书报告"] == "active"
+        assert by_title_match["给嘉兴老街书店做寒假选书清单"] == "stalled"
+
+        # Tick 5: done archival removes completed thread cleanly while adding 2nd active thread
+        await we.tick(now=base_t + timedelta(days=1, hours=4))
+        active_t5 = we.get_active_personal_threads()
+        assert [t["title"] for t in active_t5] == [
+            "整理大三现代文学读书报告",
+            "把秋季社团活动报销发票贴好",
+        ]
+        archived = we._load_meta().get("archived_personal_threads") or []
+        assert any(a["title"] == "给嘉兴老街书店做寒假选书清单" and a["state"] == "done" for a in archived)
+
+        # Tick 6: adding a 3rd concurrent active thread enforces max-2 cap and archives oldest
+        await we.tick(now=base_t + timedelta(days=1, hours=7))
+        active_after = we.get_active_personal_threads()
+        assert [t["title"] for t in active_after] == [
+            "把秋季社团活动报销发票贴好",
+            "收拾月底回嘉兴的随身行李",
+        ]
+        archived_after = we._load_meta().get("archived_personal_threads") or []
+        assert any(a["title"] == "整理大三现代文学读书报告" for a in archived_after)
+        # Negative control 1: two distinct threads sharing proper noun "嘉兴老街书店" MUST NOT collide!
+        we.apply_personal_thread_updates(
+            [
+                {"title": "给嘉兴老街书店做寒假选书清单", "progress": "第一版", "state": "active"},
+                {"title": "联系嘉兴老街书店换掉门口旧招牌", "progress": "问了两家广告店报价", "state": "active"},
+            ],
+            local=base_t + timedelta(days=2),
+        )
+        titles_now = [t["title"] for t in we.get_active_personal_threads()]
+        assert "给嘉兴老街书店做寒假选书清单" in titles_now
+        assert "联系嘉兴老街书店换掉门口旧招牌" in titles_now
+
+        # Negative control 2: positive happy dominant_tide MUST NOT stall active threads!
+        nb_happy = store.load_notebook()
+        nb_happy.dominant_tide = "收到期刊初审通过的邮件开心到原地转圈"
+        nb_happy.current_mood = "雀跃放松"
+        store.save_notebook(nb_happy, at=base_t + timedelta(days=2, hours=1))
+        emb_ok = we.load_embodied()
+        emb_ok.awake_hours = 3.0
+        emb_ok.energy_level = 0.85
+        emb_ok.core_affect_valence = 0.30
+        emb_ok.updated_at = base_t + timedelta(days=2, hours=1)
+        we.save_embodied(emb_ok)
+        await we.tick(now=base_t + timedelta(days=2, hours=3))
+        assert all(t["state"] == "active" for t in we.get_active_personal_threads())
+
+        # Concurrency check: stall_active_personal_threads called mid-tick LLM await MUST NOT be clobbered!
+        class _ConcurrentRaceLLM:
+            async def complete_json(self, **_kw: Any) -> tuple[dict[str, Any], Any]:
+                we.stall_active_personal_threads(
+                    now=base_t + timedelta(days=2, hours=6, minutes=1),
+                    reason="并发QQ来消息先打断了",
+                )
+                return (
+                    {"event": None, "embodied": {"activity": "回神接着收拾桌面"}},
+                    type("T", (), {"cost_cny": 0.0, "prompt_tokens": 1, "cache_hit_tokens": 0, "completion_tokens": 1})(),
+                )
+
+        we.llm = _ConcurrentRaceLLM()  # type: ignore[assignment]
+        await we.tick(now=base_t + timedelta(days=2, hours=6))
+        after_race = we.get_active_personal_threads()
+        assert all(t["state"] == "stalled" and "并发QQ" in t["progress"] for t in after_race)
+    finally:
+        store.close()
+
+    # Trigger C: high-involvement QQ interaction in MindV3Runtime stalls an active personal thread!
+    class _PlainStubLLM:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+
+        async def complete_text(self, **kwargs: Any) -> tuple[str, str, Any]:
+            from companion_daemon.mind_v3.models import CallTelemetry
+
+            self.calls.append(kwargs)
+            idx = len(self.calls)
+            reply_line = (
+                "食堂二楼糖醋排骨确实挺香的，我晚上看看吃啥"
+                if idx == 1
+                else "啊等等怎么突然出这种事，你现在人在哪儿先别慌跟我说说"
+            )
+            return (
+                f"<想>先看看他说了啥</想>\n<说>\n{reply_line}\n</说>",
+                "",
+                CallTelemetry(
+                    recorded_at=base_t,
+                    provider="test",
+                    model="test",
+                    purpose=str(kwargs.get("purpose") or "chat"),
+                    latency_ms=1,
+                    prompt_tokens=10,
+                    cache_hit_tokens=0,
+                    completion_tokens=10,
+                    cost_cny=0.0,
+                ),
+            )
+
+        async def complete_json(self, **kwargs: Any) -> tuple[dict[str, Any], Any]:
+            from companion_daemon.mind_v3.models import CallTelemetry
+
+            return (
+                {},
+                CallTelemetry(
+                    recorded_at=base_t,
+                    provider="test",
+                    model="test",
+                    purpose=str(kwargs.get("purpose") or "bookkeeper"),
+                    latency_ms=1,
+                    prompt_tokens=10,
+                    cache_hit_tokens=0,
+                    completion_tokens=5,
+                    cost_cny=0.0,
+                ),
+            )
+
+    class _NoopFeeds:
+        async def fetch_all(self, *_a: Any, **_kw: Any) -> list[str]:
+            return []
+
+    class _NoopTarget:
+        def __init__(self) -> None:
+            self._seq = 0
+
+        async def reply(self, **_kw: Any) -> dict[str, Any]:
+            self._seq += 1
+            return {"status": "ok", "retcode": 0, "data": {"message_id": f"m-reply-{self._seq}"}}
+
+    cfg_rt = replace(
+        _make_config(),
+        db_path=tmp_path / "rt_a3.sqlite",
+        character_yaml_path=REPO_ROOT / "configs" / "character.yaml",
+        bge_base_url="",
+        mind_output_mode="plain_tags",
+    )
+    rt_clock = FakeClock(base_t)
+    noop_target = _NoopTarget()
+    rt = MindV3Runtime(
+        cfg_rt,
+        llm=_PlainStubLLM(),  # type: ignore[arg-type]
+        feeds=_NoopFeeds(),  # type: ignore[arg-type]
+        reply_target_factory=lambda: noop_target,  # type: ignore[arg-type]
+        clock=rt_clock,
+        pacing_enabled=False,
+    )
+    try:
+        rt.world.save_embodied(EmbodiedState(asleep=False, awake_hours=4.0, energy_level=0.80, updated_at=base_t))
+        rt.world.apply_personal_thread_updates(
+            {"title": "把社团展签排版调完", "progress": "调到第三页", "state": "active"},
+            local=base_t,
+        )
+        assert rt.world.get_active_personal_threads()[0]["state"] == "active"
+        # Casual routine 1-turn QQ chat MUST NOT falsely stall active personal threads!
+        t_casual = base_t + timedelta(minutes=2)
+        rt_clock.set(t_casual)
+        await rt.handle_inbound_burst(
+            [
+                ChatMessage(
+                    id=None,
+                    speaker="user",
+                    text="哈哈今天食堂二楼的糖醋排骨真不错你晚饭打算吃啥",
+                    at=t_casual,
+                    platform_msg_id="qq-casual-1",
+                )
+            ]
+        )
+        assert rt.world.get_active_personal_threads()[0]["state"] == "active"
+
+        # High-involvement phasic crisis message DOES interrupt and stall active thread!
+        t_urgent = base_t + timedelta(minutes=10)
+        rt_clock.set(t_urgent)
+        await rt.handle_inbound_burst(
+            [
+                ChatMessage(
+                    id=None,
+                    speaker="user",
+                    text="完了出大事了！刚被通知我负责的展板全砸了，现在急得不行怎么办？！",
+                    at=t_urgent,
+                    platform_msg_id="qq-urgent-1",
+                )
+            ]
+        )
+        stalled_threads = rt.world.get_active_personal_threads()
+        assert stalled_threads[0]["state"] == "stalled"
+        assert "QQ消息" in stalled_threads[0]["progress"]
+    finally:
+        await rt.aclose()
+
+
+
 
 
 

@@ -292,6 +292,7 @@ class LivingNotebook:
     concrete_anchors: list[str] = field(default_factory=list)
     current_mood: str = "平静放松"
     relational_feel: str = "在 QQ 读书/城市漫游群认识，平时偶尔私聊，关系靠真实相处自然生长"
+    relational_knots: list[str] = field(default_factory=list)
     lingering_thoughts: list[str] = field(default_factory=list)
     idioculture: list[str] = field(default_factory=list)
     self_narrative: list[str] = field(default_factory=list)
@@ -306,6 +307,7 @@ class LivingNotebook:
             "concrete_anchors": list(self.concrete_anchors),
             "current_mood": self.current_mood,
             "relational_feel": self.relational_feel,
+            "relational_knots": list(self.relational_knots),
             "lingering_thoughts": list(self.lingering_thoughts),
             "idioculture": list(self.idioculture),
             "self_narrative": list(self.self_narrative),
@@ -325,6 +327,7 @@ class LivingNotebook:
                 data.get("relational_feel")
                 or "在 QQ 读书/城市漫游群认识，平时偶尔私聊，关系靠真实相处自然生长"
             ),
+            relational_knots=[str(x) for x in (data.get("relational_knots") or [])],
             lingering_thoughts=[str(x) for x in (data.get("lingering_thoughts") or [])],
             idioculture=[str(x) for x in (data.get("idioculture") or [])],
             self_narrative=[str(x) for x in (data.get("self_narrative") or [])],
@@ -372,6 +375,27 @@ class MindAction:
     life_intention: str | None = None
     notebook_update: dict[str, Any] = field(default_factory=dict)
     raw: dict[str, Any] = field(default_factory=dict)
+
+
+def parse_affect_delta(
+    raw_aff: Any,
+    *,
+    max_valence: float = 0.50,
+    max_arousal: float = 0.50,
+) -> tuple[float, float] | None:
+    """Parse and clamp an `(valence_delta, arousal_delta)` perturbation; returns None below salient noise floor."""
+    if not isinstance(raw_aff, dict):
+        return None
+    try:
+        dv_f = float(raw_aff.get("valence") or 0.0)
+        da_f = float(raw_aff.get("arousal") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    dv = max(-max_valence, min(max_valence, dv_f)) if math.isfinite(dv_f) else 0.0
+    da = max(0.0, min(max_arousal, da_f)) if math.isfinite(da_f) else 0.0
+    if abs(dv) >= 0.05 or da >= 0.05:
+        return round(dv, 4), round(da, 4)
+    return None
 
 
 @dataclass(slots=True)

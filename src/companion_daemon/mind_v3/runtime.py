@@ -35,7 +35,12 @@ from .interactions import (
     update_interaction,
 )
 from .media_plugin import MediaPlugin
-from .memory_river import _cjk_bigrams, extract_prospective_datetime, infer_active_affect_dims
+from .memory_river import (
+    ACUTE_TENSION_AFFECT_DIMS,
+    _cjk_bigrams,
+    extract_prospective_datetime,
+    infer_active_affect_dims,
+)
 from .mind_core import compute_stimulus_salience
 from .models import (
     SHANGHAI_TZ,
@@ -706,9 +711,8 @@ class MindV3Runtime:
                     if m.speaker == "user"
                     and 0.0 <= (turn_now - m.at.astimezone(SHANGHAI_TZ)).total_seconds() <= 1500.0
                 ]
-            _acute_dims = {"hurt", "sadness", "loneliness", "anger", "resentment", "anxiety"}
             live_affect_dims = infer_active_affect_dims(nb_live.current_mood, nb_live.dominant_tide)
-            has_acute_aff = any(d in _acute_dims for d in live_affect_dims)
+            has_acute_aff = any(d in ACUTE_TENSION_AFFECT_DIMS for d in live_affect_dims)
             inbound_gap_h = (
                 self.mind._compute_silence_gap_hours(turn_now, is_inbound=True)
                 if hasattr(self.mind, "_compute_silence_gap_hours")
@@ -849,6 +853,19 @@ class MindV3Runtime:
                     if sent_bubbles:
                         self._sync_shared_events_from_outbound(MindAction(messages=sent_bubbles), now=turn_now)
             await self._reconcile_world_from_action(action, now=turn_now)
+            if (
+                delivered
+                and hasattr(self.world, "stall_active_personal_threads")
+                and (
+                    phasic_jolt
+                    or has_acute_aff
+                    or (len(chain_texts) >= 3 and len("".join(action.messages or [])) >= 36)
+                )
+            ):
+                self.world.stall_active_personal_threads(
+                    now=turn_now,
+                    reason="刚才专心回QQ消息去了，先搁在一边",
+                )
             self._record_turn_studio(
                 at=turn_now,
                 wakeup_kind="inbound_qq",

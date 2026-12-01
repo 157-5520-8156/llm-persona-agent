@@ -3055,4 +3055,204 @@ async def test_a2_sleep_reconsolidation_privacy_anchor_unload_and_page_turn() ->
         store.close()
 
 
+@pytest.mark.asyncio
+async def test_a3_ambivalent_relational_knots_and_intermittent_reinforcement_ledger() -> None:
+    """Commit A3 boundaries:
+    1) `render_notebook()` hides `self_narrative` by default (`include_self_narrative=True` retains it)
+       and renders `relational_knots` alongside `relational_feel` (ambivalent coexistence).
+    2) Updating `relational_feel` never clears `relational_knots`; routine world_event bookkeep cannot
+       poison knots; `resolved_knot_keyword` & `keep_relational_knots=[]` clear knots cleanly.
+    3) `_measure_multiweek_interaction_texture` rejects 3-message / single-day love-bombing after
+       hot-cold oscillation (`hot_rebound_now`), and clears ONLY on >=3 healthy sessions across >=2 days.
+    """
+    from companion_daemon.mind_v3.mind_core import MAX_RELATIONAL_KNOTS, render_notebook
+    from companion_daemon.mind_v3.models import LivingNotebook, MindAction
+
+    # Backwards-compatible deserialization when `relational_knots` is absent
+    old_nb = LivingNotebook.from_dict({"current_mood": "平静", "relational_feel": "还好"})
+    assert old_nb.relational_knots == []
+
+    cfg = _make_config()
+    store = MindV3Store(":memory:")
+    river = MemoryRiver(cfg, store)
+    try:
+        t0 = _cst(2026, 11, 20, 14, 0)
+        llm = FakeLLMClient(
+            [
+                # Bookkeep call for routine world_event (MUST strip add_relational_knot)
+                {
+                    "notebook_update": {
+                        "current_mood": "刚散步回来",
+                        "add_relational_knot": "绝不该写入的非对话刺",
+                        "relational_feel": "绝不该改写",
+                    }
+                },
+                # Consolidation call 1 (user_new_count==0 solo): keep_relational_knots=[] MUST NOT wipe!
+                {
+                    "evolving_chronicle": None,
+                    "semantic_repertoire_updates": [],
+                    "keep_relational_knots": [],
+                },
+                # Consolidation call 2 (with >=3 user msgs): keep_relational_knots=[] clears cleanly!
+                {
+                    "evolving_chronicle": None,
+                    "semantic_repertoire_updates": [],
+                    "keep_relational_knots": [],
+                },
+            ]
+        )
+        mind = MindCore(cfg, store, river, llm)  # type: ignore[arg-type]
+        mind.notebook.self_narrative = ["最近对太客气的话容易慢半拍"]
+        mind.notebook.relational_feel = "一开始觉得还算聊得来"
+        store.save_notebook(mind.notebook, at=t0)
+
+        # Default foreground render omits `最近对自己的想法：`, explicit flag preserves for Dashboard/audit
+        fg_nb = render_notebook(mind.notebook, now_cst=t0)
+        assert "最近对自己的想法" not in fg_nb
+        assert "慢半拍" not in fg_nb
+        full_nb = render_notebook(mind.notebook, now_cst=t0, include_self_narrative=True)
+        assert "最近对自己的想法：" in full_nb and "慢半拍" in full_nb
+
+        # Add ambivalent knots + update relational_feel to warm -> BOTH coexist!
+        await mind._apply_notebook_update(
+            MindAction(
+                messages=["哼那就算了吧"],
+                notebook_update={"add_relational_knot": "前天把我消息晾了十几个小时才敷衍回一句嗯"},
+            ),
+            now_cst=t0 + timedelta(hours=1),
+            wakeup_kind="inbound_qq",
+        )
+        await mind._apply_notebook_update(
+            MindAction(
+                messages=["好呀周五见"],
+                notebook_update={
+                    "add_relational_knot": "刚约好周五傍晚去逛旧书店心里轻轻跳了一下",
+                    "relational_feel": "此刻逗我笑得挺松快，但也还在留神他的节奏",
+                },
+            ),
+            now_cst=t0 + timedelta(hours=2),
+            wakeup_kind="inbound_qq",
+        )
+        # Capped at MAX_RELATIONAL_KNOTS == 3
+        await mind._apply_notebook_update(
+            MindAction(messages=["哈哈"], notebook_update={"add_relational_knot": "第三条小疙瘩瞬间"}),
+            now_cst=t0 + timedelta(hours=3),
+            wakeup_kind="inbound_qq",
+        )
+        await mind._apply_notebook_update(
+            MindAction(messages=["嗯"], notebook_update={"add_relational_knot": "第四条最新瞬间"}),
+            now_cst=t0 + timedelta(hours=4),
+            wakeup_kind="inbound_qq",
+        )
+        assert len(mind.notebook.relational_knots) == MAX_RELATIONAL_KNOTS
+        assert all("晾了十几个小时" not in k for k in mind.notebook.relational_knots)  # FIFO capped at 3
+
+        # Re-add the cold-shoulder knot and resolve via paraphrase cue without touching relational_feel
+        await mind._apply_notebook_update(
+            MindAction(messages=["嗯"], notebook_update={"add_relational_knot": "前天消息晾了十几个小时才敷衍回一句"}),
+            now_cst=t0 + timedelta(hours=5),
+            wakeup_kind="inbound_qq",
+        )
+        rendered_amb = render_notebook(mind.notebook, now_cst=t0 + timedelta(hours=5))
+        assert "此刻逗我笑得挺松快" in rendered_amb
+        assert "前天消息晾了十几个小时" in rendered_amb
+
+        await mind._apply_notebook_update(
+            MindAction(messages=["摊开聊了"], notebook_update={"resolved_knot_keyword": "消息晾十几个小时敷衍"}),
+            now_cst=t0 + timedelta(hours=6),
+            wakeup_kind="inbound_qq",
+        )
+        assert all("晾了十几个小时" not in k for k in mind.notebook.relational_knots)
+        assert any("第四条最新瞬间" in k for k in mind.notebook.relational_knots)
+
+        # Routine world_event bookkeep cannot smuggle knot changes
+        await mind.bookkeep_turns(
+            turns=[
+                {
+                    "at": (t0 + timedelta(hours=7)).isoformat(),
+                    "wakeup_kind": "world_event",
+                    "user_text": "散步路过银杏道",
+                    "inner_thought": "风好舒服",
+                    "self_messages": [],
+                }
+            ]
+        )
+        assert all("绝不该写入" not in k for k in mind.notebook.relational_knots)
+
+        # Solo consolidation (force=False, 0 user msgs) MUST NOT wipe knots, while chat consolidation [] clears!
+        for idx in range(5):
+            from companion_daemon.mind_v3.models import WorldEvent
+
+            store.add_world_event(
+                WorldEvent(
+                    event_id=f"we:a3-solo-{idx}",
+                    occurred_at=t0 + timedelta(days=idx + 1),
+                    causal_weight="ambient",
+                    summary=f"独处生活记录#{idx}",
+                )
+            )
+        t_c1 = t0 + timedelta(days=8)
+        assert await mind.consolidate_long_term_memory(now=t_c1, force=False) is True
+        assert any("第四条最新瞬间" in k for k in mind.notebook.relational_knots)
+
+        for idx, txt in enumerate(["你在干嘛呢", "我错了别气了", "周末一起逛逛吧"]):
+            dt = t_c1 + timedelta(days=idx + 1)
+            store.add_message(ChatMessage(id=None, speaker="user", text=txt, at=dt))
+            store.add_message(ChatMessage(id=None, speaker="self", text="看情况再说吧", at=dt + timedelta(minutes=2)))
+        assert await mind.consolidate_long_term_memory(now=t_c1 + timedelta(days=7), force=False) is True
+        assert mind.notebook.relational_knots == []
+
+        # 3. Intermittent reinforcement bidirectional ledger (blocks love-bomb erasure, recovers only cross-day)
+        store._conn.execute("DELETE FROM messages")
+        base = _cst(2026, 6, 1, 20, 0)
+
+        def _m(day: int, hour: int, speaker: str, text: str, minute: int = 0) -> datetime:
+            ts = base + timedelta(days=day - 1, hours=hour - 20, minutes=minute)
+            store.add_message(ChatMessage(id=None, speaker=speaker, text=text, at=ts))
+            return ts
+
+        # Warm baseline
+        _m(1, 20, "user", "我看了你推的那本旧小说，结尾那段车站重逢写得太克制了")
+        _m(1, 20, "self", "对吧那段我当时翻了三遍，越克制反而后劲越大")
+        _m(3, 21, "user", "今晚从老街回来路上看到一只橘猫蹲在书店灯牌下面")
+        _m(3, 21, "self", "哈哈哈是不是胖得连脖子都看不见那只")
+        # Cold Episode #1
+        _m(5, 19, "self", "今天去图书馆把那套散文集借齐了还给你留了一本")
+        _m(6, 22, "user", "嗯 刚看到")
+        _m(6, 22, "self", "好哦忙你的")
+        # Warm love-bomb + Cold Episode #2 (>36h after #1)
+        _m(9, 23, "user", "睡了吗刚走夜路忽然特别想跟你说话，这几天真的累懵了")
+        _m(9, 23, "self", "行吧早点回去休息")
+        t_cold2 = _m(11, 14, "user", "行吧哈哈")
+        assert mind._measure_multiweek_interaction_texture(now_cst=t_cold2 + timedelta(minutes=1)) is not None
+        # Adversarial Case A: immediate 3>=18-char hot love-bomb messages in 1 burst on Day 11!
+        _m(11, 18, "user", "真的太对不起了这几天项目刚上线我脑子全是浆糊完全没顾上手机", minute=0)
+        _m(11, 18, "user", "刚才认真把之前聊的翻了一遍越想越觉得自己混蛋想补偿你", minute=10)
+        t_bomb1 = _m(11, 18, "user", "周末无论如何空出来整天陪你去逛愚园路旧书店好不好", minute=25)
+        cue_bomb = mind._measure_multiweek_interaction_texture(now_cst=t_bomb1 + timedelta(minutes=1))
+        assert cue_bomb is not None
+        assert "简短回几个字" in cue_bomb and "突然密集转热" in cue_bomb
+        assert "%" not in cue_bomb and "冷热落差" not in cue_bomb
+
+        # Adversarial Case B: 3 separate sessions >=4h apart ALL on ONE single calendar day (Day 12)!
+        _m(12, 8, "user", "早安呀昨晚睡得好不好我今天提前出门给你带杯拿铁好不好")
+        _m(12, 8, "self", "早，不用了宿舍楼下有")
+        _m(12, 14, "user", "中午吃饭了吗我这边刚好开完会想到你刚说的那个展签")
+        _m(12, 14, "self", "刚吃完回宿舍")
+        t_same_day3 = _m(12, 20, "user", "晚上风凉别忘了穿外套我随时都在手机旁等你消息")
+        _m(12, 20, "self", "好知道了")
+        assert mind._measure_multiweek_interaction_texture(now_cst=t_same_day3 + timedelta(minutes=5)) is not None
+
+        # Multi-day steady recovery (>=3 healthy sessions spanning >=2 distinct calendar days): clears!
+        _m(13, 21, "user", "今天提前忙完下班了，明天去书店的事我把时间全空出来")
+        _m(13, 21, "self", "行呀那明天下午三点见")
+        _m(15, 20, "user", "昨天拍的那张窗台老银杏照片修好了发你看看喜不喜欢")
+        _m(15, 20, "self", "好看哎光影正好")
+        t_steady = _m(17, 19, "user", "今晚校门口那家桂花酒酿圆子开着门你要不要顺路带一碗")
+        assert mind._measure_multiweek_interaction_texture(now_cst=t_steady + timedelta(minutes=1)) is None
+    finally:
+        store.close()
+
+
+
 

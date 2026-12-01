@@ -35,6 +35,7 @@ from .memory_river import (
     _THOUGHT_LEX_MIN,
     _UNDERCURRENT_BGE_MIN,
     _UNDERCURRENT_LEX_MIN,
+    ACUTE_TENSION_AFFECT_DIMS,
     MemoryRiver,
     _cosine,
     _prehistory_content_bigrams,
@@ -59,6 +60,7 @@ from .models import (
     EmbodiedTransitionProposal,
     LivingNotebook,
     MindAction,
+    parse_affect_delta,
     to_shanghai,
 )
 from .store import (
@@ -77,6 +79,7 @@ MAX_SELF_NARRATIVE = 5
 MAX_STABLE_PORTRAIT = 10
 MAX_UNDERCURRENTS = 4
 MAX_COUNTERPART_THREADS = 4
+MAX_RELATIONAL_KNOTS = 3
 EVOLVING_CHRONICLE_KV_KEY = "evolving_self_chronicle"
 MAX_EVOLVING_CHRONICLE_CHARS = 950
 ACTIVE_INNER_THREAD_KV_KEY = "active_inner_thread"
@@ -375,9 +378,7 @@ _BOOKKEEPER_SYSTEM_PROMPT = """这是我（沈知栀）脑海里的随手生活�
 }"""
 
 
-_ACUTE_TENSION_AFFECT_DIMS = frozenset(
-    {"hurt", "sadness", "loneliness", "anger", "resentment", "anxiety"}
-)
+_ACUTE_TENSION_AFFECT_DIMS = ACUTE_TENSION_AFFECT_DIMS
 _thought_bigrams = thought_bigrams
 _bigram_overlap_ratio = bigram_overlap_ratio
 _is_near_duplicate_thought = is_near_duplicate_thought
@@ -549,6 +550,7 @@ def render_notebook(
     recent_self_texts: list[str] | None = None,
     extra_covered_texts: list[str] | None = None,
     include_idioculture: bool = False,
+    include_self_narrative: bool = False,
 ) -> str:
     """Render the subjective LivingNotebook with submerged undercurrents, surfaced dominant tide,
     and single-point projection (deduplicating concrete_anchors via strict asymmetric coverage)."""
@@ -571,6 +573,10 @@ def render_notebook(
             f"对{rel_label}的真实感觉：{nb.relational_feel}",
         ]
     )
+    if nb.relational_knots:
+        lines.append(f"和{rel_label}之间还没完全解开的具体刺/发虚瞬间：")
+        for rk in nb.relational_knots[-MAX_RELATIONAL_KNOTS:]:
+            lines.append(f"- {rk}")
     if nb.undercurrents:
         lines.append("沉在水下的长期心事与观点暗流：")
         for u in nb.undercurrents[-MAX_UNDERCURRENTS:]:
@@ -645,7 +651,7 @@ def render_notebook(
         lines.append("我们之间的默契/老梗：")
         for c in nb.idioculture[-MAX_IDIOCULTURE:]:
             lines.append(f"- {c}")
-    if nb.self_narrative:
+    if include_self_narrative and nb.self_narrative:
         lines.append("最近对自己的想法：")
         for s in nb.self_narrative[-MAX_SELF_NARRATIVE:]:
             lines.append(f"- {s}")
@@ -2073,13 +2079,24 @@ class MindCore:
             if turns and turns[-1]["speaker"] == m.speaker and (m.at - turns[-1]["end_at"]).total_seconds() <= 1200.0:
                 turns[-1]["end_at"] = m.at
                 turns[-1]["chars"] += clen
+                turns[-1]["msgs"] += 1
                 turns[-1]["has_media"] = turns[-1]["has_media"] or is_media
             else:
-                turns.append({"speaker": m.speaker, "start_at": m.at, "end_at": m.at, "chars": clen, "has_media": is_media})
+                turns.append(
+                    {
+                        "speaker": m.speaker,
+                        "start_at": m.at,
+                        "end_at": m.at,
+                        "chars": clen,
+                        "msgs": 1,
+                        "has_media": is_media,
+                    }
+                )
         if len(turns) < 6:
             return None
 
         turns[0]["is_session_start"] = True
+        turns[0]["session_idx"] = 0
         sessions: list[list[dict[str, Any]]] = [[turns[0]]]
         for t in turns[1:]:
             if (t["start_at"] - sessions[-1][-1]["end_at"]).total_seconds() >= 14400.0:
@@ -2088,29 +2105,49 @@ class MindCore:
             else:
                 t["is_session_start"] = False
                 sessions[-1].append(t)
+            t["session_idx"] = len(sessions) - 1
         if len(sessions) < 3:
-            return None
-
-        # Recency silence: if last 3 counterpart turns are all substantial, stay quiet
-        user_idxs = [i for i, t in enumerate(turns) if t["speaker"] == "user"]
-        if len(user_idxs) >= 3 and all(
-            (turns[i]["has_media"] or turns[i]["chars"] >= 18) for i in user_idxs[-3:]
-        ):
             return None
 
         self_starts = sum(1 for s in sessions if s[0]["speaker"] == "self")
         user_starts = len(sessions) - self_starts
         unanswered_followups = 0
+        unanswered_sidxs: set[int] = set()
         cold_times: list[datetime] = []
+        cold_sidxs: set[int] = set()
         for i in range(1, len(turns)):
             prev_t, cur_t = turns[i - 1], turns[i]
             wait_h = (cur_t["start_at"] - prev_t["end_at"]).total_seconds() / 3600.0
             if prev_t["speaker"] == "self" and cur_t["speaker"] == "self" and wait_h >= 6.0:
                 unanswered_followups += 1
+                unanswered_sidxs.add(int(cur_t["session_idx"]))
             elif prev_t["speaker"] == "self" and cur_t["speaker"] == "user":
                 prev_init = bool(prev_t["is_session_start"])
                 if (wait_h >= 12.0 and not cur_t["has_media"] and cur_t["chars"] <= 12) or (prev_init and wait_h >= 16.0):
                     cold_times.append(cur_t["start_at"])
+                    cold_sidxs.add(int(cur_t["session_idx"]))
+
+        # Bidirectional recovery: clear warning ONLY once trailing >=3 distinct sessions across >=2
+        # calendar days hold steady substantive bilateral exchanges with zero cold/unanswered drops.
+        healthy_tail: list[list[dict[str, Any]]] = []
+        last_sidx = len(sessions) - 1
+        for s_idx in range(last_sidx, -1, -1):
+            sess = sessions[s_idx]
+            if s_idx in cold_sidxs or s_idx in unanswered_sidxs:
+                break
+            u_turns = [t for t in sess if t["speaker"] == "user"]
+            has_self = any(t["speaker"] == "self" for t in sess)
+            if not u_turns or not any(t["has_media"] or t["chars"] >= 18 for t in u_turns):
+                break
+            if s_idx < last_sidx and not has_self:
+                break
+            healthy_tail.append(sess)
+        bilateral_healthy = sum(
+            1 for sess in healthy_tail if any(t["speaker"] == "self" for t in sess)
+        )
+        healthy_days = {sess[0]["start_at"].date() for sess in healthy_tail}
+        if len(healthy_tail) >= 3 and len(healthy_days) >= 2 and bilateral_healthy >= 2:
+            return None
 
         distinct_episodes = 0
         last_ep: datetime | None = None
@@ -2119,13 +2156,39 @@ class MindCore:
                 distinct_episodes += 1
                 last_ep = ts
 
+        warm_bilateral_before = False
+        hot_rebound_now = False
+        if cold_times:
+            first_cold, last_cold = cold_times[0], cold_times[-1]
+            warm_bilateral_before = any(
+                s[0]["start_at"] < first_cold
+                and any(t["speaker"] == "self" for t in s)
+                and any(t["speaker"] == "user" and (t["has_media"] or t["chars"] >= 18) for t in s)
+                for s in sessions
+            )
+            hot_rebound_now = (
+                sum(
+                    int(t.get("msgs") or 1)
+                    for t in turns
+                    if t["speaker"] == "user"
+                    and t["start_at"] > last_cold
+                    and (t["has_media"] or t["chars"] >= 18)
+                )
+                >= 2
+            )
+
         facts: list[str] = []
         if self_starts >= 3 and self_starts >= max(2, user_starts * 2):
             facts.append("近两周多数对话是由我先开口的")
         if unanswered_followups >= 2:
             facts.append("有好几次发完消息没等到回应后又是我再开口")
         if distinct_episodes >= 2 or len(cold_times) >= 3:
-            facts.append("近两周不止一次出现我发完后隔大半天到一两天、对方只简短回几个字的情况")
+            if warm_bilateral_before and hot_rebound_now:
+                facts.append("近两周不止一次出现热聊后隔大半天到一两天、对方只简短回几个字，眼下又突然密集转热的情况")
+            elif warm_bilateral_before:
+                facts.append("近两周不止一次出现热聊之后隔大半天到一两天、对方只简短回几个字的情况")
+            else:
+                facts.append("近两周不止一次出现我发完后隔大半天到一两天、对方只简短回几个字的情况")
         if not facts:
             return None
         return "（近两周客观互动节奏事实，非统计播报，绝不照念：" + "；".join(facts) + "。）"
@@ -3010,6 +3073,24 @@ class MindCore:
         if rel:
             self.notebook.relational_feel = rel[:220]
 
+        res_knot_kws = _parse_cue_list(upd.get("resolved_knot_keyword"))
+        if res_knot_kws:
+            self.notebook.relational_knots = await self._filter_unresolved_by_cues(
+                self.notebook.relational_knots, res_knot_kws
+            )
+
+        new_knot = _opt_str(upd.get("add_relational_knot"))
+        if new_knot:
+            clipped_k = _safe_clip_zh(_anchor_relative_dates(new_knot, now_cst), 100)
+            if clipped_k:
+                kept_knots = [
+                    old_k
+                    for old_k in self.notebook.relational_knots
+                    if not _is_near_duplicate_thought(old_k, clipped_k)
+                ]
+                kept_knots.append(clipped_k)
+                self.notebook.relational_knots = kept_knots[-MAX_RELATIONAL_KNOTS:]
+
         if "dominant_tide" in upd:
             raw_tide = upd.get("dominant_tide")
             if isinstance(raw_tide, str):
@@ -3614,7 +3695,7 @@ class MindCore:
                 )
         prompt = (
             f"当前时间：{now_cst.strftime('%Y-%m-%d %H:%M')}\n\n"
-            f"【当前手账状态】\n{render_notebook(self.notebook, counterpart_name=cp, now_cst=now_cst, include_idioculture=True)}"
+            f"【当前手账状态】\n{render_notebook(self.notebook, counterpart_name=cp, now_cst=now_cst, include_idioculture=True, include_self_narrative=True)}"
             f"{world_ev_section}"
             f"{chapter_section}"
             f"{sem_bk_section}"
@@ -3644,20 +3725,14 @@ class MindCore:
             nb_upd = dict(nb_upd)
             nb_upd.pop("relational_feel", None)
             nb_upd.pop("dominant_tide", None)
+            nb_upd.pop("add_relational_knot", None)
+            nb_upd.pop("resolved_knot_keyword", None)
         life_intent = _opt_str(raw_out.get("life_intention"))
         aftermath_s = _opt_int(raw_out.get("aftermath_seconds"), min_val=25, max_val=110)
-        affect_delta: dict[str, float] | None = None
-        raw_aff = raw_out.get("affect_delta")
-        if isinstance(raw_aff, dict):
-            try:
-                dv_f = float(raw_aff.get("valence") or 0.0)
-                da_f = float(raw_aff.get("arousal") or 0.0)
-                dv = max(-0.45, min(0.45, dv_f)) if math.isfinite(dv_f) else 0.0
-                da = max(0.0, min(0.50, da_f)) if math.isfinite(da_f) else 0.0
-                if abs(dv) >= 0.05 or da >= 0.05:
-                    affect_delta = {"valence": round(dv, 4), "arousal": round(da, 4)}
-            except (TypeError, ValueError):
-                affect_delta = None
+        parsed_aff = parse_affect_delta(raw_out.get("affect_delta"), max_valence=0.45, max_arousal=0.50)
+        affect_delta: dict[str, float] | None = (
+            {"valence": parsed_aff[0], "arousal": parsed_aff[1]} if parsed_aff is not None else None
+        )
 
         # Single-direction living slang intake strictly from counterpart inbound turns (NEVER self-echo!)
         if has_inbound:
@@ -4126,6 +4201,12 @@ class MindCore:
             + ("\n".join(f"- {x}" for x in self.notebook.counterpart_threads) or "- 暂无")
             + f"\n\n【当前浮面主导心潮 dominant_tide】\n{self.notebook.dominant_tide or '（平静，无浮面主潮）'}"
             + f"\n\n【当前关系感受】\n{self.notebook.relational_feel}"
+            + (
+                "\n未消解的具体关系疙瘩 relational_knots：\n"
+                + "\n".join(f"- {x}" for x in self.notebook.relational_knots)
+                if self.notebook.relational_knots
+                else ""
+            )
             + chapter_block
             + (
                 "\n\n【我脑海里已沉淀的部分个人看法/梗（同主题可融合升级）】\n"
@@ -4291,6 +4372,12 @@ class MindCore:
         if rel and (user_new_count > 0 or force):
             self.notebook.relational_feel = rel[:220]
 
+        kept_knots = _clean_str_list(
+            raw_out.get("keep_relational_knots"), max_len=MAX_RELATIONAL_KNOTS, max_chars=100
+        )
+        if kept_knots is not None and (user_new_count > 0 or force):
+            self.notebook.relational_knots = kept_knots
+
         chapter_mem = _opt_str(raw_out.get("chapter_memory"))
         if chapter_mem:
             clean_ch = _LEADING_STAMP_RE.sub("", chapter_mem).strip()[:140]
@@ -4356,6 +4443,7 @@ class MindCore:
             self.notebook,
             counterpart_name=cp,
             now_cst=now_cst,
+            include_self_narrative=True,
         )
         query_seed = (
             (reason_hint or "").strip()
