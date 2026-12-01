@@ -374,6 +374,11 @@ def test_snapshot_and_run_longitudinal_intermittent_offline(
     assert std_res["summary"]["profile"] == "standard"
     assert std_res["summary"]["days_requested"] == 7
     assert std_res["summary"]["days_completed"] == 7
+    std_day1 = json.loads((std_dir / "day_01.json").read_text(encoding="utf-8"))
+    assert any(
+        "比赛报名表" in m["text"] and "明天（11-27）" in m["text"]
+        for m in std_day1["recent_memories"]
+    )
 
     with pytest.raises(ValueError, match="Unsupported longitudinal profile"):
         asyncio.run(longitudinal.run_longitudinal(label="bad_prof", profile="bogus", out_dir=tmp_path / "bad"))

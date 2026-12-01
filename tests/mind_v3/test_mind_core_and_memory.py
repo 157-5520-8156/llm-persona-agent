@@ -4,6 +4,7 @@ Uses `:memory:` SQLite + fake LLM / httpx MockTransport — ZERO live network ca
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 import hashlib
 import json
@@ -3254,5 +3255,214 @@ async def test_a3_ambivalent_relational_knots_and_intermittent_reinforcement_led
         store.close()
 
 
+@pytest.mark.asyncio
+async def test_track_a_wave4_r3_cot_inline_speak_solitary_inner_tags_and_episodic_date_anchoring() -> None:
+    """Locks the 3 empirical Wave 4 R3 deterministic fixes (plus reverse invariants):
+    1) Unclosed `<想>` CoT quoting inline `<说>` / `[联网查]` (or unclosed `<说>` meta-CoT)
+       NEVER leaks into `messages`, returns `parse_ok=False`, and triggers `think()` retry;
+    2) Standalone `[已知标签]` lines inside `<想>...</想>` (e.g. `solitary_reflect`) are
+       extracted into `notebook_update`/actions and stripped from `inner_thought`, while
+       non-tag brackets & inline tag prose inside `<想>` remain untouched;
+    3) `MemoryRiver.add_episodic` (when `kind != 'prehistory'`), `correct_fact`, and
+       `archive_sunk_working_memory` anchor relative dates (`明天` -> `明天（11-27）`) idempotently.
+    """
+    # 1A. Reproducer (wave4_hy4/full_trace.md:191-194): truncated unclosed <想> with inline <说> + [联网查]
+    cot_inline = (
+        "<想>他这回倒是接上后半句了，问开学。\n\n"
+        "我需要输出格式：<说>每换行一个气泡，或动作标记。可以只发一条或两条。也可以 [联网查] 再查关键词？"
+    )
+    act_cot1, ok_cot1 = parse_plain_tag_action(cot_inline)
+    assert ok_cot1 is False
+    assert act_cot1.messages == []
+    assert act_cot1.web_search_query is None
+    assert "每换行一个气泡" in act_cot1.inner_thought
+
+    # 1B. Variant: unclosed <说> starting on its own line with meta-CoT tokens -> rejected cleanly
+    cot_newline_open = (
+        "<想>思考中\n我需要输出格式：\n"
+        "<说>每换行一个气泡，或动作标记。可以只发一条或两条。"
+    )
+    act_cot2, ok_cot2 = parse_plain_tag_action(cot_newline_open)
+    assert ok_cot2 is False
+    assert act_cot2.messages == []
+
+    # 1C. Variant: no <想> tag at all, inline <说> mid-sentence -> rejected cleanly
+    cot_no_think = "我需要输出格式：<说>每换行一个气泡，或动作标记"
+    act_cot3, ok_cot3 = parse_plain_tag_action(cot_no_think)
+    assert ok_cot3 is False
+    assert act_cot3.messages == []
+
+    # 1D. Reverse invariants: normal prose mentioning "气泡水" & "[那家店]" and valid unclosed <想> + standalone <说>
+    normal_prose = "<想>刚才路过便利店买了瓶气泡水，想起[那家店]的店员挺逗</想>\n<说>\n哈哈确实\n气泡水还挺解腻\n</说>"
+    act_norm, ok_norm = parse_plain_tag_action(normal_prose)
+    assert ok_norm is True
+    assert act_norm.messages == ["哈哈确实", "气泡水还挺解腻"]
+    assert "[那家店]" in act_norm.inner_thought
+
+    unclosed_valid = "<想>先简单回他一句\n<说>\n大概九月中旬吧"
+    act_uval, ok_uval = parse_plain_tag_action(unclosed_valid)
+    assert ok_uval is True
+    assert act_uval.messages == ["大概九月中旬吧"]
+    assert act_uval.inner_thought == "先简单回他一句"
+
+    # 2A. Reproducer (hot_cold_10d_hy4/day_05.json): standalone [已知标签] lines inside <想>...</想>
+    sol_inner_tags = (
+        "<想>怎么又到十一点一刻了……先把明天去图书馆改过渡句记着。\n\n"
+        "刚才我在想是不是该 [联网查] 一下引文，后来决定明天翻原书；[11-28] 借书证也收好了。\n\n"
+        "[挂念] 热美式和小书签还悬着，没摊开也没消\n"
+        "[心境] 没劲，不想追着问，有点堵\n"
+        "[现实去做] 手机扣着，洗脸睡觉，明天去图书馆改过渡句\n"
+        "[还没放下] 1~3天后｜连着三天这样收尾，那点“咦”大概还会回想\n"
+        "[对他的感觉] 还是熟，抬杠也顺，但这几天会先往回缩半步\n"
+        "</想>"
+    )
+    act_sol, ok_sol = parse_plain_tag_action(sol_inner_tags)
+    assert ok_sol is True
+    assert act_sol.messages == []
+    assert act_sol.web_search_query is None  # inline `[联网查]` mid-sentence NOT treated as tag!
+    assert "[11-28] 借书证也收好了" in act_sol.inner_thought  # non-tag bracket stays in inner_thought!
+    for marker in ("[挂念]", "[心境]", "[现实去做]", "[还没放下]", "[对他的感觉]"):
+        assert marker not in act_sol.inner_thought
+    assert act_sol.notebook_update["add_lingering_thought"] == "热美式和小书签还悬着，没摊开也没消"
+    assert act_sol.notebook_update["current_mood"] == "没劲，不想追着问，有点堵"
+    assert act_sol.notebook_update["relational_feel"] == "还是熟，抬杠也顺，但这几天会先往回缩半步"
+    assert act_sol.life_intention == "手机扣着，洗脸睡觉，明天去图书馆改过渡句"
+    assert act_sol.raw.get("solitary_revisit_minutes") == 4320
+    assert "那点“咦”大概还会回想" in str(act_sol.raw.get("solitary_revisit_note") or "")
+
+    # 2B. Reverse: `reasoning_content` (outside `<想>`) mentioning `[心境]` MUST NOT hijack notebook_update!
+    act_r_iso, ok_r_iso = parse_plain_tag_action(
+        "<想>先正常回他</想>\n<说>\n行呀\n</说>",
+        reasoning="[心境] 假装被CoT影响\n思考结束",
+    )
+    assert ok_r_iso is True
+    assert act_r_iso.messages == ["行呀"]
+    assert act_r_iso.notebook_update == {}
+
+    # 1E & 2C. End-to-end MindCore.think() retry + MindCore.solitary_reflect() persistence
+    store = MindV3Store(":memory:")
+    try:
+        cfg = replace(_make_config(), mind_output_mode="plain_tags")
+        river = MemoryRiver(cfg, store)
+
+        class _PlainRetryStubLLM:
+            provider = "tokenhub"
+            model = "hy4"
+
+            def __init__(self) -> None:
+                self.replies = [
+                    cot_inline,
+                    "<想>先简单回他一下</想>\n<说>\n大概九月中旬返校吧\n</说>",
+                    sol_inner_tags,
+                ]
+                self.purposes: list[str] = []
+
+            async def complete_text(self, **kwargs: Any) -> tuple[str, str, CallTelemetry]:
+                self.purposes.append(str(kwargs.get("purpose") or ""))
+                reply = self.replies.pop(0)
+                return reply, "", CallTelemetry(
+                    recorded_at=_cst(2026, 8, 20, 15, 58),
+                    provider="tokenhub",
+                    model="hy4",
+                    purpose=str(kwargs.get("purpose") or ""),
+                    latency_ms=10,
+                    prompt_tokens=100,
+                    cache_hit_tokens=80,
+                    completion_tokens=40,
+                    cost_cny=0.0,
+                )
+
+            async def complete_json(self, **kwargs: Any) -> tuple[dict[str, Any], CallTelemetry]:
+                return {}, CallTelemetry(
+                    recorded_at=_cst(2026, 8, 20, 15, 58),
+                    provider="deepseek",
+                    model="deepseek-chat",
+                    purpose="json",
+                    latency_ms=10,
+                    prompt_tokens=50,
+                    cache_hit_tokens=0,
+                    completion_tokens=10,
+                    cost_cny=0.0,
+                )
+
+        stub_llm = _PlainRetryStubLLM()
+        mind = MindCore(cfg, store, river, stub_llm)  # type: ignore[arg-type]
+        act_think, _ = await mind.think(
+            now=_cst(2026, 8, 20, 15, 58),
+            wakeup_kind="inbound_qq",
+            world_block="在家看手机",
+            qq_feed_block="[15:58] 林川：你们几号开学？",
+            query_hint="你们几号开学？",
+        )
+        assert act_think.messages == ["大概九月中旬返校吧"]
+        assert "mind_v3_inbound_qq_retry" in stub_llm.purposes
+
+        sol_res = await mind.solitary_reflect(
+            now=_cst(2026, 11, 30, 23, 15),
+            world_block="上海宿舍安静",
+            reason_hint="睡前走神",
+        )
+        assert sol_res["notebook_update"]["current_mood"] == "没劲，不想追着问，有点堵"
+        assert any("热美式和小书签" in lt for lt in mind.notebook.lingering_thoughts)
+        assert sol_res["revisit_minutes"] == 4320
+        saved_journal = store.load_kv("solitary_reflections") or []
+        assert saved_journal and "[挂念]" not in saved_journal[-1]["thought"]
+        assert saved_journal[-1]["updates"]["current_mood"] == "没劲，不想追着问，有点堵"
+
+        # 3. Episodic memory relative-date anchoring (repro: week1_wave4_hy4 Day 4 `明天下午三点`)
+        d1_night = _cst(2026, 11, 26, 23, 15)
+        ep = await river.add_episodic(
+            kind="counterpart_fact",
+            text="和对方约好明天下午三点一起核对一下比赛报名表里的文案和附件",
+            occurred_at=d1_night,
+            known_by={"self", "user"},
+            prospective_at=_cst(2026, 11, 27, 15, 0),
+            embed=False,
+        )
+        assert ep.text == "和对方约好明天（11-27）下午三点一起核对一下比赛报名表里的文案和附件"
+
+        # Idempotent on already-anchored text & exempt for prehistory
+        ep_idem = await river.add_episodic(
+            kind="counterpart_fact",
+            text=ep.text,
+            occurred_at=d1_night,
+            known_by={"self", "user"},
+            embed=False,
+        )
+        assert ep_idem.text == ep.text
+        assert "（11-27）（11-27）" not in ep_idem.text
+
+        ep_pre = await river.add_episodic(
+            kind="prehistory",
+            text="明天去嘉兴老街看书店",
+            occurred_at=d1_night,
+            known_by={"self"},
+            embed=False,
+        )
+        assert ep_pre.text == "明天去嘉兴老街看书店"
+
+        # `correct_fact` and `archive_sunk_working_memory` anchor relative dates too
+        corrected = river.correct_fact(
+            "比赛报名表",
+            "和对方改约后天上午十点核对比赛报名表",
+            now=d1_night,
+        )
+        assert "后天（11-28）" in corrected.text
+        assert corrected.prospective_at == _cst(2026, 11, 28, 10, 0)
+
+        archived, created = river.archive_sunk_working_memory(
+            "明天去图书馆还那本史料笔记",
+            kind="episodic_world",
+            occurred_at=d1_night,
+            known_by={"self"},
+        )
+        assert created is True and archived is not None
+        assert "明天（11-27）" in archived.text
+
+        # Day 4 recall surfaces concrete calendar anchor instead of stale bare `明天`
+        recalled_d4 = await river.spontaneous_recall("比赛报名表核对怎么样了", now=_cst(2026, 11, 29, 22, 20))
+        assert any("11-27" in line or "11-28" in line for line in recalled_d4)
+    finally:
+        store.close()
 
 

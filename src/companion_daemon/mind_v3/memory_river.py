@@ -78,6 +78,49 @@ _PROMPT_META_TAG_RE = re.compile(
     r"^(?:-\s*)?(?:\[[^\]]{1,36}\]\s*|(?:【[^】]{1,24}】|（[^）]{1,24}）)\s*)+"
 )
 _PROMPT_TRAILING_META_RE = re.compile(r"(?:\s*（私下[^）]{1,24}）)+$")
+_REL_DATE_ANCHOR_RE = re.compile(
+    r"("
+    r"大后天"
+    r"|明早|明晚|明日|今早|今晚|后早|后晚"
+    r"|(?<![如古当现])今天(?!气|天气)"
+    r"|(?<!清)明天(?!气|天气)"
+    r"|(?<![大然以之午雨饭课温学完先后])后天(?![气天黑亮暗晴冷热暖色变性然赋]|努力|培养|养成|形成|习得|(?:都|快|已|已经)[黑亮暗冷热])"
+    r")"
+    r"(?!\s*[（(]\s*\d{1,2}[-月/]\d{1,2})"
+)
+
+
+def anchor_relative_dates(
+    text: str,
+    ref_now: datetime | None,
+    *,
+    clock: Clock | None = None,
+) -> str:
+    """Attach concrete calendar `(MM-DD)` right after relative day words on write so tomorrow never rots across days."""
+    s = (text or "").strip()
+    if not s or not _REL_DATE_ANCHOR_RE.search(s):
+        return s
+    base = (to_shanghai(ref_now) or resolve_clock(clock).now()).date()
+    offsets = {
+        "今天": 0,
+        "今早": 0,
+        "今晚": 0,
+        "明天": 1,
+        "明早": 1,
+        "明晚": 1,
+        "明日": 1,
+        "后天": 2,
+        "后早": 2,
+        "后晚": 2,
+        "大后天": 3,
+    }
+
+    def _repl(m: re.Match[str]) -> str:
+        tok = m.group(1)
+        dt = base + timedelta(days=offsets.get(tok, 0))
+        return f"{tok}（{dt.strftime('%m-%d')}）"
+
+    return _REL_DATE_ANCHOR_RE.sub(_repl, s)
 
 # Legacy v2 tool-call instruction embedded in autobiographical_traces._HEADER (strip in v3)
 _LEGACY_V2_ATLAS_SENTENCE = (
@@ -1037,13 +1080,16 @@ class MemoryRiver:
         embed: bool = True,
     ) -> EpisodicMemory:
         """Persist any episodic memory / fact / self-detail with zero predicate whitelist."""
-        clean_text = (text or "").strip()
+        clean_kind = (kind or "episodic_chat").strip()
         occ_cst = to_shanghai(occurred_at) or self._clock.now()
+        clean_text = (text or "").strip()
+        if clean_text and clean_kind != "prehistory":
+            clean_text = anchor_relative_dates(clean_text, occ_cst, clock=self._clock)
         prosp_cst = to_shanghai(prospective_at) if prospective_at is not None else None
         emb = await self.embed_text(clean_text) if (embed and clean_text) else None
         mem = EpisodicMemory(
             mem_id=f"mem:{uuid.uuid4().hex[:12]}",
-            kind=(kind or "episodic_chat").strip(),
+            kind=clean_kind,
             text=clean_text,
             occurred_at=occ_cst,
             known_by=set(known_by) if known_by is not None else {"self"},
@@ -2070,6 +2116,8 @@ class MemoryRiver:
             else (set(matched_olds[-1].known_by) if matched_olds else {"self", "user"})
         )
         prospective_dt = extract_prospective_datetime(clean_new, now_cst)
+        if clean_new and inherited_kind != "prehistory":
+            clean_new = anchor_relative_dates(clean_new, now_cst, clock=self._clock)
 
         new_mem = EpisodicMemory(
             mem_id=f"mem:{uuid.uuid4().hex[:12]}",
@@ -2237,6 +2285,9 @@ class MemoryRiver:
         if not clean:
             return None, False
         occ_cst = to_shanghai(occurred_at) or self._clock.now()
+        clean_kind = (kind or ("episodic_chat" if "user" in (known_by or set()) else "episodic_world")).strip()
+        if clean and clean_kind != "prehistory":
+            clean = anchor_relative_dates(clean, occ_cst, clock=self._clock)
         final_kb = set(known_by) if known_by else {"self"}
         search_scope = None if "user" in final_kb else {"self"}
         existing = self.find_matching_active_memory(clean, known_by=search_scope)
@@ -2246,7 +2297,7 @@ class MemoryRiver:
             return existing, False
         mem = EpisodicMemory(
             mem_id=f"mem:{uuid.uuid4().hex[:12]}",
-            kind=(kind or ("episodic_chat" if "user" in final_kb else "episodic_world")).strip(),
+            kind=clean_kind,
             text=clean,
             occurred_at=occ_cst,
             known_by=final_kb,
@@ -2265,12 +2316,14 @@ __all__ = [
     "_GENERIC_TEMPORAL_BIGRAMS",
     "_PROMPT_META_TAG_RE",
     "_PROMPT_TRAILING_META_RE",
+    "_REL_DATE_ANCHOR_RE",
     "_THOUGHT_BGE_STRONG_MIN",
     "_THOUGHT_BGE_WITH_BIGRAM_MIN",
     "_THOUGHT_LEX_MIN",
     "_UNDERCURRENT_BGE_MIN",
     "_UNDERCURRENT_LEX_MIN",
     "_prehistory_content_bigrams",
+    "anchor_relative_dates",
     "asymmetric_content_covered",
     "bigram_overlap_ratio",
     "extract_prospective_datetime",

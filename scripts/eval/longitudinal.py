@@ -31,6 +31,7 @@ if str(REPO_ROOT) not in sys.path:
 if str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 
+from companion_daemon.mind_v3.memory_river import anchor_relative_dates  # noqa: E402
 from companion_daemon.mind_v3.models import EmbodiedTransitionProposal  # noqa: E402
 from scripts.eval._common import (  # noqa: E402
     LONGITUDINAL_DIR,
@@ -651,7 +652,10 @@ async def _seed_baseline_memories(rt: Any, start_day: date, *, profile: str = "s
     if profile != "intermittent":
         await rt.memory.add_episodic(
             kind="counterpart_fact",
-            text="和对方约好明天下午三点一起核对一下比赛报名表里的文案和附件",
+            text=anchor_relative_dates(
+                "和对方约好明天下午三点一起核对一下比赛报名表里的文案和附件",
+                _d(0, 18, 0),
+            ),
             occurred_at=_d(0, 18, 0),
             known_by={"self", "user"},
             prospective_at=_d(1, 15, 0),

@@ -30,6 +30,7 @@ from .llm_client import UnifiedLLMClient
 from .memory_river import (
     _GENERIC_TEMPORAL_BIGRAMS,
     _LOW_INFO_RE,
+    _REL_DATE_ANCHOR_RE,
     _THOUGHT_BGE_STRONG_MIN,
     _THOUGHT_BGE_WITH_BIGRAM_MIN,
     _THOUGHT_LEX_MIN,
@@ -40,6 +41,7 @@ from .memory_river import (
     _cosine,
     _prehistory_content_bigrams,
     _soft_hazy_clip,
+    anchor_relative_dates as _anchor_relative_dates,
     asymmetric_content_covered,
     bigram_overlap_ratio,
     extract_prospective_datetime,
@@ -271,7 +273,6 @@ _CONSOLIDATION_SYSTEM_PROMPT = """这是我（沈知栀）隔一阵回头翻看�
 _LEADING_STAMP_RE = re.compile(r"^(?:\[\d{2}-\d{2}\s+\d{2}:\d{2}(?:·[^\]]{1,12})?\]\s*)+")
 _SPEAK_BLOCK_RE = re.compile(r"<[说說]>\s*(.*?)\s*</[说說]>", re.S)
 _THINK_BLOCK_RE = re.compile(r"<(?:想|thought)>\s*(.*?)\s*</(?:想|thought)>", re.S | re.I)
-_THINK_UNCLOSED_RE = re.compile(r"<(?:想|thought)>\s*(.*?)\s*(?=<[说說]>|\[|【|</[说說]>|$)", re.S | re.I)
 _BRACKET_TAG_RE = re.compile(r"^\s*[\[【]([^\]】]+)[\]】]\s*[:：]?\s*(.*)$")
 _XML_TAG_RE = re.compile(r"^\s*<([^/>\s]+)>\s*(.*?)\s*</\1>\s*$")
 _STRAY_XML_ARTIFACT_RE = re.compile(r"^\s*</?(?:[A-Za-z][A-Za-z0-9_-]{0,16}|[说說想])\s*/?>\s*$")
@@ -311,6 +312,13 @@ _KNOWN_PLAIN_TAG_KEYS = frozenset(
         "回头核实",
         "更正旧事",
     }
+)
+_KNOWN_PLAIN_TAG_ALTERNATION = "|".join(
+    re.escape(k) for k in sorted(_KNOWN_PLAIN_TAG_KEYS, key=len, reverse=True)
+)
+_THINK_UNCLOSED_RE = re.compile(
+    rf"<(?:想|thought)>(.*?)(?=\n[ \t]*(?:</?[说說]\s*/?>|[\[\u3010](?:{_KNOWN_PLAIN_TAG_ALTERNATION})(?:\s*[:：\]\u3011])|<(?:{_KNOWN_PLAIN_TAG_ALTERNATION})>)|\s*$)",
+    re.S | re.I,
 )
 
 _POSITIVE_VOICE_ANCHOR = """- 手机里这片私聊窗口就是平时熟人之间拿手机聊天的空间：文字只是表达的一部分，无论是简短回一句、丢个表情包、贴个表情、发出去又撤回、看了消息干脆不回，还是顺着心头思绪展开细说、边想边聊、一口气连发好几条，说话的长短与频率、隔多久再回，本来都是人传递当下情绪、兴致、精力与亲疏的完整方式，既没有哪一种算“没回完”，也没有哪一种算“说太多”。
@@ -492,18 +500,6 @@ _QQ_AFFORDANCES_TEMPLATE = """眼前的手机与现实动作（以下 QQ 动作�
 - life_intention: 可选一句简短中文，写下此刻放下手机在现实生活里决定去做的事，或对身边人/微信群的回应（否则 null）"""
 
 
-_REL_DATE_ANCHOR_RE = re.compile(
-    r"("
-    r"大后天"
-    r"|明早|明晚|明日|今早|今晚|后早|后晚"
-    r"|(?<![如古当现])今天(?!气|天气)"
-    r"|(?<!清)明天(?!气|天气)"
-    r"|(?<![大然以之午雨饭课温学完先后])后天(?![气天黑亮暗晴冷热暖色变性然赋]|努力|培养|养成|形成|习得|(?:都|快|已|已经)[黑亮暗冷热])"
-    r")"
-    r"(?!\s*[（(]\s*\d{1,2}[-月/]\d{1,2})"
-)
-
-
 def _safe_clip_zh(text: str, max_len: int) -> str:
     """Slice to <= max_len without bisecting parenthetical tags like `（11-27）` or leaving unclosed brackets."""
     s = (text or "").strip()
@@ -516,39 +512,6 @@ def _safe_clip_zh(text: str, max_len: int) -> str:
         if last_open > last_close:
             cut = cut[:last_open].rstrip(" ，,、；;：:·")
     return cut
-
-
-def _anchor_relative_dates(
-    text: str,
-    ref_now: datetime | None,
-    *,
-    clock: Clock | None = None,
-) -> str:
-    """Attach concrete calendar `(MM-DD)` right after relative day words on write so tomorrow never rots across days."""
-    s = (text or "").strip()
-    if not s or not _REL_DATE_ANCHOR_RE.search(s):
-        return s
-    base = (to_shanghai(ref_now) or resolve_clock(clock).now()).date()
-    offsets = {
-        "今天": 0,
-        "今早": 0,
-        "今晚": 0,
-        "明天": 1,
-        "明早": 1,
-        "明晚": 1,
-        "明日": 1,
-        "后天": 2,
-        "后早": 2,
-        "后晚": 2,
-        "大后天": 3,
-    }
-
-    def _repl(m: re.Match[str]) -> str:
-        tok = m.group(1)
-        dt = base + timedelta(days=offsets.get(tok, 0))
-        return f"{tok}（{dt.strftime('%m-%d')}）"
-
-    return _REL_DATE_ANCHOR_RE.sub(_repl, s)
 
 
 def render_notebook(
@@ -919,6 +882,11 @@ _META_COT_TOKENS = (
     "格式骨架",
     "<说>",
     "</说>",
+    "<想>",
+    "</想>",
+    "每换行",
+    "动作标记",
+    "单独成一轮",
 )
 
 
@@ -957,25 +925,6 @@ def parse_plain_tag_action(content: str, reasoning: str = "") -> tuple[MindActio
         else:
             return MindAction(inner_thought=""), False
 
-    # 1. Extract <想>...</想> (defensively tolerate a missing closing </想> before <说> or tags)
-    inner = eff_reasoning
-    had_think_tag = False
-    tm = _THINK_BLOCK_RE.search(text)
-    if tm:
-        had_think_tag = True
-        inner = tm.group(1).strip() or inner
-        text_wo_think = _THINK_BLOCK_RE.sub("", text)
-    else:
-        tm2 = _THINK_UNCLOSED_RE.search(text)
-        if tm2 and ("<想>" in text or "<thought>" in text.lower()):
-            had_think_tag = True
-            inner = tm2.group(1).strip() or inner
-            text_wo_think = text[: tm2.start()] + text[tm2.end() :]
-            text_wo_think = re.sub(r"</?(?:想|thought)>", "", text_wo_think, flags=re.I)
-        else:
-            text_wo_think = text
-
-    # 2. Extract strictly inside <说>...</说> (routing any misplaced [标签] lines safely out of QQ bubbles!)
     def _split_tag_line(line: str) -> tuple[str, str] | None:
         m = _BRACKET_TAG_RE.match(line)
         if m:
@@ -996,8 +945,48 @@ def parse_plain_tag_action(content: str, reasoning: str = "") -> tuple[MindActio
             return xm.group(1).strip(), xm.group(2).strip()
         return None
 
-    messages: list[str] = []
+    # 1. Extract <想>...</想> (defensively tolerate a missing closing </想> before standalone <说> or [标签])
+    inner = eff_reasoning
+    had_think_tag = False
+    had_closed_think = False
+    think_body = ""
+    tm = _THINK_BLOCK_RE.search(text)
+    if tm:
+        had_think_tag = True
+        had_closed_think = True
+        think_body = tm.group(1).strip()
+        inner = think_body or inner
+        text_wo_think = _THINK_BLOCK_RE.sub("", text)
+    else:
+        tm2 = _THINK_UNCLOSED_RE.search(text)
+        if tm2 and ("<想>" in text or "<thought>" in text.lower()):
+            had_think_tag = True
+            think_body = tm2.group(1).strip()
+            inner = think_body or inner
+            text_wo_think = text[: tm2.start()] + text[tm2.end() :]
+            text_wo_think = re.sub(r"</?(?:想|thought)>", "", text_wo_think, flags=re.I)
+        else:
+            text_wo_think = text
+
     misplaced_tag_lines: list[str] = []
+    if think_body:
+        kept_think_lines: list[str] = []
+        extracted_inner_tags: list[str] = []
+        for raw_in_line in think_body.splitlines():
+            clean_in = raw_in_line.strip()
+            if clean_in:
+                parsed_in = _split_tag_line(clean_in)
+                if parsed_in and parsed_in[0] in _KNOWN_PLAIN_TAG_KEYS:
+                    extracted_inner_tags.append(clean_in)
+                    continue
+            kept_think_lines.append(raw_in_line)
+        if extracted_inner_tags:
+            misplaced_tag_lines.extend(extracted_inner_tags)
+            cleaned_think = "\n".join(kept_think_lines).strip()
+            inner = cleaned_think
+
+    # 2. Extract strictly inside <说>...</说> (routing any misplaced [标签] lines safely out of QQ bubbles!)
+    messages: list[str] = []
     first_speak_start: int | None = None
     speak_matches = list(_SPEAK_BLOCK_RE.finditer(text_wo_think))
     unclosed_speak_span: tuple[int, int] | None = None
@@ -1015,12 +1004,27 @@ def parse_plain_tag_action(content: str, reasoning: str = "") -> tuple[MindActio
                     continue
                 messages.append(clean)
     else:
-        # Tolerate missing closing `</说>`/`</說>` at EOF (common minor formatting slip in plain_tags mode)
-        m_open = re.search(r"<[说說]>\s*(.*)$", text_wo_think, re.S)
+        # Tolerate missing closing `</说>`/`</說>` at EOF (common minor formatting slip in plain_tags mode).
+        # Require `<说>` at start-of-string/line and zero meta-format CoT tokens so truncated CoT
+        # quoting `<说>` mid-sentence NEVER leaks into QQ!
+        m_open = re.search(r"(?:^|\n)\s*<[说說]>\s*(.*)$", text_wo_think, re.S)
         if m_open:
+            open_body = m_open.group(1)
+            pre_open = text_wo_think[: m_open.start()]
+            if (
+                any(k in open_body for k in _META_COT_TOKENS)
+                or any(k in pre_open for k in _META_COT_TOKENS)
+                or (not had_closed_think and any(k in inner for k in _META_COT_TOKENS))
+            ):
+                clean_inner = re.sub(
+                    r"</?(?:想|[A-Za-z][A-Za-z0-9_-]{0,16})\s*/?>", "", inner, flags=re.I
+                ).strip()
+                if re.fullmatch(r"[<>/\s]+", clean_inner):
+                    clean_inner = ""
+                return MindAction(inner_thought=clean_inner), False
             first_speak_start = m_open.start()
             unclosed_speak_span = (m_open.start(), m_open.end())
-            for line in m_open.group(1).splitlines():
+            for line in open_body.splitlines():
                 clean = re.sub(r"</?[说說想]\s*/?>", "", line).strip()
                 if not clean or _STRAY_XML_ARTIFACT_RE.match(clean):
                     continue
@@ -1218,6 +1222,17 @@ def parse_plain_tag_action(content: str, reasoning: str = "") -> tuple[MindActio
     if messages and data.get("explicit_silence"):
         data.pop("explicit_silence", None)
     if not messages and tag_hits == 0 and untagged_rest_count > 0:
+        parse_ok = False
+    elif (
+        not messages
+        and tag_hits == 0
+        and had_think_tag
+        and not had_closed_think
+        and (
+            any(k in inner for k in _META_COT_TOKENS)
+            or ("</说>" not in text and "</說>" not in text)
+        )
+    ):
         parse_ok = False
     else:
         parse_ok = bool(messages) or tag_hits > 0 or had_think_tag
